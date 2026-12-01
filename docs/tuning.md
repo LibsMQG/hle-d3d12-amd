@@ -116,11 +116,11 @@ with them. Not re-measured one by one on this tree.
 Being ported, off until measured: driving pipeline waits and texture queue order, the vegetation
 flicker fix, light without ray tracing, FSR and frame generation.
 
-Written, waiting for a measure in game:
+Written here and measured once in game:
 
 | Setting | What it is | State |
 |---|---|---|
-| `HLE_MESH_ONE_DIM=1` | An indirect mesh record runs as its first count alone, `(x, 1, 1)`. A console mesh dispatch is one-dimensional and a direct one has always run so; the counts after the first are whatever the title's pass left there. Its terrain tessellation stores them as `(n, 0, 0)`, which multiplied out ran no group at all: beaches and terrain could be shaded black. The only records it changes are those whose second or third count is zero. | Written, **not measured in game yet** (off). Records it changes charge the list's budget where they charged nothing: look at the records refused a frame in the log as well as at the picture. |
+| `HLE_MESH_ONE_DIM=1` | An indirect mesh record runs as its first count alone, `(x, 1, 1)`. A console mesh dispatch is one-dimensional and a direct one has always run so; the counts after the first are whatever the title's pass left there. Its terrain tessellation stores them as `(n, 0, 0)`, which multiplied out ran no group at all: beaches and terrain could be shaded black. The only records it changes are those whose second or third count is zero. | Off in the layer itself; `scripts/play.ps1` turns it on. Measured in game on a beach on foot, one run each way from the same save: off, the wet shore is black in stripes; on, it is drawn right. The log shows 0 records refused a frame in both runs and no errors or warnings. Not tried driving. Records it changes charge the list's budget where they charged nothing, so a long list could reach its cap sooner: watch the records refused a frame in the log. |
 
 ## When something is wrong
 
