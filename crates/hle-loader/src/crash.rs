@@ -70,15 +70,42 @@ pub fn log_crash(text: &str) {
     append_to_log(&text);
 }
 
+/// Held while a record is appended to the crash log.
+static APPENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Appends one record to the crash log: made whole first and written in one
+/// call, one thread at a time. Two threads that failed at once used to
+/// interleave their records' pieces (`write!` writes each piece by itself:
+/// "unix time unix time ..., process ..., process", a 16 GB PC 2026-12-01).
+/// A thread that waited half a second writes anyway: the one holding the
+/// lock may be the one that faulted.
 fn append_to_log(text: &str) {
+    if let Some(file) = LOG.get() {
+        append_to(file, text);
+    }
+}
+
+/// [`append_to_log`] into `file`.
+fn append_to(file: &std::path::Path, text: &str) {
     use std::io::Write;
-    let Some(file) = LOG.get() else { return };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let record = format!("unix time {now}, process {}\n{text}\n", std::process::id());
+    let began = std::time::Instant::now();
+    let _turn = loop {
+        match APPENDING.try_lock() {
+            Ok(turn) => break Some(turn),
+            Err(std::sync::TryLockError::Poisoned(turn)) => break Some(turn.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if began.elapsed().as_millis() < 500 => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => break None,
+        }
+    };
     let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
     if let Ok(mut f) = opened {
-        let _ = write!(f, "unix time {now}, process {}\n{text}\n", std::process::id());
+        let _ = f.write_all(record.as_bytes());
     }
 }
 
@@ -924,6 +951,36 @@ mod tests {
         let captured = capture_frames();
         std::hint::black_box(&captured);
         captured
+    }
+
+    #[test]
+    fn records_of_threads_that_fail_at_once_stay_whole() {
+        let dir = std::env::temp_dir().join(format!("hle-crashlog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("crashes.log");
+        let _ = std::fs::remove_file(&file);
+        let threads: Vec<_> = (0..4)
+            .map(|t| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        append_to(&file, &format!("host GPU failure {t}-{i}: {}", "x".repeat(300)));
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let log = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 400, "two lines a record");
+        for pair in lines.chunks(2) {
+            assert!(pair[0].starts_with("unix time ") && pair[0].contains(", process "), "{}", pair[0]);
+            assert!(!pair[0].contains("failure"), "{}", pair[0]);
+            assert!(pair[1].starts_with("host GPU failure ") && pair[1].ends_with(&"x".repeat(300)), "{}", pair[1]);
+        }
     }
 
     #[test]
