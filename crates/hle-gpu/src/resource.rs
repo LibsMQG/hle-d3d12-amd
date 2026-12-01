@@ -2214,7 +2214,7 @@ pub(crate) fn let_go_idle() {
     let keep = *KEEP
         .get_or_init(|| !matches!(std::env::var("HLE_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
     let (idle_ms, most) = match memory {
-        Some([budget, used, ..]) if keep => {
+        Some([budget, used, shared, _]) if keep => {
             let raw = used;
             // The windows that would lie in card memory if there were room
             // (`HLE_WINDOWS_BAR_MB`) count as in use: the room rule lets
@@ -2222,7 +2222,7 @@ pub(crate) fn let_go_idle() {
             let used = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
                 + targets_room_kept()
-                + crate::shadow::windows_wanting_card(budget);
+                + crate::shadow::windows_wanting_card(budget, shared);
             let (idle_ms, most) = crate::host::vram_keep(budget, used);
             if most == u64::MAX { raw_guard(budget, raw).unwrap_or((idle_ms, most)) } else { (idle_ms, most) }
         }
@@ -2809,7 +2809,7 @@ pub(crate) fn housekeeping() {
     let gone_since = gone_now.saturating_sub(BEFORE[0].swap(gone_now, Relaxed));
     let again_since = again_now.saturating_sub(BEFORE[1].swap(again_now, Relaxed));
     let memory = crate::host::host().and_then(|h| h.video_memory());
-    let [budget, raw] = memory.map_or([0, 0], |v| [v[0], v[1]]);
+    let [budget, raw, shared] = memory.map_or([0, 0, 0], |v| [v[0], v[1], v[2]]);
     let net = raw.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept();
     let share = |percent: u64| budget / 100 * percent;
     let [windows, window_bytes] = crate::shadow::windows_alive();
@@ -2845,7 +2845,7 @@ pub(crate) fn housekeeping() {
         windows,
         mb(window_bytes),
         mb(crate::shadow::windows_on_card()),
-        mb(crate::shadow::windows_wanting_card(budget)),
+        mb(crate::shadow::windows_wanting_card(budget, shared)),
         mb(windows_gone_bytes),
         free_ram,
         exact[0],

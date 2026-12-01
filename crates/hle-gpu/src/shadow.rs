@@ -537,16 +537,63 @@ fn window_mapped_pct() -> u64 {
 /// Measured on a 24 GB card only.
 const WINDOWS_CARD_FLOOR: u64 = 17 << 30;
 
+/// A budget of the PC's memory shared with the card under this (10 GiB) is
+/// a PC of about 20 GB of RAM or less: Windows gives the card half of the
+/// RAM (15,577 MB here, with 32 GB). Windows held in the PC's memory are
+/// shared memory, and the rest of what the layer holds there stays at 3.5 to
+/// 3.9 GB (median; 4.2 GB p90) in eleven runs here, so 4.4-4.9 GB of windows
+/// pass a budget of about 7.8 GB: making memory resident then fails with
+/// `E_OUTOFMEMORY` and the run ends (a PC with 16 GB of RAM and a 16 GB card,
+/// 2026-12-01: 4,660 MB of windows in its memory, upload and shared buffers
+/// refused, a host list that did not close).
+const SHORT_SHARED: u64 = 10 << 30;
+
+/// The least budget (12 GiB) of a card that takes windows in its memory on a
+/// PC whose shared budget is under [`SHORT_SHARED`]: a 16 GB card (about
+/// 15,000-15,600 MiB) takes them there, a 12 GB one (about 11,300 MiB) does
+/// not. The texture copies they push out are made again (the reason for
+/// [`WINDOWS_CARD_FLOOR`]); a shared budget run out ends the run. Not
+/// measured: no PC here has so little RAM.
+const WINDOWS_CARD_FLOOR_SHORT: u64 = 12 << 30;
+
+/// [`WINDOWS_CARD_FLOOR`], or [`WINDOWS_CARD_FLOOR_SHORT`] on a PC whose
+/// memory shared with the card has a budget of `shared` bytes under
+/// [`SHORT_SHARED`] (0: not known, as before).
+fn windows_card_floor(shared: u64) -> u64 {
+    if shared != 0 && shared < SHORT_SHARED { WINDOWS_CARD_FLOOR_SHORT } else { WINDOWS_CARD_FLOOR }
+}
+
 /// The most bytes of windows in card memory now, on a card with `budget`
-/// bytes: [`window_mapped_most`], no more than [`window_mapped_pct`] of the
-/// budget, and none under [`WINDOWS_CARD_FLOOR`].
-fn window_mapped_cap(budget: u64) -> u64 {
-    mapped_cap(window_mapped_most(), window_mapped_pct(), budget)
+/// bytes and a PC whose memory shared with the card has a budget of
+/// `shared` bytes: [`window_mapped_most`], no more than [`window_mapped_pct`]
+/// of the budget, and none under [`windows_card_floor`].
+fn window_mapped_cap(budget: u64, shared: u64) -> u64 {
+    let cap = mapped_cap(window_mapped_most(), window_mapped_pct(), budget, shared);
+    // Said once: windows that go to the card only because the PC is short of
+    // shared memory.
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if cap != 0
+        && budget < WINDOWS_CARD_FLOOR
+        && host().is_some_and(|h| h.mapped_card_memory())
+        && !SAID.swap(true, Ordering::Relaxed)
+    {
+        tracing::info!(
+            "windows go to card memory the CPU maps on this card ({} MB of budget, under the {} MB other PCs need): \
+             the PC's memory shared with the card has a budget of {} MB, under {} MB, and windows kept there would \
+             fill it; up to {} MB of them (HLE_WINDOWS_BAR_MB, HLE_WINDOWS_BAR_PCT), texture copies let go to make room",
+            budget >> 20,
+            WINDOWS_CARD_FLOOR >> 20,
+            shared >> 20,
+            SHORT_SHARED >> 20,
+            cap >> 20
+        );
+    }
+    cap
 }
 
 /// [`window_mapped_cap`] of `most` bytes and `pct` percent.
-fn mapped_cap(most: u64, pct: u64, budget: u64) -> u64 {
-    if most == 0 || budget < WINDOWS_CARD_FLOOR {
+fn mapped_cap(most: u64, pct: u64, budget: u64, shared: u64) -> u64 {
+    if most == 0 || budget < windows_card_floor(shared) {
         return 0;
     }
     most.min(budget / 100 * pct)
@@ -558,21 +605,45 @@ mod mapped_cap_tests {
 
     const MIB: u64 = 1 << 20;
 
+    /// The PC's memory shared with the card as Windows budgets it with 32 GB
+    /// of RAM (here) and with 16 GB (about half of 15.9 GB usable).
+    const SHARED_32: u64 = 15_577 * MIB;
+    const SHARED_16: u64 = 7_780 * MIB;
+
     #[test]
     fn windows_go_to_the_card_only_on_cards_of_20_gb_and_more() {
         // Budgets at 92 % of the card, as on the 24 GB card here: 24 GB and
         // 20 GB cards take them, up to the share asked and no more than the
         // most asked.
-        assert_eq!(mapped_cap(6144 * MIB, 28, 23_748 * MIB), 6144 * MIB);
-        assert_eq!(mapped_cap(6144 * MIB, 28, 18_800 * MIB), 18_800 * MIB / 100 * 28);
-        assert_eq!(mapped_cap(2048 * MIB, 28, 18_800 * MIB), 2048 * MIB);
+        assert_eq!(mapped_cap(6144 * MIB, 28, 23_748 * MIB, SHARED_32), 6144 * MIB);
+        assert_eq!(mapped_cap(6144 * MIB, 28, 18_800 * MIB, SHARED_32), 18_800 * MIB / 100 * 28);
+        assert_eq!(mapped_cap(2048 * MIB, 28, 18_800 * MIB, SHARED_32), 2048 * MIB);
         // 16 GB and 12 GB cards keep them in the PC's memory, even with a
         // budget a little above 92 %.
-        assert_eq!(mapped_cap(6144 * MIB, 28, 15_100 * MIB), 0);
-        assert_eq!(mapped_cap(6144 * MIB, 28, 16_000 * MIB), 0);
-        assert_eq!(mapped_cap(6144 * MIB, 28, 11_300 * MIB), 0);
+        assert_eq!(mapped_cap(6144 * MIB, 28, 15_100 * MIB, SHARED_32), 0);
+        assert_eq!(mapped_cap(6144 * MIB, 28, 16_000 * MIB, SHARED_32), 0);
+        assert_eq!(mapped_cap(6144 * MIB, 28, 11_300 * MIB, SHARED_32), 0);
+        // A shared budget not known: as with 32 GB.
+        assert_eq!(mapped_cap(6144 * MIB, 28, 15_100 * MIB, 0), 0);
         // None asked, none there.
-        assert_eq!(mapped_cap(0, 28, 23_748 * MIB), 0);
+        assert_eq!(mapped_cap(0, 28, 23_748 * MIB, SHARED_32), 0);
+    }
+
+    #[test]
+    fn a_pc_short_of_shared_memory_puts_windows_on_a_16_gb_card() {
+        // The 16 GB PC of 2026-12-01: an RX 6800 XT with a budget of
+        // 15,569 MB takes 28 % of it, 4,359 MB of its 4,660 MB of windows.
+        assert_eq!(mapped_cap(6144 * MIB, 28, 15_569 * MIB, SHARED_16), 15_569 * MIB / 100 * 28);
+        assert_eq!(mapped_cap(2048 * MIB, 28, 15_569 * MIB, SHARED_16), 2048 * MIB);
+        // A 12 GB card does not (the title holds about 11 GB of a card).
+        assert_eq!(mapped_cap(6144 * MIB, 28, 11_300 * MIB, SHARED_16), 0);
+        // A 20 GB card as on any PC.
+        assert_eq!(mapped_cap(6144 * MIB, 28, 18_800 * MIB, SHARED_16), 18_800 * MIB / 100 * 28);
+        // None asked, none there.
+        assert_eq!(mapped_cap(0, 28, 15_569 * MIB, SHARED_16), 0);
+        // The line: 10 GiB of shared budget is no longer short.
+        assert_eq!(mapped_cap(6144 * MIB, 28, 15_569 * MIB, 10 * 1024 * MIB), 0);
+        assert_ne!(mapped_cap(6144 * MIB, 28, 15_569 * MIB, 10 * 1024 * MIB - 1), 0);
     }
 }
 
@@ -611,15 +682,18 @@ pub(crate) fn windows_on_card() -> u64 {
 /// call, whatever the log asks for). The rule counts them as in use, so it
 /// lets the longest idle texture copies go to make that room: copies idle the
 /// longest are seldom made again (66 MB of 4.85 GB in run winbar-ab1), and
-/// windows are used every frame.
+/// windows are used every frame. `budget` and `shared` are the card's and
+/// the PC's shared memory's budgets ([`window_mapped_cap`]). None on a card
+/// the CPU cannot map (no resizable BAR): no window would go there, and the
+/// copies let go for them would be made again for nothing.
 #[cfg(windows)]
-pub(crate) fn windows_wanting_card(budget: u64) -> u64 {
-    if !windows_mapped_now() {
+pub(crate) fn windows_wanting_card(budget: u64, shared: u64) -> u64 {
+    if !windows_mapped_now() || !host().is_some_and(|h| h.mapped_card_memory()) {
         return 0;
     }
     let on = WINDOW_MAPPED_BYTES.load(Ordering::Relaxed);
     let [_, alive] = windows_alive();
-    window_mapped_cap(budget).min(alive).saturating_sub(on)
+    window_mapped_cap(budget, shared).min(alive).saturating_sub(on)
 }
 
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
@@ -632,8 +706,8 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         return None;
     }
     let host = host()?;
-    let [budget, used, ..] = host.video_memory()?;
-    let cap = window_mapped_cap(budget);
+    let [budget, used, shared, _] = host.video_memory()?;
+    let cap = window_mapped_cap(budget, shared);
     if cap == 0 || used + size > budget / 100 * 92 {
         return None;
     }
