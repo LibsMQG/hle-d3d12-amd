@@ -324,6 +324,23 @@ $names = @(); if ($RX7900XTX) { $names += 'RX7900XTX' } elseif ($Tuned) { $names
 if ($names.Count -eq 0) { $names = @('base') }
 $line = ($settings.Keys | Sort-Object | ForEach-Object { "$($_ -replace '^HLE_', '')=$($settings[$_])" }) -join ' '
 Write-Host "play.ps1 [$($names -join ' + ')] $Build, $($settings.Count) settings: $line"
+# A PC of 20 GB of RAM or less (docs/requirements.md): the layer puts the windows in the card's
+# memory by itself there, whatever the preset (resizable BAR needed; the log says whether it
+# could), and the run commits far more than the RAM, so the page file has to be three times
+# the RAM, set by hand. Said here, before the start; nothing is changed.
+$computer = Get-CimInstance Win32_ComputerSystem
+$ramGB = [math]::Round($computer.TotalPhysicalMemory / 1GB)
+if ($ramGB -le 20) {
+    Write-Host "play.ps1: $ramGB GB of RAM: the windows go to the card's memory by themselves (Smart Access Memory, resizable BAR, must be on); close other programs while it runs"
+    $wantMB = $ramGB * 3 * 1024
+    $files = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
+    $setMB = ($files | Measure-Object MaximumSize -Sum).Sum
+    if ($computer.AutomaticManagedPagefile -or -not $setMB -or $setMB -lt $wantMB * 0.9) {
+        # (A file of "system managed size" has a maximum of 0.)
+        $now = $(if ($computer.AutomaticManagedPagefile -or ($files.Count -and -not $setMB)) { 'managed by Windows' } elseif ($setMB) { "at most $setMB MB" } else { 'missing' })
+        Write-Host "play.ps1: the page file is $now; with $ramGB GB of RAM the run can end with 0x8007000E. Set it to $wantMB MB, initial and maximum, then restart Windows (docs/requirements.md)" -ForegroundColor Yellow
+    }
+}
 if ($List) { return }
 
 $hle = Join-Path $PSScriptRoot "..\target\$Build\hle.exe"

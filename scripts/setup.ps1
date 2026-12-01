@@ -134,10 +134,12 @@ if ($ramGB -lt 16) { Write-Warn "$ramGB GB of RAM: under 16 GB is not tested at 
 $cs = Get-CimInstance Win32_ComputerSystem
 $files = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
 $usage = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)
-# Asked: at most twice the RAM (Windows caps one page file at three times the RAM).
+# Asked: at most twice the RAM (Windows caps one page file at three times the RAM); with 20 GB
+# of RAM or less, three times the RAM from the start (a page file left to grow did not grow in
+# time on a 16 GB PC).
 $commitGB = [math]::Round($os.TotalVirtualMemorySize * 1KB / 1GB)
-$needGB = [math]::Max(32, $ramGB * 2)
-$advice = "at least $([math]::Max(16, $ramGB)) GB initial and $([math]::Min($ramGB * 3, [math]::Max($needGB, 88))) GB most"
+$needGB = $(if ($ramGB -le 20) { $ramGB * 3 } else { [math]::Max(32, $ramGB * 2) })
+$advice = $(if ($ramGB -le 20) { "$($ramGB * 3) GB initial and most" } else { "at least $([math]::Max(16, $ramGB)) GB initial and $([math]::Min($ramGB * 3, [math]::Max($needGB, 88))) GB most" })
 $pageLow = $false
 if ($cs.AutomaticManagedPagefile) {
     $pageLow = $true
