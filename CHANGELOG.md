@@ -1,0 +1,202 @@
+# Changelog
+
+Frame rates are medians of the log's frame lines in the 3D scene, diagnostics
+build, on the PC in the README. Commit hashes in the entries before 2026-12-02
+are of the history before the repository was started again from one commit;
+they are not in this one.
+
+## The project's own names (2026-12-02)
+
+The binary is `hle.exe`, the settings begin with `HLE_`, the config file is
+`hle.toml` and the default folder for caches and saves is `%LOCALAPPDATA%\hle`.
+Setups of earlier releases keep working without a change: settings that begin
+with `VICTORY_` are read as `HLE_` ones (when the new one is not set), the old
+config file is read when `hle.toml` is missing (`scripts\setup.ps1` renames
+it), and the old folder under `%LOCALAPPDATA%` is used while the new one does
+not exist, so caches and saves stay where they are. A change of the shader
+cache key comes with it: the first start translates the shaders again
+(`play.ps1` does it before the start, a few minutes once). The window's caption
+begins with `hle-d3d12`. Of what the title is given only two names change, both
+made up by this layer: the graphics adapter's description and the file name of
+its prepared image (made again once in the cache). The values it reads about
+the console, its device id and the pad's id stay as they were.
+
+## Windows in card memory only on cards of 20 GB and more (2026-11-30)
+
+The windows in card memory (`HLE_WINDOWS_BAR_MB`, on in `-Tuned`) now need a
+card budget of at least 17 GiB, not 10 GiB. With `HLE_WINDOWS_BAR_PCT=28` a
+12-16 GB card would have put 3-4 GB of windows in its memory beside the ~11 GB
+the title holds there, and the room rule would have let the texture copies the
+title draws with go to make room, to be made again. A 20 GB card (a budget of
+about 18,800 MiB, at the 92 % the 24 GB card here gets) and a 24 GB one keep
+them on the card; a 16 GB card (about 15,000 MiB) or smaller keeps them in the
+PC's memory, as before they came to the card. Nothing changes on the reference
+PC. Not measured on a 20 GB card.
+
+## The pass over the heap's buffer views shortened and begun ahead, in `-Tuned` (2026-11-30)
+
+`play.ps1 -Tuned` and `-RX7900XTX` set `HLE_HEAP_PASS_WIDE=1` and
+`HLE_HEAP_PASS_EARLY=1` (off by themselves, docs/tuning.md; off with `-Safe`). Once a
+frame a pass brings every buffer view of the heap that shaders pick by a computed index
+up to date. It took some 25 ms, mostly one thread's, and the list that first needed it
+waited for it at its close: 14 of the 19 times the submitting thread stood for more than
+4 ms in timelines of a standing scene it went on as the pass ended, while the card ran out
+of work. Now the threads that look at the slots also note what they show and take the
+copies' references (`WIDE`), and at the end of the title's present the next frame's pass
+is begun ahead (`EARLY`): the list's own pass looks at the slots written since, and again at
+those that showed a view but no copy yet. Measured in two in-run A/B runs on the reference
+PC. Standing with eight list translators (9 pairs of 15 s phases): frames 44.65 -> 43.2 ms
+(-1.3 ms median of the pairs, lower in 8 of 9), p90 -0.75 ms, frame to frame 5.6 ms less
+uneven (9 of 9), the list's close 9.6 -> 1.0 ms waited for, no picture defect. Driving (9 pairs of
+30 s phases): the pass a list waits for 33.4 -> 15.5 ms and its close's wait 8.9 -> 2.5 ms
+(9 of 9), frames -0.6 ms: not resolved in the drive's noise, no picture defect. What it finds
+is the same (tests: in pieces against in one go on 200 random cases, spans on several
+threads against one). A/B-able while the title runs (`HLE_AB`); diagnostics:
+`ab_trio.py`. A release build of this tree at the standing test spot: 37.2 ms (26.9 fps), p90
+38.7 ms, over 184 s (run-logs/standing/2026-11-30T2037Z-bench-release.txt); with the pass off,
+the same executable and evening, 39.0 ms (25.6 fps), p90 40.6
+(run-logs/standing/2026-11-30T2055Z-bench-release-pass-off.txt). One run a side. Before them:
+41.1 ms on 2026-11-28 and 43.1 ms on 2026-11-29.
+
+## The sweep's look over the textures a chunk at a time, off by default (2026-11-30)
+
+`HLE_SWEEP_CHUNKED=1` (off; `42a334be`) makes the once-a-second sweep read a
+lock-free mirror of "this texture has a host copy", hold a reference of its own to the
+candidates it finds, let the table's lock go before taking their locks, and, under the
+room rule with the card not yet tight, walk 16,384 textures a look and let at most
+128 MB go a look. Measured in two in-run A/B runs on the reference PC: the look itself
+19.6-35.0 ms without it against 2.1-9.9 ms with it (4 looks against 18, no overlap),
+the same bytes let go, the card no higher, no error. The frames do not move, and the
+reason is in the numbers: the whole sweep is 0.07 ms a frame of a submitting thread
+that works 40 ms, and where the room rule runs at all the scene itself makes 12-29
+frames over the median +20 ms every 5 s. So it stays off, kept for the pathological
+case (after a long stand still thousands of copies pass the 600 s mark at once: one
+look of 46.5 ms without it against 3.6 ms with it). Diagnostics: `HLE_SIZING`
+counts the looks and their time, `diagnostics/logs/ab_texsweep.py` reads an A/B run.
+
+## Idle list scratch chunks freed, not all of them, in `-Tuned` (2026-11-29)
+
+`play.ps1 -Tuned` and `-RX7900XTX` set `HLE_CHUNK_TRIM_IDLE=1` (off by itself,
+docs/tuning.md). With the PC's memory pressured (on for most of a run on a 32 GB PC)
+the once-a-second sweep let go of every spare list scratch chunk, 16-33 ms of the
+submitting thread with nothing in the air, and the lists made the same chunks again
+within the second; now it lets go only of those no list took since the sweep before.
+In-run A/B on the reference PC (standing, 10 pairs of 20 s phases): the sweep
+0.43 -> 0.10 ms a frame and its longest call 19-28 -> 5-12 ms, chunks made 2.26 ->
+0.05 a frame, the submitting thread -0.26 ms, the recording threads -2.9 ms, frames
+-0.35 ms on average (lower in 8 of 10 pairs), p90 -0.73 ms, free RAM the same.
+
+New diagnostics (counting only, off): `HLE_SIZING=1` (diagnostics builds) counts,
+beside what the host does, the bytes the front refreshes and the submission's
+write-watch asking would cover with sparse ranges instead of one span per copy (95-100 %
+of the span at the standing spot and driving: no room there), the sweep's time by part, the
+spare send memory, `GlobalMemoryStatusEx` calls and the physical page numbers given out;
+`=light` leaves out the costly range counts. Readers: `diagnostics/logs/sizing.py` and,
+for a one-switch A/B, `ab_sizing.py`.
+
+## Less of the PC's RAM held in `-Tuned` (2026-11-28)
+
+`play.ps1 -Tuned` and `-RX7900XTX` set `HLE_WINDOWS_BAR_PCT=28`,
+`HLE_LIST_LAZY=1`, `HLE_POOL_DISCARD_FRESH=1`, `HLE_SHRINK_KEPT=1` and
+`HLE_POOL_DISCARD_BELOW_MB=0` (each off by itself, docs/tuning.md). Release
+drives on the reference PC from the same start: nothing keeps growing (the
+process's private bytes rise only while the card fills, as the driver mirrors the
+card in commit, and stop at the room rule's line); in the first minutes driving
+free RAM 1.1-2.7 -> 2.6-3.9 GB and the process's working set 15.2-16.2 -> 13.3-15.5
+GB. Frames were not compared: the second drive went through far heavier streets.
+`HLE_VRAM_LINE_PCT` (the room rule's line, 88 as before) is new and off.
+
+## Windows in card memory in `-Tuned`; placed views' shapes no longer grow (2026-11-28)
+
+`play.ps1 -Tuned` and `-RX7900XTX` set `HLE_WINDOWS_BAR_MB=6144`: the
+windows (1 MiB copies of title memory the card reads, 4-6 GB of the PC's
+memory pinned while driving) go to card memory the CPU maps (resizable
+BAR), up to 20 % of the card's budget and none under a budget of 10 GiB;
+the room rule lets the longest idle texture copies go to make room for
+them (1.4-2 % of those are made again). Drives on the reference PC: the
+PC's memory pinned for the card 7.7-10.2 -> 4.0-5.3 GB; at the world's load
+free RAM 0.9-2.0 -> 5.2 GB and the process in memory 16.7 -> 13.6 GB; frames
+within the drives' noise; no picture defect. Memory, not speed.
+
+The shapes of placed views, which grew for the run (1.9 million after eight
+minutes of driving, 550 MB of our heap, never let go), grow far less: the
+words the title leaves from its stack (the holes of a resource's description
+and of a view's) are left out of them, and views of whole placed buffers
+are named whole in their records by a model and their length. A drive made
+about 8,000 shapes by the end of the load where it had made 113,000.
+`HLE_PLACED_FILLER=1` keeps the words as before.
+
+## Soft-view textures hashed on a longer turn in `-Tuned` (2026-11-28)
+
+`play.ps1 -Tuned` and `-RX7900XTX` set `HLE_TEXTURE_TURN=32`: a guarded
+texture all of whose memory lies in the views kept in our books
+(`HLE_SOFT_VIEWS`), which the guard saw unwritten and whose hash never
+found a change behind the guard, is hashed every 32nd frame instead of every
+8th; hot textures and videos written through another view keep the short
+turn. In-run A/B on the reference PC with port 7 (standing, 11 pairs of
+20 s phases, a counter of changed bytes on both sides): textures hashed 17.3
+-> 5.5 MB a frame, the submitting thread's texture time -0.9 ms and its work
+-1.4 ms a frame, frames -1.1 % median of the pairs (8 of 11 lower), -1.5 % at
+equal draws, p90 61.0 -> 58.3 ms; no change the guard did not see and no
+picture defect, a loading screen included. Driving not measured.
+
+## Renderer port 7 on in `-Tuned` (2026-11-27)
+
+`play.ps1 -Tuned` and `-RX7900XTX` turn on renderer port 7
+(`HLE_PORT_JOURNAL=1`): a round of the heaps' records is asked for when
+the title submits, so it runs while the submission waits in the line, and the
+journal's notes are kept in parts with locks of their own. Standing in the
+cell the submitting thread sets the frame: it works about 50 ms of a 53 ms
+frame and waits for memory values the card writes the rest, so what is taken
+off its work comes off the frame. In-run A/B on the reference PC with eight
+list translators (standing, 10 pairs of 20 s phases): its wait for the
+heaps' records 6.6 -> 2.4 ms a frame, its work 41.4 -> 38.4 ms, frames 49.1 ->
+46.1 ms median (-6.2 %; ON below its OFF neighbours in 8 of 9 pairs, one
+even), p90 55.3 -> 53.5 ms; the long frames of the 35/65 ms turns 64.5 ->
+59.9 ms; no picture defect. The same A/B with four translators was neutral:
+the submitting thread then stood at lists still being translated. One drive
+with the same in-run A/B (standing, then on foot and in the car): no error and
+no new picture defect; over the run the wait for the heaps' records 5.9 -> 3.0
+ms a frame and the submitting thread's work 65.9 -> 62.3 ms; the driving
+phases' frames within the drive's noise (ON against its OFF neighbours: median
++1.2 %, mean -0.8 % over 7 phases of 4,000 to 11,600 draws).
+
+## Caches made ahead by `play.ps1 -Warm` (2026-11-27)
+
+Before each start `play.ps1` runs `hle shaders --if-new <the title's
+folder>` and `hle warm --used` with the run's own settings (`-Warm auto`,
+the default; `always`, `off`). A translation is served only under the key it
+was made with, and that key holds the translator's settings (port 5 among
+them): `hle shaders` started by hand without `-Tuned`'s settings fills the
+cache under another key, and the run then translates everything again. Both now
+print the key ("shader cache key ...": the host's wave width, view-heap null
+slot, raw view twins, RDNA bits and port 5), the run's log too, and `--if-new`
+reads nothing when the last complete pass had the same key. `hle warm`
+starts at most four processes unless asked (sixteen left 1,912 of 2,432
+pipelines without a host pipeline on a cold driver cache, four made all), no
+longer writes down as made a pipeline left without one, and makes those once
+more with one process alone at the end.
+
+## Eight list translators on 24 threads (2026-11-27)
+
+`play.ps1 -RX7900XTX`, and `-Tuned` on 24 logical processors and more, start
+eight threads that translate list calls (`HLE_THIN_THREADS=8`) in place of
+four. In-run A/B on the reference PC (Ryzen 9 5900X, `HLE_CCD=near`, so the
+translators sit on the core complex without the title's threads), standing,
+standing, two runs of 20 s phases: frames -0.8% and -3.4% (median against the
+neighbours), p90 -7% and -9%. With four, the submitting thread stood 24-26 ms a
+frame at lists not translated yet, and a list waited 26 ms on average after
+the title closed it; with eight, 11 ms and 7 ms. The translators' work grows by
+a third (more threads share the same structures). One list is still translated
+by one thread at a time: the longest (some 1,900 calls) takes about 30 ms.
+
+## `play.ps1 -Tuned` (2026-11-27)
+
+The measured settings are started with `-Tuned`, in place of `-RX7900XT`: most
+of them are about the 16-thread CPU and 32 GB of RAM, not the card. The old
+name still works (an alias of the same switch). Each start now prints one line
+with the preset and every setting it sets, so a log shows what a run had;
+`-List` prints that line and stops. `-Safe -Tuned` keeps one part per joined
+submission (`HLE_JOIN_PARTS`), as `-Safe` alone does. `-Tuned` without
+`-Safe` sets the same 41 settings as before.
+

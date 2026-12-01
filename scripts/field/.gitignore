@@ -1,0 +1,9 @@
+# What the kit writes when it is used. None of it belongs in the repository:
+# the answer to the question is one person's, on one PC, and the run files name
+# where that person's own copy is.
+consent-given.txt
+census-*.txt
+verify-*.txt
+run-*.ps1
+run-*.log
+run-*.out

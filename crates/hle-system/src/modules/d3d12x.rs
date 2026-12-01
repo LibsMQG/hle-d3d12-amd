@@ -1,0 +1,176 @@
+//! `d3d12_xs.dll`: virtual memory setup, device creation, root signature
+//! serialization. The device and everything it creates live in
+//! `hle-gpu`.
+
+use std::ffi::c_void;
+
+use hle_gpu::device;
+use hle_gpu::object::{HRESULT, Iid, Object};
+
+use crate::{HleExport, HleModule};
+
+/// Device creation; first hands the device the title's general allocator
+/// (`XMemAlloc`, which honours the title's hooks) for resource memory, and
+/// the title's folder (its manifest names the window's icons and caption).
+extern "system" fn create_device(
+    adapter: *const c_void,
+    parameters: *const u32,
+    iid: *const Iid,
+    out: *mut *const Object,
+) -> HRESULT {
+    hle_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
+    hle_gpu::resource::use_page_mapper(super::xmem::map_alias);
+    hle_gpu::resource::use_many_page_mapper(super::xmem::map_aliases);
+    #[cfg(windows)]
+    hle_gpu::on_failure(host_gpu_failed);
+    #[cfg(windows)]
+    if let Some(dir) = crate::runtime::main_image()
+        .and_then(crate::runtime::image_path)
+        .and_then(|exe| exe.parent().map(std::path::Path::to_owned))
+    {
+        hle_gpu::shell::use_title_dir(dir);
+    }
+    // (Hang watch, HLE_HANG_WATCH_S) every thread's stack after its report.
+    #[cfg(all(windows, feature = "diagnostics"))]
+    hle_gpu::hangwatch::set_stacks(hle_loader::dump_stacks);
+    device::create(adapter, parameters, iid, out)
+}
+
+/// A host GPU failure ends the run like a crash: reported to the crash log,
+/// then the process ends as the console ends a title.
+#[cfg(windows)]
+fn host_gpu_failed(what: &str) -> ! {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    hle_loader::log_crash(&format!("hle-d3d12: host GPU failure: {what}"));
+    const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
+    // SAFETY: ends our own process.
+    unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };
+    unreachable!("the process has ended")
+}
+
+/// Makes the host GPU now, before any title code runs, unless
+/// `HLE_HOST_EARLY=0` (then it is made at the title's first command
+/// list): whether there is one and how long making it took. Made inside the
+/// title's start, a slow driver counts against the title's own watchdog
+/// (`hle_gpu::host_early`).
+pub fn make_host_gpu_early() -> Option<(bool, std::time::Duration)> {
+    #[cfg(windows)]
+    if hle_gpu::host_early() {
+        let began = std::time::Instant::now();
+        let made = hle_gpu::prepare_host();
+        return Some((made, began.elapsed()));
+    }
+    None
+}
+
+/// Translates `container` into the cache ([`use_shader_cache`]) ahead of
+/// any run: whether it was there already, or why it does not translate.
+pub fn precompile(container: &[u8]) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        hle_gpu::shader_cache::precompile(container)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = container;
+        Err("no host".into())
+    }
+}
+
+/// The key translations are cached under now, and what it is made of
+/// ([`hle_gpu::shader_cache::key_line`]); the host is opened first.
+pub fn shader_key_line() -> String {
+    #[cfg(windows)]
+    {
+        hle_gpu::shader_cache::key_line()
+    }
+    #[cfg(not(windows))]
+    {
+        "no shader cache on this host".into()
+    }
+}
+
+/// The offline warm-up (`hle translate --warm`), by
+/// [`precompile`]: whether it was translated now.
+pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        hle_gpu::shader_cache::precompile(container).map(|was_there| !was_there)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = container;
+        Err("no shader cache on this host".into())
+    }
+}
+
+/// Keeps the host's translations of the title's shaders in `dir` (a
+/// folder of the cache) across runs, and its compiled pipelines beside it
+/// (`pipelines`).
+pub fn use_shader_cache(dir: std::path::PathBuf) {
+    #[cfg(windows)]
+    {
+        hle_gpu::pipeline::use_pipeline_cache(dir.with_file_name("pipelines"));
+        hle_gpu::shader_cache::use_shader_cache(dir);
+    }
+    #[cfg(not(windows))]
+    let _ = dir;
+}
+
+pub(crate) fn module() -> HleModule {
+    HleModule {
+        name: "d3d12x",
+        dlls: &["d3d12_xs.dll"],
+        exports: vec![
+            HleExport {
+                name: "D3D12ConfigureVirtualMemoryX",
+                address: device::configure_virtual_memory as *const () as usize,
+            },
+            HleExport {
+                name: "D3D12XboxCreateDevice",
+                address: create_device as *const () as usize,
+            },
+            HleExport {
+                name: "D3D12SerializeRootSignature",
+                address: hle_gpu::root::serialize as *const () as usize,
+            },
+            HleExport {
+                name: "D3D12SerializeVersionedRootSignature",
+                address: hle_gpu::root::serialize_versioned as *const () as usize,
+            },
+            // The AMD upscaler's (the smaller console model).
+            HleExport {
+                name: "D3D12CreateRootSignatureDeserializer",
+                address: hle_gpu::root::create_deserializer as *const () as usize,
+            },
+            // A data import: the title reads the id at this address.
+            HleExport {
+                name: "IID_ID3D12Device",
+                address: (&raw const device::IID) as usize,
+            },
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HleResolver, HostPolicy};
+    use hle_loader::ImportResolver;
+    use hle_loader::Resolution;
+    use hle_pe::ImportSymbol;
+
+    #[test]
+    fn the_interface_id_import_is_bound_to_data() {
+        let symbol = ImportSymbol::Name {
+            hint: 0,
+            name: "IID_ID3D12Device".into(),
+        };
+        let r = HleResolver::new(HostPolicy::none());
+        let Resolution::Found { address, .. } = r.resolve("d3d12_xs.dll", &symbol) else {
+            panic!("not bound");
+        };
+        // SAFETY: the address is our static id.
+        assert_eq!(unsafe { *(address as *const [u8; 16]) }, device::IID);
+    }
+}

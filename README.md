@@ -1,0 +1,332 @@
+# hle-d3d12-amd
+
+A translation layer for Windows on AMD hardware. It runs x86-64 PE executables built for another
+platform natively on Windows: their system services are implemented at a high level (HLE), their
+GPU command streams are translated to host Direct3D 12, and their precompiled RDNA (GFX10) shaders
+are recompiled to DXIL. Tuned and measured for **AMD setups**: an AMD Radeon card with an AMD Ryzen
+CPU, on Windows 11 ([the PC below](#the-pc-it-is-measured-on)); `play.ps1 -Tuned` sizes itself to
+yours.
+
+Maintained by **libs**. See [Origins](#origins) for what is ours and what is not.
+
+## Results at a glance
+
+`main` at `48e6467` (renderer port 7 on, `play.ps1 -RX7900XTX`) against the tree this project
+started from (with its own tuned settings), same PC, same fixed test spot standing still,
+diagnostics builds, no errors in the log, picture complete in both. Both at the program's own
+output resolution (no upscaler or render scale of ours), no frame generation, ray-traced light off
+(see [Known limits](#known-limits)).
+
+| | Starting tree | This project | Gain |
+|---|---|---|---|
+| Frame time (median) | 78.8 ms (p90 87.7) | **50.0 ms** (p90 51.9) | **-37 %** |
+| Frame rate | 12.7 fps | **20.0 fps** | **+57 %** |
+| CPU: submitting thread's work per frame | 75.5 ms | **41.0 ms** | **-46 %** |
+| CPU: program waiting at presents | 28.1 ms | 8.1 ms | -71 % |
+| GPU board power (median) | 273 W | **233 W** | **-40 W** |
+| GPU activity / graphics clock | 100 % / 3.08 GHz | 79 % / 2.33 GHz | more frames, less effort |
+| Write-combined memory committed | 13.7 GB | 13.8 GB | about the same |
+| Process RAM: working set / private | 10.8 / 27.5 GB | 11.0 / 27.3 GB | about the same |
+| VRAM in use | 11.0 GB | 12.1 GB | +1.1 GB |
+
+The frame is limited by the CPU thread that turns the program's command lists into Direct3D 12
+work, not by the GPU: most of the gain is that thread doing less. Power, activity and clock come
+from the card's sensors (4 samples a second); the starting tree also keeps the card's clocks up on
+purpose, which is part of the power difference. One run per side (60-67 s): the same build
+varies by about 15 ms from run to run.
+
+A release build of the newest tree (2026-11-30: the pass over the heap's buffer views shortened
+and begun ahead, see [Milestones](#milestones)) at the same spot: **37.2 ms (26.9 fps)**, p90
+38.7 ms, submitting thread 32.4 ms, the card at 267 W and 81 %. The same executable with the pass
+off, later the same evening: 39.0 ms (25.6 fps), p90 40.6 ms, one run a side: -1.8 ms, as the pass's
+in-run A/B (-1.3 ms). Earlier release runs at that spot: 41.1 ms (24.3 fps), p90 44.5 ms, on
+2026-11-28, and 43.1 ms on 2026-11-29 with the tree before this change; the rest of what separates
+them from 37.2 is not attributed to a change (other evenings, other programs open, one build
+varies from run to run). That is what a player runs; the table above compares diagnostics builds.
+
+Since the column before this one (64.7 ms on `1ef9e07`): `HLE_SKIP_WC_BACK` (-22.9 % in an
+in-run A/B), `HLE_CCD` (our threads placed by core complex: far -3.3 %, near another -1.5 %
+standing and -14.8 % moving fast), eight list translators (-0.8 % and -3.4 %) and renderer port 7
+(-6.2 %). Standing here the frames still come short and long by turns (about 36 and 60 ms): in
+the long ones the submitting thread copies about 25 MB of the program's memory, in the short ones
+2-7 MB. See [Milestones](#milestones). Redacted excerpts of the logs behind these numbers are in
+[run-logs/](run-logs/).
+
+**This repository contains no third-party program files, code or assets.** You need your own,
+legally obtained copy of the software you run with it. The asset policy
+([docs/asset-policy.md](docs/asset-policy.md)) is checked by `cargo xtask policy` and by the
+pre-commit hook (`cargo xtask install-hooks`).
+
+Contents: [Results](#results-at-a-glance) · [PC](#the-pc-it-is-measured-on) ·
+[Milestones](#milestones) ·
+[Origins](#origins) ·
+[Our own work](#our-own-work) ·
+[Known limits](#known-limits) ·
+[How to run it](#how-to-run-it) ·
+[License](#license)
+
+## The PC it is measured on
+
+| | |
+|---|---|
+| GPU | AMD Radeon RX 7900 XTX, 24 GB |
+| CPU | AMD Ryzen 9 5900X |
+| RAM | 32 GB DDR4-3600 |
+| OS | Windows 11 Pro |
+
+## Milestones
+
+Standing still in one fixed test spot, release or diagnostics build, median frame time; the
+program's own output resolution, no frame generation, ray-traced light off.
+
+| Date | Where it stood |
+|---|---|
+| 2026-11-25 | First run on this PC: menus at 30 fps; entering the 3D scene took about two minutes of pipeline compilation; then 0.1-1.8 fps, with about 16% of the draws dropped for lack of a pipeline. |
+| 2026-11-26 | The project's own first line, with its speed switches: 143 ms a frame (7 fps). |
+| 2026-11-26 | Rebased on a faster existing tree, with this project's fixes and diagnostics on top: 73 ms (13.6 fps), picture complete once the pipeline cache is built, no errors in the log. |
+| 2026-11-27 | Renderer ports 1 and 5, then submit-thread changes and buffers in place: about 70 ms; the submitting thread's work went from ~77 to ~57 ms a frame. |
+| 2026-11-27 | Renderer port 2 (descriptor stores tell their slots): **about 68 ms (14.7 fps)**, submitting thread ~51 ms; no picture defects standing, walking or moving fast. |
+| 2026-11-27 | Descriptor records compared in place, dynamic bits, prelude pool: **64.7 ms (15.5 fps)**, submitting thread 48 ms, GPU at 199 W instead of the starting tree's 273 W (the first side-by-side measure; [run-logs](run-logs/)). |
+| 2026-11-27 | Renderer port 6 on (guards' lock waits 26.4 -> 4.0 ms a frame, frames -2.6 %); `HLE_SOFT_VIEWS=copies` (moving fast: slow frames about halved, p99 457 -> 271 ms). |
+| 2026-11-27 | Write-combined memory of 1 MiB and over kept on the card (`HLE_SKIP_WC_BACK`): **about 54 ms (18.4 fps)**, submitting thread ~36 ms, the card waiting for it 22.5 -> 10.0 ms a frame; then `HLE_CCD` (our threads placed by core complex): far -3.3 %, near another -1.5 % standing and -14.8 % moving fast. |
+| 2026-11-27 | Light frames above 30 a second (on in `play.ps1`, at up to 60): loading screens 30 -> 59 fps, the pause menu about 55, the map 30 -> 42-50, at their normal speed; the 3D scene stays at the program's 30. |
+| 2026-11-27 | Eight list translators on 24 threads, then renderer port 7 on (a round of the heaps' records asked for at the program's submit: the submitting thread's wait for them 6.6 -> 2.4 ms a frame, frames -6.2 % in an in-run A/B): **50.0 ms (20.0 fps)** in [Results at a glance](#results-at-a-glance), submitting thread 41 ms, the program waiting at presents 8 ms. |
+| 2026-11-28 | Guarded textures in soft views hashed every 32nd frame instead of every 8th (`HLE_TEXTURE_TURN=32`, -1.1 % in an in-run A/B), the windows in card memory (`HLE_WINDOWS_BAR_MB=6144`: the PC's memory pinned for the card while moving fast 7.7-10.2 -> 4.0-5.3 GB; memory, not speed) and placed views' records no longer growing with every new area. First measure of a **release build** (what a player runs: no diagnostics counters), same spot: **41.1 ms (24.3 fps)**, p90 44.5 ms, submitting thread 32.5 ms, the program waiting at presents 3.4 ms, the card at 240 W and 78 % ([run-logs](run-logs/)). Not an A/B with the row above: that one is a diagnostics build, and runs vary by about 15 ms. |
+| 2026-11-29 | New counters (`HLE_SIZING`) found the once-a-second sweep taking 11-12 ms a call on the submitting thread, with the card idle: with the PC's memory pressured, as it is for most of a run on 32 GB, it freed every spare list scratch chunk and the lists made them again within the second. `HLE_CHUNK_TRIM_IDLE=1` frees only those no list took: the sweep's longest call 19-28 -> 5-12 ms, chunks made 2.26 -> 0.05 a frame, frames -0.35 ms on average (lower in 8 of 10 pairs of an in-run A/B), p90 -0.73 ms, free RAM the same. Small, but without a cost. |
+| 2026-11-30 | The once-a-frame pass over the heap's buffer views (shaders pick them by a computed index) shortened and begun ahead at the program's present (`HLE_HEAP_PASS_WIDE`, `HLE_HEAP_PASS_EARLY`, on in `-Tuned`): the list that first needs it waited 9.6 -> 1.0 ms at its close, frames **-1.3 ms** in an in-run A/B standing (lower in 8 of 9 pairs), frame to frame 5.6 ms less uneven (9 of 9); moving fast, the pass 33.4 -> 15.5 ms (9 of 9), frames not resolved. Release build, same spot: **37.2 ms (26.9 fps)**, p90 38.7 ms, submitting thread 32.4 ms, the program waiting at presents 2.7 ms, the card at 267 W and 81 % ([run-logs](run-logs/); 184 s, its three minutes 37.5 / 37.2 / 36.4 ms). The same executable with the pass off, the same evening: 39.0 ms (25.6 fps), p90 40.6 (one run a side: -1.8 ms, as the A/B). Not an A/B with the release runs before it (41.1 ms on 2026-11-28, 43.1 ms on 2026-11-29): runs vary. |
+
+Moving fast through the scene is still far slower (median about 77 ms, p99 about 240 ms, with
+everything in `-Tuned` on before `HLE_CCD=near`, which took another 14.8 % off those frames
+in its A/B): pipelines met for the first time and memory pressure, see
+[Known limits](#known-limits).
+
+## Origins
+
+This is a modified version of an existing GPL-3.0 open-source project, and it includes changes
+written by other people in community trees of that project. Their authorship is not ours and we
+claim no credit for it. What this repository adds is listed under [Our own work](#our-own-work);
+everything else comes from others' GPL-3.0 work, and the license is kept as theirs
+([License](#license)).
+
+## Our own work
+
+What libs wrote for this project.
+
+### Diagnostics
+
+All off by default and counting only; release builds have them too.
+
+| Switch | Says |
+|---|---|
+| `HLE_CPU_STATS=1` | every 5 s, per frame: the submitting thread's waits for work in flight, by what it was about to read and why the card's steps did not take it; how many of the bytes waited for really changed; fills of upload memory by who made them; the write watch's `VirtualQuery` calls |
+| `HLE_DISK_STATS=1` | the DirectStorage read report (requests, MB/s, workers) at info level |
+| `HLE_MEM_OWNERS=<csv>` | upload and shared buffers with the code that asked for them; every 30 s the write-combined and private memory blocks by size and owner |
+| `HLE_CHANGED_BYTES=1` | (diagnostics build) how much of what is copied into host copies differs from what they held |
+| `HLE_SIZING=1` / `light` | (diagnostics build) what candidate changes would save before they are made: the front refreshes and the write-watch asking with sparse ranges against one span per copy, the sweep's time by part, list scratch chunks and spare send memory kept, made and freed, `GlobalMemoryStatusEx` calls, physical page numbers given out (`light`: without the costly range counts) |
+| `HLE_PORT_DESCRIPTORS_SORT=1` | sorts the view records renderer port 2's stores did not report: by kind, by whether a near slot was reported, by whether the bytes copy a reported record |
+| `HLE_PORT_DESCRIPTORS_TRACE=1` | a hardware write-breakpoint tracer (DR0-DR3 on every thread) that names the code writing records port 2 missed |
+
+`diagnostics/` holds the probes and scripts that read these counters and measure the host.
+
+What they showed: the frame is limited by the submitting thread (preparation plus waits for
+the card, one after the other), not by RAM or VRAM traffic; port 2's real misses are about
+6 records a frame out of 65,000 and none of them is a CPU write through the heap's address.
+
+### Speed and correctness changes
+
+- **Descriptor slot bits** (`4b77a27`): per-slot bits keep two hot locks out of writes that
+  change nothing there (-1.9% frame time, in-run A/B).
+- **Every change adapted and measured on this tree**: changes made for other trees were adapted
+  here (in-place page budget, deferred unmappings, remap marks, modules this tree does not have),
+  and switches were added so that each could be measured on this PC.
+- **Switches for always-on changes** (`HLE_TAKE_AVX2`, `HLE_PENDING_FLAG`,
+  `HLE_WIDE_SMALL`) so each one could be measured: 256 KiB wide jobs turned out slower and
+  are now opt-in; port 2 can be flipped inside a run. Changes were measured with the in-run A/B
+  (`HLE_AB`), since the same build varies ~15 ms from run to run.
+- **Measured defaults in `play.ps1 -Tuned`**: card clocks no longer kept up
+  (`HLE_CARD_AWAKE` off); ports 1, 2, 5, 6 and 7, `HLE_PORT_BUFFERS`, `HLE_SYNC_IN_PLACE`,
+  `HLE_SOFT_VIEWS=copies`, `HLE_TEXTURE_TURN=32`, `HLE_WINDOWS_BAR_MB=6144`, `HLE_WINDOWS_BAR_PCT=28`, `HLE_LIST_LAZY=1`,
+  `HLE_POOL_DISCARD_FRESH=1`, `HLE_SHRINK_KEPT=1`, `HLE_POOL_DISCARD_BELOW_MB=0`,
+  `HLE_CHUNK_TRIM_IDLE=1`, `HLE_HEAP_PASS_WIDE=1`, `HLE_HEAP_PASS_EARLY=1`, `HLE_SKIP_WC_BACK` and `HLE_CCD=near` on.
+  `-Tuned` sizes the parts that depend on the PC (our helper threads by its logical processors,
+  memory kept in place by its RAM, card buffers by its VRAM) and is not tested as such;
+  `-RX7900XTX` is the same preset with the exact, measured values of the PC above.
+  `play.ps1 -Tuned -List` prints every setting ([How to run it](#how-to-run-it)).
+- **The host GPU is made before the program starts** (`HLE_HOST_EARLY`, on): the program's own
+  30 s start-up watchdog no longer ends the run while AMD's driver reads its pipeline cache in
+  `D3D12CreateDevice` (5 of 46 starts ended this way before).
+- **Light frames above 30 a second** (`HLE_FPS`; on in `play.ps1` at 60, `-Fps <N>` for
+  another rate, `0` for no limit, `off` or `-Safe` for the program's 30): after
+  8 frames in a row of at most 500 draws (videos, loading screens, the pause menu, the map), a
+  frame is held only to 1/N s instead of the program's 33.3 ms ticks. The program's own frame limiter
+  (`QueryPerformanceCounter` and `Sleep(2)` against its frame interval) is let through for those
+  frames, and its simulation's shortest step follows N, so its time keeps to the wall clock.
+  Loading screens 30 -> 59 fps, the pause menu about 55, the map 30 -> 42-50; the 3D scene and
+  the menus drawn over it stay at 30.
+- **CI**: clippy clean with `-D warnings` in both CI variants; tests that share global state
+  (watch, call hooks) run one at a time, so the suite no longer fails at random. The CI machine
+  has no graphics card (its device is the software adapter, WARP), so the depth-bounds test
+  checks the depth-test-off case only on an AMD, NVIDIA or Intel card; before that it failed on every CI run and
+  the tests of the other crates never ran there.
+
+## Known limits
+
+- Ray-traced light is off by default: the stages of the program's ray-tracing structure builder (a
+  few hundred dispatches a frame) are dropped, and an estimate (`HLE_AMBIENT`) stands in for
+  the indirect light. `scripts\play.ps1 -RayTracing` runs the builder
+  ([docs/ray-tracing.md](docs/ray-tracing.md)): lit interiors at a cost in card time,
+  not yet measured on this tree. These stages are the only dispatches the runs drop, apart from
+  pipelines still being compiled.
+- Two device methods that create pipelines from native code pieces are not implemented; the program
+  then makes the same pipelines through the stream method (measured), so no draw is lost. The 203
+  shaders the recompiler cannot translate (geometry shaders of one voxelization pass, three text
+  programs, five shadow tracers) are in no pipeline the program draws or dispatches with.
+- Moving fast through new areas: pipelines never met in an earlier run are compiled
+  when first met (`play.ps1` builds the ones earlier runs drew with before each start, see
+  [Caches made ahead](#caches-made-ahead)), and with 32 GB of RAM free memory falls to 1-2 GB. The
+  program's memory remapping was 300-850 ms a second; with `HLE_SOFT_VIEWS=copies` (on in `-Tuned`)
+  about 120, nearly all of it the program's own mapping calls, and it runs at about 9 fps there.
+- Vegetation that vanishes and comes back, and white dots on some walls, happen with every switch of
+  `-Tuned` on or off (checked one by one; port 6 also in an in-run A/B in front of an
+  interior wall, where its textures looked the same on and off).
+- After any change to the shader recompiler, settings that change the translation or another card,
+  the shader cache is made again: `play.ps1` does it before the program starts (a few minutes,
+  once), instead of several minutes of missing textures in the first run.
+
+## How to run it
+
+See [docs/requirements.md](docs/requirements.md) for the requirements and the page-file setting a
+32 GB PC needs.
+
+**The shortest way: double-click [start.cmd](start.cmd)** in this folder (from a normal, not
+administrator, session). It is `scripts\setup.ps1 -Play -NoShortcut`: the same steps as below
+and then the start itself, and it keeps the window open so you can read what it did. What you
+write after it is passed on, so `start.cmd -Check` only looks.
+
+**The same by hand: [scripts/setup.ps1](scripts/setup.ps1)**, from a normal (not administrator)
+PowerShell window in this folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+```
+
+It checks this PC (Windows x64, AVX2, the card, its VRAM and driver, RAM and the page file; it
+points to the page-file window but does not change it), offers to install what is missing of
+Rust and the MSVC build tools with winget, asks where your own copy of the program is and writes
+`hle.toml` (caches and saves next to this folder in `<this folder>-data`, or `-DataDir`),
+builds `target\release\hle.exe` and makes a desktop shortcut that starts `play.ps1` with the
+preset for this PC (`-RX7900XTX` on the reference build, `-Tuned` elsewhere; `-Preset` picks
+another). `-Play` starts it at the end instead of leaving you the shortcut. `-Check` only looks
+and changes nothing; `-Exe`, `-NoBuild`, `-NoShortcut`, `-Yes` and `-Build diag` are for
+scripted use. Nothing of the program is downloaded or copied.
+
+By hand, in short:
+
+```powershell
+copy hle.example.toml hle.toml      # then set your paths, outside this folder
+cargo build --locked --release -p hle
+scripts\play.ps1 -Tuned -Build release -Exe <path of your copy's executable>
+```
+
+**Two presets.** `-RX7900XTX` is the measured one: the exact values used for every number in this
+README, made for a build like [the PC it is measured on](#the-pc-it-is-measured-on) (RX 7900 XTX
+with 24 GB of VRAM, a 12-core / 24-thread Ryzen 9 5900X, 32 GB of RAM). `-Tuned` is the generic
+one, **not tested as such on any PC**: the same switches that measured faster, with the parts that
+depend on the machine sized to it when it starts. It is a starting point, and these are the
+tools to tune it to your PC: `-List` prints every setting it would use, the first line it prints
+says what it was sized for, `-Threads <n>` and `-RamGB <n>` size it as for another machine,
+`-More @{...}` sets any value by hand, and the in-run A/B (`HLE_AB`, diagnostics build)
+compares two values inside one run. Every setting, what it measured and whether it is worth
+trying the other way is in [docs/tuning.md](docs/tuning.md); an AI assistant asked about the
+presets is pointed there by [CLAUDE.md](CLAUDE.md). Even on the reference PC `-Tuned` is not
+`-RX7900XTX`: it leaves the card buffer copies to the build's own VRAM-based limit (about
+5,900 MB on a 24 GB card, a quarter of its budget, against the measured 1536 MB), which is not measured.
+
+How `-Tuned` sizes the parts that depend on the machine:
+
+| | 24+ logical processors | 16-23 | 12-15 | 8-11 | under 8 |
+|---|---|---|---|---|---|
+| Our helper threads (`THIN` / `UNDER` / `LAND_THREADS`) | 8 / 3 / 3 (measured) | 4 / 3 / 3 (measured) | 3 / 2 / 2 | 2 / 1 / 1 | 1 / 1 / 1 |
+
+Memory kept in place (`HLE_INPLACE_MB`): 3072 MB with 32 GB of RAM (measured), 1536 with
+16-31 GB, 768 under 16. Card buffer copies (`HLE_CARD_BUFFERS_MB`) are left to the build,
+which sizes them by the card's VRAM budget (512 MB up to a 12 GiB budget; 2048 MB under 20 GiB,
+that is 16 and 20 GB cards; from 20 GiB a quarter of the budget, at most 8192 MB: about 5,900 MB
+on a 24 GB card). "Measured" marks the values of the reference PC; the others follow the same
+rule and were not run.
+
+`-RX7900XTX` (old name `-RX7900XT`) keeps those exact values whatever PC runs it. With 12 GB of
+VRAM or less, watch "Dedicated GPU memory" in Task Manager: on the PC
+above the program uses about 11 GB of it.
+
+**Fullscreen.** Alt+Enter or F11 switches the program's window to borderless fullscreen on its
+monitor and back, and it starts in it; `-Windowed` (or `HLE_FULLSCREEN=0` in the
+environment) starts it in a window instead. The picture keeps the program's own size and is
+stretched to the monitor (a monitor that is not 16:9 shows it stretched). There is no exclusive
+fullscreen.
+
+Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6 and mesh shaders,
+Rust (the toolchain is pinned) and the MSVC build tools.
+
+### Caches made ahead
+
+Two caches keep the compiling out of the run, and both fill themselves while it runs: every
+shader is translated the first time the program asks for it and kept, and every host pipeline is
+kept in a pipeline library and the driver's cache; the pipelines a run drew with are started
+early, while the next run loads. What a run meets for the first time is compiled then (missing
+textures, long frames).
+
+`play.ps1` also makes them ahead before each start (`-Warm auto`, the default), with the same
+settings as the run, since a translation is served only under the key it was made with:
+
+- `hle shaders --if-new <the program's folder>` translates every shader there when the shader
+  cache key changed (a new translator, settings that change the translation, another card): a
+  few minutes once, and nothing read otherwise. It prints the key ("shader cache key ..."); the
+  run's log has the same line, and they must say the same.
+- `hle warm --used` makes the host pipelines earlier runs drew with that the driver's cache
+  does not have yet, in at most four processes, then once more one at a time those left without
+  one. Nothing to do when no run met new pipelines.
+
+`-Warm always` translates again whatever the key; `-Warm off` starts the program at once (scripted
+measurements, or when the caches are known to be warm).
+
+### PC controls
+
+With no pad connected the keyboard drives a stand-in pad: W A S D and I J K L the sticks, the
+arrows the D-pad, Enter, Backspace, X, Y the face buttons, Q / E the shoulders, Z / C the
+triggers, F / H the stick clicks, Esc / Tab Menu and View. `HLE_PC_CONTROLS=1` (off by
+default; `play.ps1 ... -More @{HLE_PC_CONTROLS='1'}`) gives mouse look and a PC-style layout
+instead, in two forms:
+
+| | Form 1 | Form 2 |
+|---|---|---|
+| Mouse | look (right stick); left button RT, right button LT, middle RS | look; left button LB, right button RB, middle RS |
+| W / S | left stick forward / back | RT / LT |
+| Space | X | RB |
+| E | D-pad right | LS |
+| H | RS | D-pad right |
+
+In both: A / D the left stick's sides, Enter or Shift A, Backspace or R B, X X, F or Y Y, Tab LB,
+Q RB, Ctrl LS, C or Caps Lock RS, Esc or P Menu, V View, the arrows the D-pad (M, Z, G also up,
+down, left), keypad 8 4 2 6 the left stick, I J K L the right stick.
+
+- `F5` switches between the two forms, and the window's caption says which one is on. `F`
+  switches them too; `F5` puts the form right when `F` switched it at the wrong moment, and
+  `HLE_AUTO_DRIVE=0` leaves the switching to `F5` alone.
+- The cursor is held inside the window only while the window is in front. It is given back on
+  `Esc`, on `F6`, and when the window loses the focus or is minimized, moved
+  or sized; a click into the window or `F6` takes it again. Raw mouse input follows the keyboard
+  focus: nothing is read while another program is in front, and no hook is set.
+- `HLE_MOUSE_SENS=<x>` (default `1.0`) and `HLE_MOUSE_INVERT_Y=1` set the look.
+  `HLE_KEYBINDS=<key>=<target>,...` gives keys other targets (`Space=A, B=RT, P=None`): a pad
+  button (`A B X Y LB RB LS RS MENU VIEW DUP DDOWN DLEFT DRIGHT`), `LT`, `RT` or `NONE`. A rebound
+  key does only that, a movement key too.
+
+## License
+
+GPL-3.0-or-later, the license of the project this one is a modified version of. See
+[LICENSE](LICENSE); the one file that is not covered is named in
+[docs/asset-policy.md](docs/asset-policy.md). Code ported from other GPL projects keeps its
+license notice in the file it is in.
+
+This project's own changes were made with [Claude Code](https://claude.com/claude-code).

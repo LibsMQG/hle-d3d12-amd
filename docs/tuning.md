@@ -1,0 +1,144 @@
+# Tuning: which preset, and what each setting is worth
+
+This page is for people tuning their own PC, and for an AI assistant (Claude or another) asked
+"which settings should I use?". It lists every setting the presets in
+[`scripts/play.ps1`](../scripts/play.ps1) turn on, what each one does, what it measured, and
+whether it is worth trying the other way. The numbers come from the runs behind this tree's
+commits; the logs of the main ones are in [run-logs/](../run-logs/README.md).
+
+**Where the numbers come from.** One PC: RX 7900 XTX 24 GB, Ryzen 9 5900X (12 cores, 24
+threads, two core complexes), 32 GB of RAM, Windows 11 Pro. Most are in-run A/Bs
+(`HLE_AB`, below): the switch turned on and off every 20 s inside one run, standing still in
+one fixed test spot unless the row says driving. "Frames -3.3 %" means the median frame time
+of the phases with the switch on, against the neighbouring phases with it off. The same build
+varies by about 15 ms from run to run, so numbers from separate runs are weaker and say so.
+
+## For an assistant: how to recommend
+
+1. Ask for the PC: CPU model (logical processors, one or two core complexes, X3D or not, two
+   kinds of cores or not), RAM in GB, graphics card and its VRAM, and what matters most to
+   them (standing frame rate, driving, memory use, or just a picture without defects).
+   `scripts\field\census.ps1` reports all of that, and the commit limit with it (it asks
+   permission first, starts nothing and needs no build): [scripts/field](../scripts/field/README.md).
+2. Pick the preset:
+   - a PC like the reference one (24 GB AMD card, 12 or more cores in two core complexes,
+     32 GB of RAM): `-RX7900XTX`, the measured set;
+   - any other PC: `-Tuned`. It sizes threads, memory kept in place and card buffers to the
+     PC; only the reference PC's sizes were measured, the others follow the same rule.
+   - something wrong (crash, device lost, picture defects): `-Safe` first, then the
+     [troubleshooting](#when-something-is-wrong) rows.
+3. Tell them to run `scripts\play.ps1 -Tuned -List -Exe <their exe>` and read the first line:
+   it says what the preset was sized for and every value it will start with.
+4. Name the few settings that matter most on their PC (the tables below say which), and that
+   the way to know is an in-run A/B on their own PC, not a guess: numbers here are of one PC.
+5. Say plainly what is not measured: `-Tuned` as a whole on any PC, every NVIDIA and Intel
+   card, CPUs below 16 threads, cards below 24 GB.
+
+## Presets
+
+| Switch of `play.ps1` | What it is |
+|---|---|
+| (none) | The base line below: the inherited settings every preset starts from. |
+| `-RX7900XTX` (old name `-RX7900XT`) | `-Tuned` with the exact values measured on the reference PC, whatever PC runs it. Every number in the README is of it. |
+| `-Tuned` | The same switches, the PC-dependent parts sized to the PC at start. Not tested as such on any PC; a starting point. |
+| `-Safe` | Without the newer, faster ways: one part per joined submission, no list thinning, no uploads ahead, page compares on the submitting thread, no landing echo; light frames left at the title's 30. The first thing to try when something is wrong. |
+| `-RayTracing` | The title's ray-tracing structure builder on (`HLE_BVH_BUILDER=1`): lit interiors, about a third slower; not yet measured on this tree. |
+| `-Fps <n>` / `-Fps off` | Light frames (at most 500 draws: videos, loading, pause, map) at up to n a second; 60 by default, `off` leaves the title's 30. |
+| `-SkipMovies once` / `all` | Skips the opening movies; `all` also the looping menu backgrounds (they stay dark). |
+| `-Threads <n>`, `-RamGB <n>` | With `-Tuned`: size it as for another machine. |
+| `-More @{NAME='value'}` | Any setting by hand, on top of the preset. |
+| `-Warm auto` / `always` / `off` | Caches made ahead before the title starts, with the run's settings (README, "Caches made ahead"): `auto` (default) translates every shader only when the cache key changed and makes the pipelines earlier runs drew with that the driver lacks; `always` translates again; `off` starts at once. Scripted measurements may want `off` so a start is not held up. |
+| `-List` | Prints the settings and stops. |
+
+## Settings in `-Tuned` / `-RX7900XTX`, by weight
+
+Ordered by what they measured on the reference PC. "Try off?" says whether turning it off is
+worth an A/B on another PC.
+
+| Setting | Value | What it does | Measured (reference PC) | Try off? |
+|---|---|---|---|---|
+| `HLE_SKIP_WC_BACK` | `1` | What shaders write to the title's write-combined memory (written by its CPU, never read back) is not fetched back from the card, for buffers of 1 MiB and more. | In-run A/B, 12 pairs: frames 70.1 -> 54.4 ms (-22.9 % median), submitting thread 55.2 -> 35.8 ms; drives without errors or defects. **The biggest single gain.** | Only for picture defects (dark rooms were the small buffers, already left out). |
+| `HLE_CCD` | `near` | On a CPU with two core complexes, our submitting thread and helpers stay beside the title's threads; only the list translators go to the other complex. `far` sends all of ours away. | far against none: -3.3 % (17 of 18 pairs). near against far: -1.5 % standing (p90 -6.6 %), **-14.8 % driving** (p90 -13.7 %, the title's waits at presents -35 %). | No effect on one complex, X3D or two kinds of cores. On other two-complex CPUs, A/B `near` against `far`. |
+| Renderer ports 1 and 5: `HLE_PORT_CONSTANTS`, `HLE_PORT_CBV` | `1` | The title's 174 MB ring of constants read and written by the card where it is; constant buffers read in place. | Submitting thread 76-78 -> 60-63 ms a frame (two runs each). Port 5 starts the first run from a cold shader cache. | No. |
+| `HLE_PORT_JOURNAL` (port 7) | `1` | A round of the heaps' records asked for at the title's submit, so it runs while the submission waits in the line; the journal's notes in parts with locks of their own. | In-run A/B with eight list translators, 10 pairs standing: the submitting thread's wait for the heaps' records 6.6 -> 2.4 ms a frame, frames -6.2 % median (8 of 9 pairs lower, one even), p90 -1.8 ms. With four translators it was neutral (the submitting thread waited for translation then). One drive with the same A/B: the wait 5.9 -> 3.0 ms, frames within the drive's noise, no error or new defect. | Yes with fewer list translators: it pays only where the submitting thread sets the frame. |
+| `HLE_HEAP_PASS_WIDE`, `HLE_HEAP_PASS_EARLY` | `1` (not with `-Safe`) | The once-a-frame pass over the heap's buffer views: noted and its copies' references taken by the threads that look, and most of the next frame's begun at the title's present; the list that first needs it waits less at its close, the submitting thread for that list, the card runs out of work less. `EARLY` needs `WIDE`. | In-run A/B standing with eight translators, 9 pairs of 15 s phases: frames 44.65 -> 43.2 ms (-1.3 ms median, 8 of 9), frame to frame 5.6 ms less uneven (9 of 9), the list's close waits 9.6 -> 1.0 ms; p90 -0.75. Driving, 9 pairs: the pass 33.4 -> 15.5 ms (9 of 9), frames -0.6 ms unresolved. | Only for a picture defect that comes and goes: `WIDE=0` is off both. |
+| `HLE_PORT_GUARD` (port 6) | `1` | The guards' lock shared, each block changed under its own claim. | In-run A/B: lock waits 26.4 -> 4.0 ms a frame, frames -2.6 % (6 of 7). Cleared of the house-texture doubt by a later A/B. | No. |
+| `HLE_PORT_DESCRIPTORS` (port 2) | `1` | The title's descriptor stores tell which slots they wrote, instead of the whole view heap being asked every round. | In-run A/B: heap records 27.9 -> 19.3 ms, submitting thread 55.2 -> 50.9 ms, frames -1.5 % (6 of 7). | No. |
+| `HLE_SOFT_VIEWS` | `copies` | The views of the title's batch page-mapping copies kept in our books and mapped only when touched. | Two drives: remapping 316 -> 118 ms a second, p99 457 -> 271 ms, time in 250 ms+ frames 13.3 -> 5.4 %; median the same. **Driving only.** | Only for picture defects (`off`). |
+| `HLE_TEXTURE_TURN` | `32` | A guarded texture wholly in those views, unwritten per the guard and never found changed behind it, hashed every 32nd frame instead of every 8th; hot textures and videos keep the short turn. | In-run A/B with port 7, 11 pairs standing: textures hashed 17.3 -> 5.5 MB a frame, the submitting thread's work -1.4 ms a frame, frames -1.1 % median of the pairs (8 of 11 lower), p90 61.0 -> 58.3 ms; no change the guard missed, no picture defect (a loading screen included). Driving not measured. | Only for a picture that changes late (`8`). |
+| Helper threads `HLE_THIN_THREADS` / `UNDER_THREADS` / `LAND_THREADS` | 8 / 3 / 3 (`-Tuned`: by logical processors, 8/3/3 from 24, 4/3/3 from 16) | Our threads that translate list calls, compare title bytes and land copies. | On 24 threads with `HLE_CCD=near` (in-run A/B, standing, two runs): eight translators against four, frames -0.8% and -3.4% median, p90 -7% and -9%, the submitting thread's wait for untranslated lists 24-26 -> 11 ms a frame, a third more of the translators' work. On 16 threads 8/6 were too many: free roam 6-13 ms less preparing a frame with 4/3/3. Smaller counts for fewer processors are not measured. | **Yes on CPUs under 24 threads, or with one core complex**: one step up or down, A/B by runs. |
+| `HLE_PORT_BUFFERS` | `1` | Port 1 also for title buffers above 4 GiB lying in one stretch (about 80, 15 MB). | Snapshots 4.5 -> 2.6 ms a frame, 10 MB a frame less compared (four runs). | No. |
+| `HLE_SYNC_IN_PLACE` | `1` | Heap records read where they are and compared with AVX2, no copy of each page first. | In-run A/B, 19 pairs: reading and comparing 4.6 -> 3.3 ms, lower in every pair; frames within noise. | No. |
+| `HLE_CHUNK_TRIM_IDLE` | `1` | With the PC's memory pressured (under 3 GB free: most of a run on 32 GB), the once-a-second sweep lets go only of the list scratch chunks no list took since the sweep before; before, of all of them, and the lists made them again within the second. | In-run A/B, 10 pairs standing: the sweep 0.43 -> 0.10 ms a frame, its longest call 19-28 -> 5-12 ms, chunks made 2.26 -> 0.05 a frame, the submitting thread -0.26 ms, the recording threads -2.9 ms, frames -0.35 ms (8 of 10 pairs lower), p90 -0.73 ms; free RAM the same. | No. |
+| `HLE_POOL_DISCARD`, `HLE_FILL_TITLE`, `HLE_PARTIAL_DELTA` | `1` | Pool pages given back when free RAM is low; the title's fills not waiting behind flights; only changed texture levels sent again. | Free roam, walking's slowest tenth 7.7 -> 14.1 fps (an older line). | No. |
+| `HLE_PRELUDE_POOL` | `1` | One shared pool of preludes instead of one command allocator (~1.5 MB, never freed) per list. | Write-combined memory 13.93 -> 12.43 GB (-1.5 GB); frames +1.6 % (within the 2 % kept). **Memory, not speed.** | Only if frames matter more than 1.5 GB (`0`). |
+| `HLE_WINDOWS_BAR_MB` | `6144` | The windows (1 MiB copies of title memory the card reads) in card memory the CPU maps (resizable BAR) instead of the PC's memory, up to 20 % of the card's budget (`HLE_WINDOWS_BAR_PCT`), none under a budget of 17 GiB (a 20 GB card and up: on 16 GB and less they stay in the PC's memory, where the card's room is the texture copies'); they make room by letting the longest idle texture copies go. | Drives: the PC's memory pinned for the card 7.7-10.2 -> 4.0-5.3 GB; at the world's load free RAM 0.9-2.0 -> 5.2 GB; texture copies made again 1.4-2 %; frames within the drives' noise; no picture defect. **Memory, not speed.** | Off by itself without BAR, and on cards under 20 GB. A 20 GB card: measured on a 24 GB one only. |
+| `HLE_WINDOWS_BAR_PCT` | `28` | The share of the card's budget the windows in card memory may take (20 by itself): with it all of them fit, none stays in the PC's memory. | Release drive: free RAM 1.1-2.7 -> 2.6-3.9 GB in the first minutes driving, with the four rows below. | Takes that much more of the card; measured on a 24 GB card only. |
+| `HLE_LIST_LAZY` | `1` | Lists of ours (with `HLE_THIN=1`) hold a host list only while they record; a submission takes it and leaves none, the next reset takes an idle one. | About 400 fewer host lists (1,240-1,310 alive against 1,556-1,565), each 1-2 MB of the driver's memory; the line's thread no longer makes and closes one per list. | Frames not compared in a drive yet. |
+| `HLE_POOL_DISCARD_FRESH` | `1` | A pool page DirectStorage wrote again after its unmapping is kept when its discard comes due (before, it was reset with its new bytes). | Counted 0 in the drives so far: a safety net. | None seen. |
+| `HLE_SHRINK_KEPT` | `1` | Host lists' tables a burst grew, and per-thread read buffers over 8 MiB, given back instead of kept for the run. | Part of the RAM above; not measured alone. | A table grows again on its next big recording. |
+| `HLE_POOL_DISCARD_BELOW_MB` | `0` | The pool discard from the load on, not only under 4 GB of free RAM. | At most a few hundred MB at the load. | None seen. |
+| `HLE_ASK_EARLY`, `HLE_HEAP_SYNC_EARLY`, `HLE_JOIN_PARTS`, `HLE_JOIN_LISTS`, `HLE_TITLE_PRIORITIES` | `2`, `1`, `16`, `96`, `1` | Write watch asked early, heap records every 1 ms, longer joined submissions, the title's idle threads below normal. | Measured on an older line for 20 fps on a 7800X3D (CHANGELOG.md); not re-measured here one by one. | `JOIN_PARTS` is A/B-able; the rest by runs. |
+| `HLE_INPLACE`, `HLE_INPLACE_MB` | `1`, `3072` (`-Tuned`: 3072 / 1536 / 768 by RAM) | Windows of title memory in private memory used in place; up to this much locked into RAM. | 3072 measured with 32 GB; the smaller sizes are not measured. | **Yes with 16 GB of RAM or less**: lower it if the PC pages. |
+| `HLE_CARD_BUFFERS_MIN_MB`, `HLE_CARD_BUFFERS_MB` | `1`, `1536` (`-RX7900XTX` only) | Copies of title buffers in VRAM, for shader-write compares on the card. `-Tuned` leaves it to the build, by the card's budget: 16 MiB / 512 MB up to 12 GiB (12 GB cards), 4 MiB / 2048 MB under 20 GiB (16 and 20 GB cards), 1 MiB / a quarter of the budget, at most 8192 MB, from 20 GiB (about 5,900 MB on a 24 GB card). | 1536 MB is the measured value; the build's sizes are not measured. | **Yes with 12 GB of VRAM or less**: watch "Dedicated GPU memory" (the title uses ~11 GB). |
+| `HLE_ROOT_WINDOW_MB`, `HLE_WINDOW_KB`, `HLE_TEXTURE_STAGE_MS` | `12`, `1024`, `80` | Smaller windows of title memory (about 5 GB less committed), smaller texture steps at scene cuts. | Memory, from older lines. | No. |
+| `HLE_PIPELINE_BOOK` | `1` | The pipelines the title creates are written down, for `hle warm`. | Tool for warming the cache. | No. |
+
+## Settings in every preset (the base line)
+
+Inherited from the tree this project started from; kept because the picture was complete
+with them. Not re-measured one by one on this tree.
+
+| Setting | Value | What it does |
+|---|---|---|
+| `HLE_FPS` | `60` | Light frames at up to 60 a second (the title's own limiter let through, its shortest simulation step following). Loading 30 -> 59 fps, pause 51-60, map 30 -> 42-50, game time 989-1012 ms a second; the world unchanged. |
+| `HLE_RELAY` | `2` | Card-side copies relayed back in two stages (walls of the first room drawn in every run with it). **`0` if a DXGI device reset appears.** |
+| `HLE_TEXTURE_NO_WAIT`, `HLE_RELAY_COPY`, `HLE_JOIN_COPIES`, `HLE_CARD_REHASH_RUNS`, `HLE_CARD_STEPS=2` | `1` | Texture fills and copies without extra waits; joined copies; landings told to the guards. |
+| `HLE_INDIRECT_WINDOW`, `HLE_INDIRECT_BATCH=2` | `1` | Indirect draw arguments read through a window and batched. |
+| `HLE_WIDE_BACK`, `HLE_MAP_THREADS` | `1` | Wide fetch-backs; page mapping on one thread. |
+| `HLE_SHOW_AFTER` | `1` | Textures with page faults in the last tenth of a second shown a frame later. |
+| `HLE_AMBIENT` | `0.8` | Estimate of the indirect light while ray tracing is off. |
+| `HLE_THIN`, `HLE_JOIN_PARTS=8`, `HLE_UPLOAD_AHEAD` | `1` | List thinning, joined submissions, textures uploaded ahead of the lists (off with `-Safe`). |
+| `HLE_HOST_EARLY` | on (build default) | The host GPU device made before the title starts, so its 30 s start-up watchdog does not end the run while AMD's driver reads its cache. |
+
+## Measured, and left off
+
+| Setting | Measured | Why off |
+|---|---|---|
+| `HLE_CARD_AWAKE` | Card at 100 % all the time, about 100 W more. | No frame gain worth it; `dynamic` (awake only while the submitting thread waits) is being tried. |
+| `HLE_BUFFER_SKIP_WAIT`, `HLE_SYNC_FINE` | Frames -1.4 % and -1.6 %, inside the noise. | The resident waits are not on the submitting thread and guard against device losses; `SYNC_FINE` to try in the city. |
+| `HLE_LANE_CORE` | +0.4 % on top of `HLE_CCD` (5 of 12 pairs). | No gain. |
+| `HLE_SWEEP_CHUNKED` | The sweep's look over the title's textures a chunk at a time and outside the table's lock, at most 128 MB let go a look. The look itself: 19.6-35.0 ms without it against 2.1-9.9 ms with it (4 looks against 18, no overlap), the same bytes let go (642-770 MB a phase against 685-779), the card no higher. But the frames do not move: where the room rule runs at all (driving, the card full) the scene itself makes 12-29 frames over the median +20 ms every 5 s, with peaks of 107-267, so one stall of 30 ms is one of twenty; and standing still the look has nothing to let go (copies are kept 600 s). | No frame gain to be had: the whole sweep is 0.07 ms a frame of a 40 ms submitting thread. Kept for the pathological case (after a long stand still thousands of copies pass the 600 s mark at once: 46.5 ms in one look without it, 3.6 ms with it). Before it goes into a preset: the card past 95 % of its budget has never run in game. |
+| `HLE_LIST_POOL_IDLE_S` | At 10 s most lists let go were made again within minutes. | Churn. |
+| `HLE_TITLE_FPS` | The whole title at N, the world too. | Off by default: the world at the title's own rate. |
+| `HLE_BVH_BUILDER` (`-RayTracing`) | About a third slower, lit interiors. | Not measured on this tree yet (issue 2). |
+
+Being ported, off until measured: driving pipeline waits and texture queue order, the vegetation
+flicker fix, light without ray tracing, FSR and frame generation.
+
+## When something is wrong
+
+| Symptom | Try |
+|---|---|
+| Anything | `-Safe`, then add back one thing at a time with `-More`. |
+| DXGI device reset / device lost | `-More @{HLE_RELAY='0'}`. |
+| The title ends at start-up after about 30 s | Keep `HLE_HOST_EARLY` on (default); let the driver's shader cache build once. |
+| Card memory full (12 GB or less) | Use `-Tuned`, not `-RX7900XTX`; lower `HLE_CARD_BUFFERS_MB`. |
+| The PC pages (16 GB of RAM or less) | Lower `HLE_INPLACE_MB`; keep `HLE_PRELUDE_POOL` on. |
+| Dark rooms, missing walls | `HLE_SKIP_WC_BACK=0`, `HLE_SOFT_VIEWS=off`, one at a time. |
+| Long frames while driving | Expected: pipelines met for the first time (README, Known limits). `-Warm auto` (default) makes the ones earlier runs drew with before the next start, so a second drive through the same places has fewer. |
+| Missing textures for minutes after an update | The shader cache key changed: `-Warm auto` translates everything before the start; check that `hle shaders` and the run's log print the same "shader cache key" line. |
+
+## How to measure on your own PC
+
+Use a diagnostics build (`cargo build --locked --profile diag -p hle --features diagnostics`)
+and an in-run A/B: `-More @{HLE_AB='20,HLE_SKIP_WC_BACK'}` turns the named switch on and
+off every 20 s while you stand still; `python -I diagnostics/logs/ab_core.py <log> <first phase>
+<last phase>` gives the median of each side and each ON phase against its OFF neighbours (leave
+out the phases before you stood still). Switches that can change while the title runs:
+`HLE_CCD`, `HLE_CHUNK_TRIM_IDLE`, `HLE_JOIN_PARTS`, `HLE_PORT_DESCRIPTORS`, `HLE_PORT_GUARD`,
+`HLE_SWEEP_CHUNKED`,
+`HLE_HEAP_PASS_EARLY`, `HLE_HEAP_PASS_WIDE`,
+`HLE_PORT_JOURNAL`, `HLE_PRELUDE_POOL`, `HLE_SKIP_WC_BACK`, `HLE_SYNC_IN_PLACE`,
+`HLE_TEXTURE_TURN`, `HLE_UPLOAD_AHEAD` and a few more (`crates/hle-gpu/src/ab.rs` and its callers). Any other
+setting: two runs each way, and treat differences under ~15 ms as noise.
