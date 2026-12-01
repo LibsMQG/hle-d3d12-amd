@@ -917,10 +917,16 @@ pub fn on_failure(report: fn(&str) -> !) {
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
 /// the debug layer's first error, if any (`HLE_D3D12_DEBUG=1` in a
-/// diagnostics build names the command).
+/// diagnostics build names the command). A failure that ran out of memory
+/// (0x8007000E, `E_OUTOFMEMORY`) says so with the PC's memory and the card's
+/// (`crate::residency::memory_words`) in place of that hint.
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     let mut text = what.to_string();
-    if let Some(host) = host() {
+    let out_of_memory = text.to_ascii_lowercase().contains("0x8007000e");
+    if out_of_memory {
+        text.push_str(&format!("; out of memory: {}", crate::residency::memory_words()));
+    }
+    if let Some(host) = made_host() {
         // SAFETY: a plain query.
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             text.push_str(&format!("; device removed: {e}"));
@@ -928,7 +934,7 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         }
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
-            None if host.messages.is_none() => text.push_str(
+            None if host.messages.is_none() && !out_of_memory => text.push_str(
                 "; a diagnostics build with HLE_D3D12_DEBUG=1 names the command",
             ),
             None => {}
@@ -946,8 +952,8 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
 
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
 
-/// The host GPU if it is made already.
-#[cfg(feature = "diagnostics")]
+/// The host GPU if it is made already (never makes it: a failure while it is
+/// being made must not ask for it again).
 pub(crate) fn made_host() -> Option<&'static Host> {
     HOST.get()?.as_ref()
 }
@@ -6821,6 +6827,14 @@ impl HostList {
         }
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
+            // Out of memory is no invalid command: the driver found no memory
+            // for the list's commands (a 16 GB PC, its memory shared with the
+            // card past its budget, 2026-12-01).
+            if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                fail(format_args!(
+                    "a host command list did not close ({e}): the driver found no memory for its commands"
+                ));
+            }
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));

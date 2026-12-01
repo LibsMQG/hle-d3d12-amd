@@ -114,10 +114,12 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
 
 /// Whether the staging allocator may commit a brand-new OS upload buffer
 /// (reusing existing free ranges in already-committed pool blocks stays open
-/// whenever `admit_texture_pass` is true).
+/// whenever `admit_texture_pass` is true). Not while the PC's memory shared
+/// with the card is near its budget ([`shared_tight`]): upload buffers are
+/// that memory.
 pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     let now = crate::host::coarse_ms();
-    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
+    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || shared_tight() {
         return false;
     }
     has_growth_reserve(sample_commit(now), bake)
@@ -136,9 +138,96 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     }
 }
 
+/// Whether the PC's memory shared with the card (the system's non-local
+/// group) is near its budget ([`shared_tight`]).
+static SHARED_TIGHT: AtomicBool = AtomicBool::new(false);
+
+/// [`SHARED_TIGHT`] after a look that found `used` bytes of a `budget` in
+/// use, `was` the last answer: from 90 % of the budget, until under 85 %.
+fn next_shared_tight(was: bool, used: u64, budget: u64) -> bool {
+    budget != 0 && used >= budget / 100 * if was { 85 } else { 90 }
+}
+
+/// Whether the PC's memory shared with the card is near its budget. Past the
+/// budget the system refuses to make memory resident for the card
+/// (`E_OUTOFMEMORY` from `MakeResident`, then from a list's `Close`) and the
+/// run ends; Windows makes that budget half of the RAM, about 7.8 GB on a
+/// 16 GB PC, and the layer keeps 3.5-3.9 GB there besides the windows held in
+/// the PC's memory (eleven runs here). While it is, textures are taken as at
+/// a critical commit ([`critical_commit`]) and no staging is added
+/// ([`allow_staging_growth`]).
+pub(crate) fn shared_tight() -> bool {
+    SHARED_TIGHT.load(Ordering::Relaxed)
+}
+
+/// Looks at the PC's memory shared with the card ([`shared_tight`]) and says
+/// so when it comes near its budget and when it leaves.
+fn refresh_shared(status: &MEMORYSTATUSEX) {
+    let Some([_, _, budget, used]) = crate::host::made_host().and_then(|h| h.video_memory()) else { return };
+    let was = shared_tight();
+    let tight = next_shared_tight(was, used, budget);
+    if tight == was {
+        return;
+    }
+    SHARED_TIGHT.store(tight, Ordering::Relaxed);
+    if tight {
+        let [windows, window_bytes] = crate::shadow::windows_alive();
+        tracing::warn!(
+            "the PC's memory shared with the card is at {} MB of its budget of {} MB (90 % or more, frame {}): past the \
+             budget the system refuses memory for the card (0x8007000E, E_OUTOFMEMORY) and the run ends. {} windows of \
+             title memory alive, {} MB, {} MB of them in card memory (HLE_WINDOWS_BAR_MB); the PC has {} MB of RAM, {} MB \
+             free and {} MB left to commit. Until it is under 85 %: textures at most 16 MiB a frame, no staging added",
+            used >> 20,
+            budget >> 20,
+            crate::frame::current(),
+            windows,
+            window_bytes >> 20,
+            crate::shadow::windows_on_card() >> 20,
+            status.ullTotalPhys >> 20,
+            status.ullAvailPhys >> 20,
+            status.ullAvailPageFile >> 20
+        );
+    } else {
+        tracing::info!(
+            "the PC's memory shared with the card is under 85 % of its budget again: {} MB of {} MB (frame {})",
+            used >> 20,
+            budget >> 20,
+            crate::frame::current()
+        );
+    }
+}
+
+/// The PC's memory and the card's, in words, for a failure that ran out of
+/// memory: the shared group's use and budget, the card's own, then the RAM,
+/// what of it is free and what is left to commit.
+pub(crate) fn memory_words() -> String {
+    let ram = memory_status(STATUS_OTHER).map_or_else(
+        || "the PC's memory could not be read".to_owned(),
+        |s| {
+            format!(
+                "the PC has {} MB of RAM, {} MB free and {} MB left to commit (RAM and page file)",
+                s.ullTotalPhys >> 20,
+                s.ullAvailPhys >> 20,
+                s.ullAvailPageFile >> 20
+            )
+        },
+    );
+    match crate::host::made_host().and_then(|h| h.video_memory()) {
+        Some([budget, used, shared_budget, shared_used]) => format!(
+            "the PC's memory shared with the card {} MB in use of a budget of {} MB, the card's own {} MB of {} MB; {ram}",
+            shared_used >> 20,
+            shared_budget >> 20,
+            used >> 20,
+            budget >> 20
+        ),
+        None => ram,
+    }
+}
+
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
     let Some(status) = memory_status(STATUS_SWEEP) else { return };
+    refresh_shared(&status);
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
@@ -172,11 +261,12 @@ pub(crate) fn pressured() -> bool {
     PRESSURED.load(Ordering::Relaxed)
 }
 
-/// True when OS commit headroom is critically low (< 1.5 GiB) or an allocation
-/// just failed with `E_OUTOFMEMORY`, requiring emergency throttling.
+/// True when OS commit headroom is critically low (< 1.5 GiB), an allocation
+/// just failed with `E_OUTOFMEMORY`, or the PC's memory shared with the card
+/// is near its budget ([`shared_tight`]), requiring emergency throttling.
 pub(crate) fn critical_commit() -> bool {
     let now = crate::host::coarse_ms();
-    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || sample_commit(now) < 1536 * MIB
+    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || shared_tight() || sample_commit(now) < 1536 * MIB
 }
 
 /// Which host-RAM caps the texture pass picked by index takes
@@ -257,6 +347,22 @@ mod tests {
         assert!(next_pressure(true, 6 * GIB, 5 * GIB));
         assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
         assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
+    }
+
+    #[test]
+    fn shared_memory_is_tight_from_90_percent_until_under_85() {
+        let budget = 7_780 * MIB;
+        assert!(!next_shared_tight(false, budget / 100 * 89, budget));
+        assert!(next_shared_tight(false, budget / 100 * 90, budget));
+        // Once tight, it stays so down to 85 %.
+        assert!(next_shared_tight(true, budget / 100 * 87, budget));
+        assert!(next_shared_tight(true, budget / 100 * 85, budget));
+        assert!(!next_shared_tight(true, budget / 100 * 84, budget));
+        // Over the budget, as on the 16 GB PC (about 8.4 GB in use).
+        assert!(next_shared_tight(false, 8_400 * MIB, budget));
+        // A budget not known never is.
+        assert!(!next_shared_tight(false, 8_400 * MIB, 0));
+        assert!(!next_shared_tight(true, 8_400 * MIB, 0));
     }
 
     #[test]
