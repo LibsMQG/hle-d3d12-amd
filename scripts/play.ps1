@@ -28,7 +28,8 @@
 #               that the driver's cache does not have yet (`hle warm --used`); always
 #               translates again whatever the key; off starts the title at once
 # -List         only print the settings this line would start with, and stop
-# -More         other settings: -More @{HLE_PANEL='1'}
+# -More         other settings: -More @{HLE_PANEL='1'}; from `powershell -File`, where a hashtable
+#               cannot be written, a string does the same: -More "HLE_PANEL=1;HLE_INPLACE_MB=768"
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -44,8 +45,23 @@ param(
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidatePattern('^(\d{1,4}|off)$')][string]$Fps = '60',
     [ValidateSet('auto', 'always', 'off')][string]$Warm = 'auto',
-    [hashtable]$More = @{}
+    [object]$More = @{}
 )
+# -More as a string ("K=V;K=V", or the text of a hashtable, @{K='V'; K='V'}): `powershell -File`
+# hands every argument over as text.
+if ($More -is [string]) {
+    $text = $More.Trim(); $More = @{}
+    if ($text.StartsWith('@{') -and $text.EndsWith('}')) { $text = $text.Substring(2, $text.Length - 3) }
+    foreach ($pair in ($text -split ';' | Where-Object { $_.Trim() })) {
+        $k, $v = $pair -split '=', 2
+        if ($null -eq $v -or -not $k.Trim()) {
+            Write-Host "play.ps1: -More takes settings as K=V;K=V, not '$pair'"; return
+        }
+        $More[$k.Trim()] = $v.Trim().Trim("'", '"')
+    }
+} elseif ($More -isnot [hashtable]) {
+    Write-Host "play.ps1: -More takes @{K='V'} or ""K=V;K=V"", not a $($More.GetType().Name)"; return
+}
 # Settings of earlier releases (VICTORY_<name>, before 2026-12-02) are carried over as
 # HLE_<name> when that is not set, then dropped from this window.
 Get-ChildItem Env:VICTORY_* | ForEach-Object {
@@ -200,7 +216,9 @@ if ($Tuned) {
     # 4-6 GB of the PC's memory pinned while driving) go to card memory the
     # CPU maps (resizable BAR), up to 20 % of the card's budget and none under
     # a budget of 17 GiB (cards of 16 GB and less keep them in the PC's memory:
-    # the title holds about 11 GB of the card); they make room by letting the
+    # the title holds about 11 GB of the card), but from 12 GiB on a PC of about
+    # 20 GB of RAM or less (its memory shared with the card under a 10 GiB
+    # budget, which windows in the PC's memory would fill; not measured); they make room by letting the
     # longest idle texture copies go (1.4-2 % of those made again). Drives on this preset: the PC's
     # memory pinned for the card 7.7-10.2 -> 4.0-5.3 GB; at the world's load
     # free RAM 0.9-2.0 -> 5.2 GB and the game in memory 16.7 -> 13.6 GB; an
