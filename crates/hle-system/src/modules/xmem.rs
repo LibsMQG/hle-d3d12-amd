@@ -84,6 +84,102 @@ fn address_range(flags: u64) -> (usize, usize) {
     (1 << 32, (1 << bits) - 1)
 }
 
+/// The end of the space 32-bit memory has to fit in.
+const FOUR_GIB: usize = 1 << 32;
+
+/// Address space below 4 GiB held for the title's 32-bit memory
+/// (`HLE_LOW_HOLD=1`; off by default). Shortly after it starts, the
+/// title reserves its 32-bit graphics memory in one piece of 185 MB (kind
+/// 0x42000, flags 7). By then the host's own allocations (its DLLs, the
+/// driver's, overlays', heaps) may have spread over the low 4 GiB, and on
+/// such a PC the reservation is refused ("XMemVirtualAlloc refused", flags
+/// 0x7, os error 8) and the title stops before its first frame, at every
+/// start. With the switch on, [`hold_low_address_space`] reserves a stretch
+/// before the host maps anything (address space only: nothing committed,
+/// no memory used), and the title's first 32-bit request gives it back just
+/// before it asks, so it finds room. On the PC the numbers in
+/// `docs/tuning.md` come from, the piece found room in each of 38 runs read
+/// (somewhere from 0x280000 to 0x3f400000: the system picks the place).
+const LOW_HOLD: usize = 192 * MIB;
+
+/// Where the held stretch starts (0: none held).
+static LOW_HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `HLE_LOW_HOLD` asks for the hold: `1` does; anything else,
+/// or nothing, does not.
+fn low_hold_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
+/// Holds [`LOW_HOLD`] below 4 GiB for the title's 32-bit memory when
+/// `HLE_LOW_HOLD=1`. Call once, before the host maps anything.
+pub fn hold_low_address_space() {
+    if !low_hold_asked(std::env::var_os("HLE_LOW_HOLD").as_deref())
+        || LOW_HELD.load(Ordering::Acquire) != 0
+    {
+        return;
+    }
+    match reserve_low(LOW_HOLD) {
+        Some(at) => {
+            LOW_HELD.store(at, Ordering::Release);
+            tracing::info!(
+                at = format_args!("{at:#x}"),
+                mb = LOW_HOLD / MIB,
+                "HLE_LOW_HOLD: address space below 4 GiB held for the title's 32-bit memory"
+            );
+        }
+        None => tracing::warn!(
+            mb = LOW_HOLD / MIB,
+            "HLE_LOW_HOLD: no free stretch below 4 GiB could be held"
+        ),
+    }
+}
+
+/// Reserves (no access, nothing committed) the first free stretch of
+/// `bytes` that ends at or below 4 GiB, looking up from 256 MiB, then from
+/// 64 KiB, in steps of 16 MiB.
+fn reserve_low(bytes: usize) -> Option<usize> {
+    for start in [0x1000_0000, 0x1_0000] {
+        let mut at: usize = start;
+        while at + bytes <= FOUR_GIB {
+            // SAFETY: a reservation at a fixed address, or none.
+            let p = unsafe { VirtualAlloc(at as *const c_void, bytes, MEM_RESERVE, PAGE_NOACCESS) };
+            if !p.is_null() {
+                return Some(p as usize);
+            }
+            at += 16 * MIB;
+        }
+    }
+    None
+}
+
+/// Releases a reservation [`reserve_low`] made, whole.
+fn release_reservation(at: usize) -> bool {
+    // SAFETY: a reservation of ours, which nothing has been placed in.
+    unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) != 0 }
+}
+
+/// Takes the stretch `held` names, if any, and releases it: where it was,
+/// and whether it was released.
+fn give_back(held: &AtomicUsize) -> Option<(usize, bool)> {
+    match held.swap(0, Ordering::AcqRel) {
+        0 => None,
+        at => Some((at, release_reservation(at))),
+    }
+}
+
+/// Gives the held stretch back, if one is held, so that the 32-bit request
+/// about to be made can take its room.
+fn release_low_hold() {
+    if let Some((at, released)) = give_back(&LOW_HELD) {
+        tracing::info!(
+            at = format_args!("{at:#x}"),
+            released,
+            "HLE_LOW_HOLD: held space given back for the title's first 32-bit request"
+        );
+    }
+}
+
 pub extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -91,6 +187,11 @@ pub extern "system" fn XMemVirtualAlloc(
     flags: u64,
     protect: u32,
 ) -> *mut c_void {
+    // (`HLE_LOW_HOLD`) The title's first 32-bit request takes the room
+    // held for it.
+    if base.is_null() && flags & ADDRESS_32BIT != 0 {
+        release_low_hold();
+    }
     // (`HLE_SOFT_VIEWS`) The host acts on what it has mapped there.
     if !base.is_null() {
         soft::title_asks(base as usize, size);
@@ -3418,6 +3519,45 @@ mod tests {
         let process = unsafe { GetCurrentProcess() };
         assert_eq!(XMemVirtualQuery(process, address, &mut info), 1);
         info
+    }
+
+    #[test]
+    fn the_low_hold_is_off_unless_asked() {
+        use std::ffi::OsStr;
+        assert!(!low_hold_asked(None));
+        assert!(!low_hold_asked(Some(OsStr::new(""))));
+        assert!(!low_hold_asked(Some(OsStr::new("0"))));
+        assert!(low_hold_asked(Some(OsStr::new("1"))));
+    }
+
+    /// The stretch held for the title's 32-bit memory ends at or below
+    /// 4 GiB, is only reserved, and is free again, whole, once released.
+    #[test]
+    fn the_low_hold_is_below_4_gib_and_released_whole() {
+        use windows_sys::Win32::System::Memory::MEM_FREE;
+        let at = reserve_low(LOW_HOLD).expect("192 MiB free below 4 GiB in a test process");
+        assert!(at >= 0x1_0000 && at + LOW_HOLD <= FOUR_GIB, "held at {at:#x}");
+        let held = query(at as *const c_void).host;
+        assert_eq!(held.State, MEM_RESERVE);
+        assert_eq!(held.AllocationBase as usize, at);
+        assert_eq!(held.RegionSize, LOW_HOLD);
+        assert!(release_reservation(at));
+        let freed = query(at as *const c_void).host;
+        assert_eq!(freed.State, MEM_FREE);
+        assert!(freed.RegionSize >= LOW_HOLD);
+    }
+
+    /// What the title's first 32-bit request does to the hold: taken and
+    /// released once; nothing to do after that.
+    #[test]
+    fn a_held_stretch_is_given_back_once() {
+        let held = AtomicUsize::new(0);
+        assert_eq!(give_back(&held), None);
+        let at = reserve_low(LOW_HOLD).expect("192 MiB free below 4 GiB in a test process");
+        held.store(at, Ordering::Release);
+        assert_eq!(give_back(&held), Some((at, true)));
+        assert_eq!(held.load(Ordering::Acquire), 0);
+        assert_eq!(give_back(&held), None, "given back once");
     }
 
     #[test]

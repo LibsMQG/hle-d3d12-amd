@@ -49,6 +49,9 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        // (`HLE_LOW_HOLD`) Before the host maps anything: room below
+        // 4 GiB for the title's 32-bit memory.
+        hle_system::modules::xmem::hold_low_address_space();
     }
     // A title that relaunched itself: the old process must be gone first.
     hle_system::modules::lifecycle::wait_for_previous();

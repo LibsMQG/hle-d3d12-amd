@@ -129,6 +129,7 @@ Written here and measured once in game:
 | Anything | `-Safe`, then add back one thing at a time with `-More`. |
 | DXGI device reset / device lost | `-More @{HLE_RELAY='0'}`. |
 | The title ends at start-up after about 30 s | Keep `HLE_HOST_EARLY` on (default); let the driver's shader cache build once. |
+| The title stops before its first frame at every start, and the log says `XMemVirtualAlloc refused` with `flags=0x7` and os error 8 ("not enough memory resources") | `-More @{HLE_LOW_HOLD='1'}`: 192 MB below 4 GiB is held from the start for the title's 32-bit memory and given back just before the title asks for it (address space only: no memory used). More RAM or a larger page file does not help: what is missing is room below 4 GiB, not memory. Off by default; never needed on the PC the numbers here come from (38 starts read). |
 | Card memory full (12 GB or less) | Use `-Tuned`, not `-RX7900XTX`; lower `HLE_CARD_BUFFERS_MB`. |
 | The PC pages (16 GB of RAM or less) | Lower `HLE_INPLACE_MB`; keep `HLE_PRELUDE_POOL` on. |
 | Dark rooms, missing walls | `HLE_SKIP_WC_BACK=0`, `HLE_SOFT_VIEWS=off`, one at a time. |
