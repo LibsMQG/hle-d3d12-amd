@@ -495,8 +495,11 @@ fn window_card_for(size: u64) -> Option<ID3D12Resource> {
 }
 
 /// The most bytes of windows outside buffers that lie in the card's memory
-/// and are filled by the CPU through the bus (`HLE_WINDOWS_BAR_MB`; 0, the
-/// default, none): one buffer (`D3D12_HEAP_TYPE_GPU_UPLOAD`), no CPU's side, no
+/// and are filled by the CPU through the bus (`HLE_WINDOWS_BAR_MB`; not set:
+/// none, but on a PC short of shared memory ([`SHORT_SHARED`]) as `-Tuned`
+/// asks, [`SHORT_WINDOWS_MOST`]; 0 turns them off there too), on a PC whose
+/// memory shared with the card has a budget of `shared` bytes ([`most_for`]):
+/// one buffer (`D3D12_HEAP_TYPE_GPU_UPLOAD`), no CPU's side, no
 /// copy to send and no list of changes, unlike [`window_card_most`]. The CPU
 /// only writes them, as no shader is declared to write a window; if one were,
 /// its snapshot and compare would read through the bus, right but slow. In a
@@ -507,24 +510,45 @@ fn window_card_for(size: u64) -> Option<ID3D12Resource> {
 ///
 /// At most [`window_mapped_cap`] of them; they come before
 /// [`window_room_for`].
-fn window_mapped_most() -> u64 {
-    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MOST.get_or_init(|| {
-        std::env::var("HLE_WINDOWS_BAR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) << 20
-    })
+fn window_mapped_most(shared: u64) -> u64 {
+    static ASKED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        std::env::var("HLE_WINDOWS_BAR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|mb| mb << 20)
+    });
+    most_for(asked, shared)
 }
 
 /// The share of the card's budget windows in card memory may take, in
-/// percent (`HLE_WINDOWS_BAR_PCT`; 20, the default; 1 to 50).
-fn window_mapped_pct() -> u64 {
-    static PCT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *PCT.get_or_init(|| {
-        std::env::var("HLE_WINDOWS_BAR_PCT")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(20)
-            .clamp(1, 50)
-    })
+/// percent (`HLE_WINDOWS_BAR_PCT`; not set: 20, and on a PC short of shared
+/// memory [`SHORT_WINDOWS_PCT`]; 1 to 50; [`pct_for`]).
+fn window_mapped_pct(shared: u64) -> u64 {
+    static ASKED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let asked =
+        *ASKED.get_or_init(|| std::env::var("HLE_WINDOWS_BAR_PCT").ok().and_then(|v| v.trim().parse::<u64>().ok()));
+    pct_for(asked, shared)
+}
+
+/// What `-Tuned` asks for windows in card memory (`HLE_WINDOWS_BAR_MB=6144`,
+/// `HLE_WINDOWS_BAR_PCT=28`), taken without being asked on a PC short of
+/// shared memory, whatever the preset: there the windows left in the PC's
+/// memory end the run ([`SHORT_SHARED`]).
+const SHORT_WINDOWS_MOST: u64 = 6144 << 20;
+const SHORT_WINDOWS_PCT: u64 = 28;
+
+/// Whether a budget of `shared` bytes of the PC's memory shared with the card
+/// is short ([`SHORT_SHARED`]; 0: not known, not short).
+fn short_of_shared(shared: u64) -> bool {
+    shared != 0 && shared < SHORT_SHARED
+}
+
+/// [`window_mapped_most`] with `asked` bytes (`None`: not set).
+fn most_for(asked: Option<u64>, shared: u64) -> u64 {
+    asked.unwrap_or(if short_of_shared(shared) { SHORT_WINDOWS_MOST } else { 0 })
+}
+
+/// [`window_mapped_pct`] with `asked` percent (`None`: not set).
+fn pct_for(asked: Option<u64>, shared: u64) -> u64 {
+    asked.unwrap_or(if short_of_shared(shared) { SHORT_WINDOWS_PCT } else { 20 }).clamp(1, 50)
 }
 
 /// The least budget (17 GiB) of a card that takes windows in its memory. The
@@ -560,7 +584,7 @@ const WINDOWS_CARD_FLOOR_SHORT: u64 = 12 << 30;
 /// memory shared with the card has a budget of `shared` bytes under
 /// [`SHORT_SHARED`] (0: not known, as before).
 fn windows_card_floor(shared: u64) -> u64 {
-    if shared != 0 && shared < SHORT_SHARED { WINDOWS_CARD_FLOOR_SHORT } else { WINDOWS_CARD_FLOOR }
+    if short_of_shared(shared) { WINDOWS_CARD_FLOOR_SHORT } else { WINDOWS_CARD_FLOOR }
 }
 
 /// The most bytes of windows in card memory now, on a card with `budget`
@@ -568,27 +592,50 @@ fn windows_card_floor(shared: u64) -> u64 {
 /// `shared` bytes: [`window_mapped_most`], no more than [`window_mapped_pct`]
 /// of the budget, and none under [`windows_card_floor`].
 fn window_mapped_cap(budget: u64, shared: u64) -> u64 {
-    let cap = mapped_cap(window_mapped_most(), window_mapped_pct(), budget, shared);
-    // Said once: windows that go to the card only because the PC is short of
-    // shared memory.
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if cap != 0
-        && budget < WINDOWS_CARD_FLOOR
-        && host().is_some_and(|h| h.mapped_card_memory())
-        && !SAID.swap(true, Ordering::Relaxed)
-    {
-        tracing::info!(
-            "windows go to card memory the CPU maps on this card ({} MB of budget, under the {} MB other PCs need): \
-             the PC's memory shared with the card has a budget of {} MB, under {} MB, and windows kept there would \
-             fill it; up to {} MB of them (HLE_WINDOWS_BAR_MB, HLE_WINDOWS_BAR_PCT), texture copies let go to make room",
-            budget >> 20,
-            WINDOWS_CARD_FLOOR >> 20,
+    mapped_cap(window_mapped_most(shared), window_mapped_pct(shared), budget, shared)
+}
+
+/// Said once, at the first look at the PC's memory (`crate::residency`), on a
+/// PC short of shared memory ([`SHORT_SHARED`]) with a card of `budget`
+/// bytes: that its windows go to card memory by themselves, up to how much;
+/// or, as a warning, why they cannot, since the run will then run out of that
+/// memory in the world.
+#[cfg(windows)]
+pub(crate) fn say_short_of_shared(budget: u64, shared: u64) {
+    note_shared(shared);
+    if !short_of_shared(shared) {
+        return;
+    }
+    let mapped = host().is_some_and(|h| h.mapped_card_memory());
+    let why = if window_mapped_most(shared) == 0 {
+        Some("HLE_WINDOWS_BAR_MB=0 keeps them there")
+    } else if !mapped {
+        Some("the CPU cannot map the card's memory (resizable BAR, Smart Access Memory, off or missing)")
+    } else if budget < WINDOWS_CARD_FLOOR_SHORT {
+        Some("the card's budget is under 12 GiB, too little room for them beside the title's ~11 GB")
+    } else {
+        None
+    };
+    match why {
+        None => tracing::info!(
+            "this PC's memory shared with the card has a budget of {} MB (about half of its RAM, under {} MB): the \
+             windows of title memory go to card memory the CPU maps by themselves, whatever the preset, up to {} MB \
+             ({} % of the card's {} MB; HLE_WINDOWS_BAR_MB=0 keeps them in the PC's memory); texture copies are let \
+             go to make room",
             shared >> 20,
             SHORT_SHARED >> 20,
-            cap >> 20
-        );
+            window_mapped_cap(budget, shared) >> 20,
+            window_mapped_pct(shared),
+            budget >> 20
+        ),
+        Some(why) => tracing::warn!(
+            "this PC's memory shared with the card has a budget of {} MB (about half of its RAM), and the windows of \
+             title memory (4-5 GB in the world) stay in it: {why}. The layer holds some 3.5-3.9 GB there besides them, \
+             so the budget runs out in the world and the run ends with 0x8007000E. Smart Access Memory (resizable BAR) \
+             on, or 32 GB of RAM",
+            shared >> 20
+        ),
     }
-    cap
 }
 
 /// [`window_mapped_cap`] of `most` bytes and `pct` percent.
@@ -601,7 +648,7 @@ fn mapped_cap(most: u64, pct: u64, budget: u64, shared: u64) -> u64 {
 
 #[cfg(test)]
 mod mapped_cap_tests {
-    use super::mapped_cap;
+    use super::{mapped_cap, most_for, pct_for};
 
     const MIB: u64 = 1 << 20;
 
@@ -645,15 +692,47 @@ mod mapped_cap_tests {
         assert_eq!(mapped_cap(6144 * MIB, 28, 15_569 * MIB, 10 * 1024 * MIB), 0);
         assert_ne!(mapped_cap(6144 * MIB, 28, 15_569 * MIB, 10 * 1024 * MIB - 1), 0);
     }
+
+    #[test]
+    fn a_pc_short_of_shared_memory_takes_windows_on_the_card_without_being_asked() {
+        // Not set: none on a PC with 32 GB (or when the budget is not known
+        // yet), -Tuned's 6144 MB and 28 % on one with 16 GB.
+        assert_eq!(most_for(None, SHARED_32), 0);
+        assert_eq!(most_for(None, 0), 0);
+        assert_eq!(most_for(None, SHARED_16), 6144 * MIB);
+        assert_eq!(pct_for(None, SHARED_32), 20);
+        assert_eq!(pct_for(None, SHARED_16), 28);
+        // Set: as set, 0 too, on any PC.
+        assert_eq!(most_for(Some(0), SHARED_16), 0);
+        assert_eq!(most_for(Some(2048 * MIB), SHARED_16), 2048 * MIB);
+        assert_eq!(most_for(Some(6144 * MIB), SHARED_32), 6144 * MIB);
+        assert_eq!(pct_for(Some(20), SHARED_16), 20);
+        assert_eq!(pct_for(Some(80), SHARED_32), 50);
+        // The 16 GB PC of 2026-12-01 with no setting at all: 4,359 MB.
+        let cap = mapped_cap(most_for(None, SHARED_16), pct_for(None, SHARED_16), 15_569 * MIB, SHARED_16);
+        assert_eq!(cap >> 20, 4_359);
+    }
 }
 
-/// Whether new windows go to card memory now ([`window_mapped_most`]).
-/// Diagnostics: with `HLE_AB=<s>,HLE_WINDOWS_BAR_MB`, only in the
+/// The budget of the PC's memory shared with the card, in bytes, once looked
+/// at (0 before): Windows makes it half the RAM, and it does not change.
+static SHARED_BUDGET: AtomicU64 = AtomicU64::new(0);
+
+/// Keeps `shared` as [`SHARED_BUDGET`], unless it is 0 (not known).
+fn note_shared(shared: u64) {
+    if shared != 0 {
+        SHARED_BUDGET.store(shared, Ordering::Relaxed);
+    }
+}
+
+/// Whether new windows go to card memory now ([`window_mapped_most`], with
+/// the shared budget last seen, [`SHARED_BUDGET`]). Diagnostics: with
+/// `HLE_AB=<s>,HLE_WINDOWS_BAR_MB`, only in the
 /// phases that have it on, so that one run compares the PC's free memory and
 /// the frames of both sides; a window stays where it was made until it is let
 /// go.
 fn windows_mapped_now() -> bool {
-    if window_mapped_most() == 0 {
+    if window_mapped_most(SHARED_BUDGET.load(Ordering::Relaxed)) == 0 {
         return false;
     }
     #[cfg(all(windows, feature = "diagnostics"))]
@@ -688,6 +767,7 @@ pub(crate) fn windows_on_card() -> u64 {
 /// copies let go for them would be made again for nothing.
 #[cfg(windows)]
 pub(crate) fn windows_wanting_card(budget: u64, shared: u64) -> u64 {
+    note_shared(shared);
     if !windows_mapped_now() || !host().is_some_and(|h| h.mapped_card_memory()) {
         return 0;
     }
@@ -707,6 +787,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     }
     let host = host()?;
     let [budget, used, shared, _] = host.video_memory()?;
+    note_shared(shared);
     let cap = window_mapped_cap(budget, shared);
     if cap == 0 || used + size > budget / 100 * 92 {
         return None;

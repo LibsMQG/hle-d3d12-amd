@@ -163,7 +163,13 @@ pub(crate) fn shared_tight() -> bool {
 /// Looks at the PC's memory shared with the card ([`shared_tight`]) and says
 /// so when it comes near its budget and when it leaves.
 fn refresh_shared(status: &MEMORYSTATUSEX) {
-    let Some([_, _, budget, used]) = crate::host::made_host().and_then(|h| h.video_memory()) else { return };
+    let Some([card, _, budget, used]) = crate::host::made_host().and_then(|h| h.video_memory()) else { return };
+    // At the first look: on a PC short of that memory, whether the windows
+    // leave it by themselves (`crate::shadow::say_short_of_shared`).
+    static LOOKED: AtomicBool = AtomicBool::new(false);
+    if !LOOKED.swap(true, Ordering::Relaxed) {
+        crate::shadow::say_short_of_shared(card, budget);
+    }
     let was = shared_tight();
     let tight = next_shared_tight(was, used, budget);
     if tight == was {
