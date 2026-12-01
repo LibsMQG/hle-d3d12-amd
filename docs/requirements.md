@@ -29,7 +29,9 @@ card, which Windows makes half the RAM (about 7.8 GB). The layer holds some 3.5-
 (measured on 32 GB) besides the windows it keeps in the PC's memory, 4.4-4.9 GB while driving,
 and past that budget memory for the card is refused (`0x8007000E`). Turn resizable BAR (Smart
 Access Memory) on: on a PC of about 20 GB of RAM or less the layer then puts the windows in the
-memory of a card of 16 GB. A warning says when the shared memory reaches 90 % of its budget.
+memory of a card of 16 GB by itself, whatever the preset (`play.ps1` says so before the start,
+and warns when the page file is short). The log says at the start whether they could go there,
+and warns when the shared memory reaches 90 % of its budget.
 32 GB of RAM is what every number in this repository is measured with.
 
 ## PowerShell scripts

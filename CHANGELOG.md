@@ -12,13 +12,16 @@ From a run on a PC with 16 GB of RAM and a 16 GB card, which ended in the world 
 None of this is measured: no PC here has so little RAM.
 
 - On a PC whose memory shared with the card has a budget under 10 GiB (about 20 GB of RAM or
-  less: Windows makes it half the RAM), the windows in card memory (`HLE_WINDOWS_BAR_MB`, on in
-  `-Tuned`) are taken by cards from a 12 GiB budget, not 17: a 16 GB card. There the layer
+  less: Windows makes it half the RAM), the windows go to card memory the CPU maps by
+  themselves, whatever the preset: `HLE_WINDOWS_BAR_MB` not set counts as `-Tuned`'s 6144 and
+  `HLE_WINDOWS_BAR_PCT` as 28 there (`HLE_WINDOWS_BAR_MB=0` still keeps them in the PC's
+  memory), and cards from a 12 GiB budget take them, not 17: a 16 GB card. There the layer
   holds 3.5-3.9 GB of that memory besides the windows kept in the PC's memory (measured on
   32 GB), so 4.4-4.9 GB of windows go past a budget of about 7.8 GB and memory for the card is
-  refused. The texture copies the windows push out of the card are made again. A line says
-  once when this applies. On a card without resizable BAR no window goes there, and the room
-  rule no longer lets texture copies go for them (it did on any card under the old floor).
+  refused. The texture copies the windows push out of the card are made again. A line at the
+  start says so; a warning says why when they cannot go (no resizable BAR, a card under
+  12 GiB, the setting at 0). On a card without resizable BAR the room rule no longer lets
+  texture copies go for windows that cannot come (it did on any card under the old floor).
 - A warning when the PC's memory shared with the card reaches 90 % of its budget, with what
   holds it; until it is under 85 % textures are taken at most 16 MiB a frame and no staging
   is added, as with little left to commit.
@@ -28,6 +31,9 @@ None of this is measured: no PC here has so little RAM.
 - Two threads that fail at once no longer interleave their records in `crashes.log`.
 - `play.ps1 -More` also takes a string, `-More "HLE_A=1;HLE_B=2"` (or the text of a hashtable),
   so it works from `powershell -File`.
+- `play.ps1` on a PC of 20 GB of RAM or less says, before the start, that the windows go to the
+  card by themselves (resizable BAR needed), and warns when the page file is not three times
+  the RAM, with the size to set; it changes nothing. `setup.ps1` asks for that size there.
 - `docs/requirements.md`: a 48 GB page file with 16 GB of RAM, and the shared-memory limit.
 
 ## Beaches drawn, textures kept while their slot changes, room below 4 GiB (2026-12-01)
