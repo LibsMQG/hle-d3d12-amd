@@ -20,6 +20,18 @@ settings > Performance > Settings > Advanced > Virtual memory > Change. On a dis
 at three times the RAM). Restart Windows afterwards. `scripts\setup.ps1` checks the setting and
 points to this window, but does not change it.
 
+With 16 GB of RAM, the same window: **48 GB initial and maximum** (49152 MB, the most Windows
+allows for one page file there). A page file left to Windows grows only after a commit was
+refused, and the run can end first: one PC with 16 GB stood at 42 of its 46.9 GB.
+
+16 GB of RAM meets a second limit, which no page file moves: the PC's memory shared with the
+card, which Windows makes half the RAM (about 7.8 GB). The layer holds some 3.5-3.9 GB there
+(measured on 32 GB) besides the windows it keeps in the PC's memory, 4.4-4.9 GB while driving,
+and past that budget memory for the card is refused (`0x8007000E`). Turn resizable BAR (Smart
+Access Memory) on: on a PC of about 20 GB of RAM or less the layer then puts the windows in the
+memory of a card of 16 GB. A warning says when the shared memory reaches 90 % of its budget.
+32 GB of RAM is what every number in this repository is measured with.
+
 ## PowerShell scripts
 
 If PowerShell says running scripts is disabled on this system, allow scripts from your own disk

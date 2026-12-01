@@ -5,6 +5,31 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## PCs with 16 GB of RAM: windows on the card, out of memory said plainly (2026-12-01)
+
+From a run on a PC with 16 GB of RAM and a 16 GB card, which ended in the world with
+`0x8007000E` (and, in a second run, with the program's own watchdog while the PC paged).
+None of this is measured: no PC here has so little RAM.
+
+- On a PC whose memory shared with the card has a budget under 10 GiB (about 20 GB of RAM or
+  less: Windows makes it half the RAM), the windows in card memory (`HLE_WINDOWS_BAR_MB`, on in
+  `-Tuned`) are taken by cards from a 12 GiB budget, not 17: a 16 GB card. There the layer
+  holds 3.5-3.9 GB of that memory besides the windows kept in the PC's memory (measured on
+  32 GB), so 4.4-4.9 GB of windows go past a budget of about 7.8 GB and memory for the card is
+  refused. The texture copies the windows push out of the card are made again. A line says
+  once when this applies. On a card without resizable BAR no window goes there, and the room
+  rule no longer lets texture copies go for them (it did on any card under the old floor).
+- A warning when the PC's memory shared with the card reaches 90 % of its budget, with what
+  holds it; until it is under 85 % textures are taken at most 16 MiB a frame and no staging
+  is added, as with little left to commit.
+- A host list that does not close for want of memory says so, not "a command recorded into it
+  was invalid"; every failure with `0x8007000E` adds both memories, the RAM free and what is
+  left to commit.
+- Two threads that fail at once no longer interleave their records in `crashes.log`.
+- `play.ps1 -More` also takes a string, `-More "HLE_A=1;HLE_B=2"` (or the text of a hashtable),
+  so it works from `powershell -File`.
+- `docs/requirements.md`: a 48 GB page file with 16 GB of RAM, and the shared-memory limit.
+
 ## Beaches drawn, textures kept while their slot changes, room below 4 GiB (2026-12-01)
 
 - `HLE_MESH_ONE_DIM=1`, on in every preset (off in the layer itself): an indirect mesh
