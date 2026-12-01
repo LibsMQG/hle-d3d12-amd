@@ -5,7 +5,24 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
-## The project's own names (2026-12-02)
+## Beaches drawn, textures kept while their slot changes, room below 4 GiB (2026-12-01)
+
+- `HLE_MESH_ONE_DIM=1`, on in every preset (off in the layer itself): an indirect mesh
+  record whose second or third count is zero runs as `(x, 1, 1)`, as a console mesh dispatch
+  does. Those records ran no group at all, which left beaches and terrain shaded black in
+  stripes. Measured on foot on a beach, one run each way: drawn right with it, 0 records
+  refused a frame, no errors. Not tried driving.
+- `HLE_KEEP_SHOWN=2` in `-Tuned` and `-RX7900XTX` (`-Safe` keeps `1`): a slot given another
+  texture keeps showing its old one of the same dimension, of any kind, until the new one is
+  uploaded. With `1`, grey or missing textures could show while driving. One blind pair of
+  drives: with `2` none were seen; frame times not compared.
+- `HLE_LOW_HOLD=1`, off by default: 192 MiB of address space below 4 GiB held from the start
+  and given back just before the program's 185 MB 32-bit request, for PCs where that request
+  is refused with os error 8 and the program stops before its first frame. With that space
+  filled on purpose here it made the difference between stopping and playing; on this PC it
+  is not needed.
+
+## The project's own names (2026-12-01)
 
 The binary is `hle.exe`, the settings begin with `HLE_`, the config file is
 `hle.toml` and the default folder for caches and saves is `%LOCALAPPDATA%\hle`.

@@ -147,7 +147,9 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
   (`HLE_CARD_AWAKE` off); ports 1, 2, 5, 6 and 7, `HLE_PORT_BUFFERS`, `HLE_SYNC_IN_PLACE`,
   `HLE_SOFT_VIEWS=copies`, `HLE_TEXTURE_TURN=32`, `HLE_WINDOWS_BAR_MB=6144`, `HLE_WINDOWS_BAR_PCT=28`, `HLE_LIST_LAZY=1`,
   `HLE_POOL_DISCARD_FRESH=1`, `HLE_SHRINK_KEPT=1`, `HLE_POOL_DISCARD_BELOW_MB=0`,
-  `HLE_CHUNK_TRIM_IDLE=1`, `HLE_HEAP_PASS_WIDE=1`, `HLE_HEAP_PASS_EARLY=1`, `HLE_SKIP_WC_BACK` and `HLE_CCD=near` on.
+  `HLE_CHUNK_TRIM_IDLE=1`, `HLE_HEAP_PASS_WIDE=1`, `HLE_HEAP_PASS_EARLY=1`, `HLE_KEEP_SHOWN=2`, `HLE_SKIP_WC_BACK`
+  and `HLE_CCD=near` on; `HLE_MESH_ONE_DIM=1` in every preset. `HLE_LOW_HOLD=1` (off) is for PCs where the program
+  stops before its first frame with os error 8 ([docs/tuning.md](docs/tuning.md), "When something is wrong").
   `-Tuned` sizes the parts that depend on the PC (our helper threads by its logical processors,
   memory kept in place by its RAM, card buffers by its VRAM) and is not tested as such;
   `-RX7900XTX` is the same preset with the exact, measured values of the PC above.
