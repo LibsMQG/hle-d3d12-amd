@@ -99,6 +99,7 @@ with them. Not re-measured one by one on this tree.
 | `HLE_SHOW_AFTER` | `1` | Textures with page faults in the last tenth of a second shown a frame later. |
 | `HLE_AMBIENT` | `0.8` | Estimate of the indirect light while ray tracing is off. |
 | `HLE_THIN`, `HLE_JOIN_PARTS=8`, `HLE_UPLOAD_AHEAD` | `1` | List thinning, joined submissions, textures uploaded ahead of the lists (off with `-Safe`). |
+| `HLE_KEEP_SHOWN` | `2` (the build's default is `1`; `-Safe` keeps `1`) | A slot written with another texture keeps showing the one it showed, of any kind of the same dimension, until the new one is made and uploaded; with `1` only one of the same kind in another place or size is kept, and the others read zeros, then the neutral texture. Measured once, blind, driving from the same save on the same road: with `2` no grey or missing textures were seen and loading looked a little quicker; with `1`, a flicker on the road's textures, a long frame and a car with missing textures. With `2`, 98,405 more slot changes kept their picture; no wrong texture was seen; no errors either way; texture uploads the same (2.8 ms, 31 MB a frame). One pair of runs only. |
 | `HLE_HOST_EARLY` | on (build default) | The host GPU device made before the title starts, so its 30 s start-up watchdog does not end the run while AMD's driver reads its cache. |
 
 ## Measured, and left off

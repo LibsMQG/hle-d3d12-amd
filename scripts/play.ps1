@@ -67,6 +67,9 @@ if ($Safe) {
     $settings.HLE_UNDER_WIDE = '0'; $settings.HLE_LAND_ECHO = '0'
 } else {
     $settings.HLE_THIN = '1'; $settings.HLE_JOIN_PARTS = '8'; $settings.HLE_UPLOAD_AHEAD = '1'
+    # A slot given another texture keeps showing its old one of the same dimension, any
+    # kind, until the new one is uploaded (1, the build's default: the same kind only).
+    $settings.HLE_KEEP_SHOWN = '2'
 }
 if ($RayTracing) { $settings.HLE_BVH_BUILDER = '1' }
 $settings.HLE_FULLSCREEN = $(if ($Windowed -or $env:HLE_FULLSCREEN -eq '0') { '0' } else { '1' })
