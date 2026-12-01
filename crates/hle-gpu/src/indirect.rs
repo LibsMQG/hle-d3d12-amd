@@ -136,7 +136,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             g = uint3(0, 0, 0);
         }
         asked = g.x;
-        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
+        // The counts after the first mean nothing (`one_dim`): a record of
+        // the title's terrain holds (n, 0, 0), which multiplied out draws
+        // nothing.
+        bool one = ONE_DIM && g.x > 0;
+        g = uint3(min(g.x, 65535u), one ? 1u : min(g.y, 1u), one ? 1u : min(g.z, 1u));
         cost = g.x * g.y * g.z * 128u;
         groups = g;
     }
@@ -311,12 +315,48 @@ thread_local! {
     static TEST_REST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether an indirect mesh record runs as its first count alone, `(x, 1, 1)`,
+/// whatever its other two counts hold (`HLE_MESH_ONE_DIM=1`; off by
+/// default here until it is measured in game).
+///
+/// A console mesh dispatch is one-dimensional and a direct one has always run
+/// so. The counts after the first are whatever the title's pass left there:
+/// its terrain tessellation stores its records as `(n, 0, 0)`, and the clamp
+/// kept the zeros, so `x * y * z` was zero groups and nothing was drawn
+/// (beaches and terrain shaded black). The only records this changes are
+/// those whose second or third count is zero: a count of two or more was
+/// already clamped to one.
+///
+/// Those records then charge the list's budget 128 threads a group where they
+/// charged nothing, so a list long enough can reach its budget sooner and run
+/// its later records empty (the frame line counts the records refused; with
+/// [`rest`] off, as it is by default here, a record that does not fit takes
+/// nothing and the ones after it that fit still run).
+fn one_dim() -> u32 {
+    #[cfg(test)]
+    if let Some(one) = TEST_ONE_DIM.with(std::cell::Cell::get) {
+        return u32::from(one);
+    }
+    u32::from(std::env::var("HLE_MESH_ONE_DIM").is_ok_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own [`one_dim`], whatever the environment says.
+    static TEST_ONE_DIM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
 /// replaced).
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
     #[cfg(feature = "diagnostics")]
     let _batched = source == batch::SOURCE;
-    let source = &format!("#define WIDEST {}u\n#define REST {}\n{source}", widest(amd(device)), rest());
+    let source = &format!(
+        "#define WIDEST {}u\n#define REST {}\n#define ONE_DIM {}\n{source}",
+        widest(amd(device)),
+        rest(),
+        one_dim()
+    );
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.
@@ -2385,6 +2425,146 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
             }
             assert_eq!(spent, charged_filled, "unfilled slots charge nothing");
             assert_eq!(largest, 519, "and are not counted as asked for");
+        }
+    }
+
+    /// A mesh record whose counts after the first are zero runs no group as
+    /// it stands, and runs as `(x, 1, 1)` with [`one_dim`] on
+    /// (`HLE_MESH_ONE_DIM`): the title's terrain stores its records so.
+    /// A count of two or more was clamped to one either way, and a record
+    /// asking for no group at all stays empty. The records this changes then
+    /// charge the list's budget 128 threads a group, where they charged
+    /// nothing. Both clamps are checked, of one record and of a batch, as
+    /// the preset clamps in batches.
+    #[test]
+    fn warp_mesh_records_without_later_counts_run_as_one_group() {
+        const KIND_MESH: u32 = 10;
+        const STRIDE: u32 = 16;
+        const RECORDS: usize = 4;
+        let records = [[7u32, 0, 0], [3, 0, 5], [5, 1, 1], [0, 0, 0]];
+        for one in [false, true] {
+            TEST_ONE_DIM.with(|c| c.set(Some(one)));
+            let Some(mut warp) = WarpHarness::new() else {
+                return;
+            };
+            let (want, charged): ([[u32; 3]; RECORDS], u32) = if one {
+                ([[7, 1, 1], [3, 1, 1], [5, 1, 1], [0, 0, 0]], (7 + 3 + 5) * 128)
+            } else {
+                ([[7, 0, 0], [3, 0, 1], [5, 1, 1], [0, 0, 0]], 5 * 128)
+            };
+            let total = RECORDS * STRIDE as usize;
+            let batched = make_from(&warp.device, batch::SOURCE).expect("the batched clamp must compile on WARP");
+            let (src_buf, src_ptr, src_gpu) = warp.shared_buffer(total as u64);
+            let (_budget_buf, budget_ptr, budget_gpu) = warp.shared_buffer(256);
+            let (readback_buf, readback_ptr, _) = warp.shared_buffer(1024);
+            let (_table_buf, table_ptr, table_gpu) = warp.shared_buffer(batch::TABLE);
+            let dst_buf = warp.default_uav(1024);
+            // SAFETY: mapped buffers of these sizes; nothing runs yet.
+            unsafe {
+                std::ptr::write_bytes(src_ptr, 0, total);
+                std::ptr::write_bytes(readback_ptr, 0, 1024);
+                std::ptr::write_bytes(budget_ptr, 0, 256);
+                for (i, counts) in records.iter().enumerate() {
+                    let words = [counts[0], counts[1], counts[2], 0xAB00 + i as u32];
+                    for (w, word) in words.into_iter().enumerate() {
+                        src_ptr.cast::<u32>().add(i * 4 + w).write_volatile(word);
+                    }
+                }
+            }
+            // The clamp of one execution, over the four records at once.
+            assert!(record_clamp_as(
+                &warp.clamp,
+                &warp.list,
+                (&dst_buf, D3D12_RESOURCE_STATE_COMMON),
+                budget_gpu,
+                (&src_buf, 0),
+                None,
+                (KIND_MESH, STRIDE, RECORDS as u32),
+                false,
+            ));
+            // SAFETY: an open list; the scratch buffer is readable as arguments.
+            unsafe {
+                warp.list.ResourceBarrier(&[transition(
+                    &dst_buf,
+                    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+                warp.list.CopyBufferRegion(&readback_buf, 0, &dst_buf, 0, total as u64);
+                warp.list.ResourceBarrier(&[transition(
+                    &dst_buf,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                )]);
+            }
+            warp.submit_and_wait();
+            // SAFETY: the work is done; mapped buffers.
+            let (spent, largest, out) = unsafe {
+                (
+                    (budget_ptr as *const u32).read_volatile(),
+                    (budget_ptr as *const u32).add(1).read_volatile(),
+                    std::slice::from_raw_parts(readback_ptr.cast::<u32>().cast_const(), total / 4).to_vec(),
+                )
+            };
+            for (i, counts) in want.iter().enumerate() {
+                assert_eq!(out[i * 4..i * 4 + 3], *counts, "record {i} of one, one_dim {one}");
+                assert_eq!(out[i * 4 + 3], 0xAB00 + i as u32, "the word after record {i} is copied as it is");
+            }
+            assert_eq!(spent, charged, "the budget charged, one_dim {one}");
+            assert_eq!(largest, 7, "the largest count asked for does not change");
+
+            // The batched clamp, which the preset uses, over the same four.
+            // SAFETY: mapped buffers; the list has not run again.
+            unsafe {
+                std::ptr::write_bytes(budget_ptr, 0, 256);
+                std::ptr::write_bytes(readback_ptr, 0, 1024);
+            }
+            batch::record(
+                &batched,
+                &warp.list,
+                (&dst_buf, D3D12_RESOURCE_STATE_COMMON),
+                budget_gpu,
+                [src_gpu; 4],
+                table_gpu,
+            );
+            // SAFETY: the mapped table; the list has not run.
+            let mut table = unsafe { batch::Table::new(table_ptr, 0, [1, 0, 0, 0]) };
+            let words = batch::words(KIND_MESH).expect("a mesh record has a stride");
+            for i in 0..RECORDS {
+                let at = table.place(1, i as u64 * u64::from(STRIDE), KIND_MESH);
+                assert_eq!(at, Some(i as u64 * u64::from(batch::SLOT)), "record {i} is placed in order");
+            }
+            // SAFETY: an open list; the clamped records are readable as arguments.
+            unsafe {
+                warp.list.ResourceBarrier(&[transition(
+                    &dst_buf,
+                    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+                warp.list.CopyBufferRegion(&readback_buf, 0, &dst_buf, 0, u64::from(batch::SLOT) * RECORDS as u64);
+                warp.list.ResourceBarrier(&[transition(
+                    &dst_buf,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                )]);
+            }
+            warp.submit_and_wait();
+            // SAFETY: the work is done; mapped buffers.
+            let (batch_spent, batch_out) = unsafe {
+                (
+                    (budget_ptr as *const u32).read_volatile(),
+                    std::slice::from_raw_parts(
+                        readback_ptr.cast::<u32>().cast_const(),
+                        batch::SLOT as usize / 4 * RECORDS,
+                    )
+                    .to_vec(),
+                )
+            };
+            let slot = batch::SLOT as usize / 4;
+            for (i, counts) in want.iter().enumerate() {
+                let rec = &batch_out[i * slot..i * slot + words as usize];
+                assert_eq!(rec, &counts[..], "record {i} of a batch, one_dim {one}");
+            }
+            assert_eq!(batch_spent, charged, "a batch charges the same, one_dim {one}");
         }
     }
 
