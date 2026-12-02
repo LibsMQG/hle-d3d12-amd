@@ -289,11 +289,12 @@ settings as the run, since a translation is served only under the key it was mad
   shaders, and while the folder is as it was it reads only those.
 - `hle warm --used` makes the host pipelines earlier runs drew with that the driver's cache
   does not have yet, in at most four processes, then once more one at a time those left without
-  one. Nothing to do when no run met new pipelines.
-- With `-WarmNear <places>` (off by default, not measured in a run yet), `hle warm --near` then
-  also makes the pipelines near those in the order the title created them, nearest first, for
-  at most `-WarmMinutes` (5) at a start: the ones a first drive through a place tends to meet
-  (CHANGELOG, 2026-12-02).
+  one. Nothing to do when no run met new pipelines. Then, for at most `-WarmMinutes` (5) at a
+  start, those an earlier run or warm took 1 s or more to make, heaviest first, also when no run
+  drew with them: in game each would cost as many seconds of frames of half a second.
+- With `-WarmNear <places>` (off by default), `hle warm --near` then also makes the pipelines
+  near those in the order the title created them, nearest first, within the same minutes: the
+  ones a first drive through a place tends to meet (CHANGELOG, 2026-12-02).
 
 Two bars show each step while it runs: how many of how many, the time on it and about how long
 is left, over the window's text and, when there is something to wait for, in a window of their own

@@ -1,13 +1,14 @@
 //! `hle warm`: host pipelines made ahead of a run (`known_pipelines`), in
 //! processes of their own: a compiler that crashes or hangs costs one pipeline.
 
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use hle_system::known_pipelines as known;
@@ -58,6 +59,42 @@ fn near(drawn: &[bool], places: usize) -> Vec<usize> {
     out
 }
 
+/// The ms each pipeline in `slow-pipelines.txt` took at most, by key: the
+/// runs write those that took [`SLOW_MS`] or more in game, `hle warm` those
+/// it made (a key may be there more than once, and blank lines between).
+fn slow_list(text: &str) -> HashMap<&str, f64> {
+    let mut out: HashMap<&str, f64> = HashMap::new();
+    for (key, ms) in text.lines().filter_map(|l| l.trim().split_once(' ')) {
+        if let Ok(ms) = ms.trim().parse::<f64>() {
+            let at = out.entry(key).or_insert(ms);
+            *at = at.max(ms);
+        }
+    }
+    out
+}
+
+/// The pipelines (by number in the book) an earlier run or warm took long to
+/// make, heaviest first, but for those `skip` leaves out. One that takes
+/// seconds to make in game costs as many seconds of frames of half a second
+/// (each frame waits for it up to `HLE_PIPELINE_WAIT_MS`, its draws dropped
+/// meanwhile); their weight comes back with another translation: of those
+/// that took 1 s or more in three of our caches under an earlier translator,
+/// 86-93 % did again under the next, and of the 54 that a drive made in game
+/// that took 1 s or more, 52 had taken that long before.
+fn heavy(keys: &[String], weights: &HashMap<&str, f64>, skip: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..keys.len())
+        .filter(|&n| weights.get(keys[n].as_str()).is_some_and(|&ms| ms >= SLOW_MS) && !skip(n))
+        .collect();
+    out.sort_by(|&a, &b| weights[keys[b].as_str()].total_cmp(&weights[keys[a].as_str()]).then(a.cmp(&b)));
+    out
+}
+
+/// `at` as ms since 1970, for a process of our own (`--stop-at`).
+fn wall_ms(at: Instant) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    (now + at.saturating_duration_since(Instant::now())).as_millis() as u64
+}
+
 /// What the processes that make pipelines share.
 struct Makers<'a> {
     keys: &'a [String],
@@ -75,13 +112,16 @@ struct Makers<'a> {
 
 impl Makers<'_> {
     /// Has `jobs` processes make `list`, `AT_ONCE` pipelines each, and
-    /// starts no process after `until`.
+    /// starts no process, and no pipeline in one, after `until`: the one a
+    /// process is making then is the last (a group of 40 already started
+    /// went on 27-31 s past the limit, and of heavy ones it would minutes).
     fn make(&self, list: &[usize], jobs: usize, until: Option<Instant>) {
         let began = Instant::now();
         let chunks: Vec<&[usize]> = list.chunks(AT_ONCE).collect();
         let next = AtomicUsize::new(0);
         let count = AtomicUsize::new(0);
         let keys = self.keys;
+        let stop_at = until.map(wall_ms);
         std::thread::scope(|s| {
             for _ in 0..jobs.min(chunks.len()) {
                 s.spawn(|| {
@@ -90,7 +130,7 @@ impl Makers<'_> {
                     {
                         let mut rest = chunk;
                         while !rest.is_empty() {
-                            let (made, ended) = child(rest, |n, ms, there| {
+                            let (made, ended) = child(rest, stop_at, |n, ms, there| {
                                 self.progress.add(1);
                                 if ms >= SLOW_MS {
                                     let _ = writeln!(lock(&self.slow_out), "\n{} {ms:.0}", keys[n]);
@@ -155,10 +195,11 @@ pub fn run(
     minutes: Option<f64>,
     progress: bool,
     these: Option<String>,
+    stop_at: Option<u64>,
 ) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
-        return make(&dir, &these);
+        return make(&dir, &these, stop_at);
     }
     let progress = crate::progress::Progress::new(progress, "pipelines");
     if !dir.is_dir() {
@@ -191,14 +232,19 @@ pub fn run(
     let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
-    // Those earlier runs drew with first, the others in no order (by key).
+    let slow = std::fs::read_to_string(dir.join("slow-pipelines.txt")).unwrap_or_default();
+    let weights = slow_list(&slow);
+    let weight = |n: usize| weights.get(keys[n].as_str()).copied().unwrap_or(0.0);
+    // Those earlier runs drew with first, of them those known to take long
+    // first, heaviest first (the processes end together, not one alone on
+    // the last heavy ones); the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
             (again || !done.contains(key)) && !bad.contains(key) && (!used || early.contains(key))
         })
         .collect();
-    all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), Reverse(weight(n) as u64), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
     // At most four processes unless asked: on a cold driver cache sixteen
     // (two thirds of 24 logical processors) left 1,912 of 2,432 pipelines
@@ -243,7 +289,7 @@ pub fn run(
                 // Written down either way now: one that has none with one
                 // process alone has none with this translator and driver,
                 // and is tried again only when one of them changes.
-                let (made, ended) = child(rest, |n, _, there| {
+                let (made, ended) = child(rest, None, |n, _, there| {
                     progress.add(1);
                     if there {
                         now += 1;
@@ -269,31 +315,60 @@ pub fn run(
         );
     }
     println!("{}", makers.told("", began));
-    // Then those near them in the book (`--near`), nearest first, into the
-    // driver's cache only (a run makes them when a draw first asks, then in
-    // milliseconds): for at most `--minutes`, the next start going on from
-    // there. Those without a host pipeline here are tried again next time.
-    if used && near_places > 0 {
+    if !used {
+        return Ok(());
+    }
+    if minutes.is_some_and(|m| m <= 0.0) {
+        println!("--minutes 0: none of the heavy or near ones");
+        return Ok(());
+    }
+    // Then, into the driver's cache only (a run makes them when a draw first
+    // asks, then in milliseconds), for at most `--minutes` in all, the next
+    // start going on from there; those without a host pipeline here are
+    // tried again next time. First those an earlier run or warm took long
+    // to make (`heavy`), also when no run drew with them: the stutters
+    // they would be. Then those near the ones drawn with (`--near`).
+    let open = |n: usize| {
+        let key = keys[n].as_str();
+        (again || !done.contains(key)) && !bad.contains(key)
+    };
+    let known_heavy = heavy(&keys, &weights, |n| early.contains(keys[n].as_str()));
+    let heavy_ones: Vec<usize> = known_heavy.iter().copied().filter(|&n| open(n)).collect();
+    let until = minutes.map(|m| Instant::now() + Duration::from_secs_f64(m.max(0.0) * 60.0));
+    let for_most = minutes.map_or(String::new(), |m| format!(", for at most {m} minutes"));
+    if !known_heavy.is_empty() {
+        println!(
+            "{} pipelines took {SLOW_MS:.0} ms or more to make before, none drawn with: {} made before; {} to make, heaviest first{for_most}",
+            known_heavy.len(),
+            known_heavy.len() - heavy_ones.len(),
+            heavy_ones.len()
+        );
+    }
+    if !heavy_ones.is_empty() {
+        progress.phase("heavy", heavy_ones.len() as u64);
+        let heavy_began = Instant::now();
+        makers.make(&heavy_ones, jobs, until);
+        let made = lock(&makers.state).0.len();
+        println!(
+            "{}; {} left for the next start",
+            makers.told(" heavy ones", heavy_began),
+            heavy_ones.len().saturating_sub(made)
+        );
+    }
+    if near_places > 0 {
+        let taken: HashSet<usize> = heavy_ones.iter().copied().collect();
         let drawn: Vec<bool> = keys.iter().map(|k| early.contains(k.as_str())).collect();
         let around = near(&drawn, near_places);
-        let to_make: Vec<usize> = around
-            .iter()
-            .copied()
-            .filter(|&n| {
-                let key = keys[n].as_str();
-                (again || !done.contains(key)) && !bad.contains(key)
-            })
-            .collect();
+        let to_make: Vec<usize> = around.iter().copied().filter(|&n| open(n) && !taken.contains(&n)).collect();
+        let made_before = around.iter().filter(|&&n| !open(n)).count();
         println!(
-            "{} pipelines within {near_places} places of those in the book, {} made before; {} to make{}",
+            "{} pipelines within {near_places} places of those in the book, {made_before} made before, {} among the heavy ones; {} to make{for_most}",
             around.len(),
-            around.len() - to_make.len(),
-            to_make.len(),
-            minutes.map_or(String::new(), |m| format!(", for at most {m} minutes"))
+            around.len() - made_before - to_make.len(),
+            to_make.len()
         );
         progress.phase("near", to_make.len() as u64);
         let near_began = Instant::now();
-        let until = minutes.map(|m| near_began + Duration::from_secs_f64(m.max(0.0) * 60.0));
         makers.make(&to_make, jobs, until);
         let made = lock(&makers.state).0.len();
         println!(
@@ -309,14 +384,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
+/// Has a process make `these`, starting none after `stop_at` (ms since 1970);
+/// how many it made, and how it ended if not well.
+fn child(these: &[usize], stop_at: Option<u64>, mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
+    let mut args = vec!["warm".to_owned(), "--these".to_owned(), list.join(",")];
+    if let Some(at) = stop_at {
+        args.extend(["--stop-at".to_owned(), at.to_string()]);
+    }
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
         Command::new(exe)
-            .args(["warm", "--these", &list.join(",")])
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -329,6 +409,7 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
     let mut made = 0;
+    let mut stopped = false;
     std::thread::scope(|s| {
         s.spawn(|| {
             while !over.load(Ordering::Relaxed) {
@@ -343,12 +424,17 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             *lock(&heard) = Instant::now();
             let mut words = line.split(' ');
-            if words.next() == Some("made")
-                && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
-                && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
-            {
-                made += 1;
-                each(n, ms, there == "1");
+            match words.next() {
+                Some("made") => {
+                    if let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
+                        && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
+                    {
+                        made += 1;
+                        each(n, ms, there == "1");
+                    }
+                }
+                Some("stopped") => stopped = true,
+                _ => {}
             }
         }
         over.store(true, Ordering::Relaxed);
@@ -356,7 +442,9 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     let status = lock(&process).wait();
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
-        return (these.len(), None);
+        // Stopped at the limit: the rest were not made (the next start
+        // goes on with them).
+        return (if stopped { made } else { these.len() }, None);
     }
     let why = if hung.load(Ordering::Relaxed) {
         format!("hung for {} s", LONGEST.as_secs())
@@ -366,13 +454,18 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     (made, Some(why))
 }
 
-/// What such a process does.
-fn make(dir: &Path, these: &str) -> Result<()> {
+/// What such a process does: starts none after `stop_at` (ms since 1970).
+fn make(dir: &Path, these: &str, stop_at: Option<u64>) -> Result<()> {
     let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
     let cfg = hle_core::Config::load()?;
     hle_system::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
     known::make(dir, &these, |n, came| {
+        if came.is_none() && stop_at.is_some_and(|at| wall_ms(Instant::now()) >= at) {
+            // The limit: this one and the rest are left for the next start.
+            let _ = writeln!(out, "stopped").and_then(|()| out.flush());
+            std::process::exit(0);
+        }
         let told = match came {
             None => writeln!(out, "at {n}"),
             Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
@@ -397,5 +490,21 @@ mod tests {
         assert_eq!(super::near(&drawn, 4), [0, 2, 4, 6, 3, 7, 8, 9]);
         assert!(super::near(&[false; 4], 10).is_empty(), "nothing drawn with, nothing near");
         assert!(super::near(&drawn, 0).is_empty());
+    }
+
+    #[test]
+    fn the_heaviest_come_first_and_the_light_not_at_all() {
+        // As the runs write the file (key ms) and warm appends to it (a blank
+        // line, then key ms): the largest time of a key counts, not its first
+        // or its last.
+        let text = "aa 1500\nbb 300\n\ncc 4000\naa 2000\n\ndd 2500\nee x\naa 900\n";
+        let weights = super::slow_list(text);
+        assert_eq!(weights["aa"], 2000.0);
+        assert_eq!(weights["bb"], 300.0);
+        assert!(!weights.contains_key("ee"), "a time that is no number is left out");
+        let keys: Vec<String> = ["bb", "aa", "zz", "cc", "dd"].iter().map(|k| (*k).to_owned()).collect();
+        assert_eq!(super::heavy(&keys, &weights, |_| false), [3, 4, 1], "cc 4 s, dd 2.5 s, aa 2 s; bb under 1 s");
+        assert_eq!(super::heavy(&keys, &weights, |n| n == 4), [3, 1], "one drawn with is left out");
+        assert!(super::heavy(&keys, &super::slow_list(""), |_| false).is_empty());
     }
 }

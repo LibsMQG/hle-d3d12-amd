@@ -25,7 +25,10 @@
 #               auto (the default) translates every shader of the title's folder only when
 #               the shader cache key changed (a new translator, other settings, another
 #               card; a few minutes), then makes the host pipelines earlier runs drew with
-#               that the driver's cache does not have yet (`hle warm --used`); always
+#               that the driver's cache does not have yet (`hle warm --used`), then those
+#               an earlier run or warm took 1 s or more to make, heaviest first, also when
+#               no run drew with them (in game each costs as many seconds of frames of
+#               half a second; their weight comes back with a new translator); always
 #               translates again whatever the key; off starts the title at once; only
 #               makes them as auto does and stops there (to have them ready before a
 #               start). Bars show each step: how many of how many, the time, and about
@@ -39,8 +42,9 @@
 #               default) makes none; 20 held 91-92 % of a drive's new ones in two lists
 #               read offline, for about 13,500 pipelines more: on a cold driver cache about
 #               40 minutes (estimated), once per translator or driver
-# -WarmMinutes  with -WarmNear: at most this many minutes on them at a start (5 by
-#               default); the next start goes on from there
+# -WarmMinutes  at most this many minutes at a start on the heavy ones and those of
+#               -WarmNear (5 by default); the next start goes on from there. 0: none of
+#               them, only the pipelines earlier runs drew with
 # -List         only print the settings this line would start with, and stop
 # -More         other settings: -More @{HLE_PANEL='1'}; from `powershell -File`, where a hashtable
 #               cannot be written, a string does the same: -More "HLE_PANEL=1;HLE_INPLACE_MB=768"
@@ -60,7 +64,7 @@ param(
     [ValidatePattern('^(\d{1,4}|off)$')][string]$Fps = '60',
     [ValidateSet('auto', 'always', 'off', 'only')][string]$Warm = 'auto',
     [ValidateRange(0, 1000)][int]$WarmNear = 0,
-    [ValidateRange(1, 1440)][int]$WarmMinutes = 5,
+    [ValidateRange(0, 1440)][int]$WarmMinutes = 5,
     [switch]$NoAheadWindow,
     [object]$More = @{}
 )
@@ -369,18 +373,27 @@ $Exe = (Resolve-Path $Exe).Path
 function Format-Span([TimeSpan]$Span) {
     if ($Span.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($Span.TotalHours), $Span } else { '{0:m\:ss}' -f $Span }
 }
-$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L; NearAt = -1.0; Window = $null
-    State = Join-Path ([IO.Path]::GetTempPath()) "hle-ahead-$PID.json" }
+$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L; LimitAt = -1.0; HeavyAt = -1.0; NearAt = -1.0
+    Window = $null; State = Join-Path ([IO.Path]::GetTempPath()) "hle-ahead-$PID.json" }
 function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
     process {
         $line = "$_"
         if ($line -notmatch '^progress step=\S+ phase=(\S+) done=(\d+) total=(\d+) note=(\S+) ms=(\d+)$') { return $line }
         $phase = $Matches[1]; $done = [long]$Matches[2]; $total = [long]$Matches[3]; $note = $Matches[4]; $ms = [long]$Matches[5]
         if ($phase -ne $ahead.Phase) { $ahead.Phase = $phase; $ahead.Since = $ms }
-        # The pipelines near those drawn with (-WarmNear) come in the same command, as a step of their own.
+        # The heavy ones and those near the ones drawn with (-WarmNear) come in the same command, the
+        # near ones as a step of their own; both within one -WarmMinutes.
         $limit = -1
+        if ($phase -eq 'heavy' -or $phase -eq 'near') {
+            $limit = $WarmMinutes * 60
+            if ($ahead.LimitAt -lt 0) { $ahead.LimitAt = $ahead.Clock.Elapsed.TotalSeconds }
+        }
+        if ($phase -eq 'heavy') {
+            $What = 'Pipelines known to take long, heaviest first'
+            if ($ahead.HeavyAt -lt 0) { $ahead.HeavyAt = $ahead.Clock.Elapsed.TotalSeconds }
+        }
         if ($phase -eq 'near') {
-            $Step = 3; $What = 'Pipelines near those, in the order the title made them'; $limit = $WarmMinutes * 60
+            $Step = 3; $What = 'Pipelines near those, in the order the title made them'
             if ($ahead.NearAt -lt 0) { $ahead.NearAt = $ahead.Clock.Elapsed.TotalSeconds }
         }
         $doing = switch ($phase) {
@@ -400,7 +413,8 @@ function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
             if ($done -gt 0 -and $spent -ge 3) { $bar.SecondsRemaining = [int](($total - $done) * $spent / $done) }
             if ($limit -ge 0) {
                 # Stopped at the limit; the next start goes on from there.
-                $bar.SecondsRemaining = [int][math]::Max(0, [math]::Min($(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { $limit }), $limit - $spent))
+                $within = $limit - ($ahead.Clock.Elapsed.TotalSeconds - $ahead.LimitAt)
+                $bar.SecondsRemaining = [int][math]::Max(0, [math]::Min($(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { $limit }), $within))
                 $bar.CurrentOperation += "; at most $WarmMinutes min at a start, the next one goes on"
             }
         } elseif ($done -gt 0) {
@@ -451,7 +465,7 @@ try {
         $shaders = @('shaders', '--progress') + @(if ($Warm -ne 'always') { '--if-new' }) + @($folder)
         & $hle @shaders | Show-Ahead 1 $steps 'Translating the shaders'
         $took = $ahead.Clock.Elapsed.TotalSeconds
-        $pipelines = @('warm', '--used', '--progress') + $(if ($WarmNear -gt 0) { @('--near', "$WarmNear", '--minutes', "$WarmMinutes") } else { @() })
+        $pipelines = @('warm', '--used', '--progress', '--minutes', "$WarmMinutes") + $(if ($WarmNear -gt 0) { @('--near', "$WarmNear") } else { @() })
         & $hle @pipelines | Show-Ahead 2 $steps 'Pipelines earlier runs drew with'
         Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines earlier runs drew with' -Completed
         Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Completed
@@ -463,8 +477,11 @@ try {
         }
         # In the run's log too: how long the start waited for them.
         $all = $ahead.Clock.Elapsed.TotalSeconds
-        $near = $(if ($ahead.NearAt -ge 0) { ', of them near ones {0:0} s' -f ($all - $ahead.NearAt) } else { '' })
-        Write-Output ('play.ps1: caches ahead in {0:0} s (shaders {1:0} s, pipelines {2:0} s{3})' -f $all, $took, ($all - $took), $near)
+        $parts = @()
+        if ($ahead.HeavyAt -ge 0) { $parts += 'heavy ones {0:0} s' -f ($(if ($ahead.NearAt -ge 0) { $ahead.NearAt } else { $all }) - $ahead.HeavyAt) }
+        if ($ahead.NearAt -ge 0) { $parts += 'near ones {0:0} s' -f ($all - $ahead.NearAt) }
+        $of = $(if ($parts) { ', of them ' + ($parts -join ', ') } else { '' })
+        Write-Output ('play.ps1: caches ahead in {0:0} s (shaders {1:0} s, pipelines {2:0} s{3})' -f $all, $took, ($all - $took), $of)
         if ($Warm -eq 'only') { Write-Host 'play.ps1: -Warm only: the title is not started'; return }
     }
     & $hle run $Exe --execute

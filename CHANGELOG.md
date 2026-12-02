@@ -5,6 +5,26 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The pipelines known to take long, made first (2026-12-02)
+
+- A pipeline the title asks for that is not made yet holds each frame for up to half a second
+  (`HLE_PIPELINE_WAIT_MS`, shared by the threads), its draws dropped, until it is made: one that
+  takes 5 s to compile is about ten frames of half a second in a row. `hle warm --used` now
+  makes, after those earlier runs drew with, the ones an earlier run or warm took 1 s or more to
+  make (`slow-pipelines.txt` in the user's cache), also when no run drew with them, heaviest
+  first; the pipelines drawn with come heaviest first too. Read offline from the lists of 14 of
+  our caches: 1,307 pipelines took 1 s or more (5,193 s in all, 30 of them over 10 s, the longest
+  about 30 s), 21 % of those the drives drew with; of those that took 1 s or more under an
+  earlier translator, 86-93 % did again under the next; of the 54 a drive made in game that took
+  1 s or more, 52 had taken that long in an earlier cache.
+- `--minutes` (`play.ps1 -WarmMinutes`, 5 by default) now bounds the heavy ones and the near ones
+  together, and is kept: a process starts no pipeline after it (a group of 40 already started
+  went on 27-31 s past it before), so a start waits at most the pipelines being made then.
+  `-WarmMinutes 0` makes neither, only the pipelines earlier runs drew with. Made without the
+  title with 1 minute: 1,774 near ones in 61 s; the 48 of them that took 1 s or more, made again
+  by one process, took at most 12 ms each but the first, which opens the device (the driver had
+  kept them, also those of the processes stopped at the limit).
+
 ## The caches made ahead: their bars in a window that opens by itself (2026-12-02)
 
 - When there is something to wait for before the start (work to do, or a driver reading its cache
@@ -26,7 +46,10 @@ they are not in this one.
   the 2,857 drawn with), within 5 places 67-69 % (7,410 more). Those a drive meets for the first
   time cost 3-16 s of waiting for pipelines in drives with caches that had driven before, and
   131 s (377 made, frames of up to 1 s) in a drive with a cache that had only stood in one spot.
-  **Not measured in a run yet**: off by default.
+  Off by default. In one drive since (diagnostics build): 93.6 % of its 373 new pipelines lay
+  within 20 places, 8.8 s of waiting for pipelines; but the driver's cache had 295 of them from
+  that earlier drive (same translator, same start), and of the other 78 the near ones had made
+  65: the gain in game is not measured cleanly yet.
 - What it costs, estimated: on a cold driver cache about 6 pipelines a second (4 processes), so
   20 places take about 40 minutes once per translator or driver, a warm one seconds; the driver's
   cache grows by about 0.2 MB a pipeline (about 3 GB for 20 places), and AMD's driver reads its

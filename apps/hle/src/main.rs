@@ -133,7 +133,9 @@ enum Command {
         /// Those made before too.
         #[arg(long)]
         again: bool,
-        /// Only the pipelines earlier runs drew with.
+        /// Only the pipelines earlier runs drew with; then those an earlier
+        /// run or warm took 1 s or more to make (slow-pipelines.txt), also
+        /// when no run drew with them, heaviest first.
         #[arg(long)]
         used: bool,
         /// With --used: then also those within this many places of one of
@@ -141,8 +143,8 @@ enum Command {
         /// creates a family of pipelines together).
         #[arg(long, default_value_t = 0)]
         near: usize,
-        /// With --near: start none of those near after this many minutes;
-        /// the next warm goes on from there.
+        /// With --used: start none of the heavy or near ones after this many
+        /// minutes; the next warm goes on from there (0: none of them).
         #[arg(long)]
         minutes: Option<f64>,
         /// A line on what is done every half second (`progress step=...`),
@@ -152,6 +154,9 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
+        /// (With --these: start none after this time, ms since 1970.)
+        #[arg(long, hide = true)]
+        stop_at: Option<u64>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -244,8 +249,8 @@ fn main() -> Result<()> {
             translate::precompile(paths, jobs, if_new, progress)
         }
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, near, minutes, progress, these } => {
-            warm::run(jobs, limit, again, used, near, minutes, progress, these)
+        Command::Warm { jobs, limit, again, used, near, minutes, progress, these, stop_at } => {
+            warm::run(jobs, limit, again, used, near, minutes, progress, these, stop_at)
         }
         Command::Run {
             exe,
