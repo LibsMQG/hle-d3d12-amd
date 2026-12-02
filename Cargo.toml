@@ -71,9 +71,19 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
+# The players' build is optimised as one program: link-time optimisation
+# across the crates (the submitting thread's work runs through hle-gpu,
+# hle-shader and hle-system calls) and one code-generation unit. It takes
+# minutes to build; the development build below keeps today's settings.
+lto = "thin"
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p hle --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
+# No link-time optimisation and the default code-generation units, so it
+# builds as fast as before.
 [profile.diag]
 inherits = "release"
+lto = false
+codegen-units = 16
