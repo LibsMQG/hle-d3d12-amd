@@ -158,7 +158,8 @@ if ($cs.AutomaticManagedPagefile) {
 }
 if ($pageLow -and -not $Check) {
     Write-Host '  The page file is set in System > About > Advanced system settings > Performance >'
-    Write-Host '  Settings > Advanced > Virtual memory > Change (then restart Windows). This script does not change it.'
+    Write-Host '  Settings > Advanced > Virtual memory > Change (then restart Windows). This script does not change it;'
+    Write-Host '  scripts\pagefile.ps1 -Set does, after asking (Windows then asks for administrator rights).'
     if (Confirm-Choice 'Open that window now?' $false) { Start-Process SystemPropertiesPerformance.exe }
 }
 

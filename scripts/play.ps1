@@ -327,19 +327,12 @@ Write-Host "play.ps1 [$($names -join ' + ')] $Build, $($settings.Count) settings
 # A PC of 20 GB of RAM or less (docs/requirements.md): the layer puts the windows in the card's
 # memory by itself there, whatever the preset (resizable BAR needed; the log says whether it
 # could), and the run commits far more than the RAM, so the page file has to be three times
-# the RAM, set by hand. Said here, before the start; nothing is changed.
-$computer = Get-CimInstance Win32_ComputerSystem
-$ramGB = [math]::Round($computer.TotalPhysicalMemory / 1GB)
+# the RAM. Said here, before the start; nothing is changed (scripts\pagefile.ps1: in yellow
+# only when the page file cannot get there; a plain line when it gets there only by growing).
+$ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
 if ($ramGB -le 20) {
     Write-Host "play.ps1: $ramGB GB of RAM: the windows go to the card's memory by themselves (Smart Access Memory, resizable BAR, must be on); close other programs while it runs"
-    $wantMB = $ramGB * 3 * 1024
-    $files = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
-    $setMB = ($files | Measure-Object MaximumSize -Sum).Sum
-    if ($computer.AutomaticManagedPagefile -or -not $setMB -or $setMB -lt $wantMB * 0.9) {
-        # (A file of "system managed size" has a maximum of 0.)
-        $now = $(if ($computer.AutomaticManagedPagefile -or ($files.Count -and -not $setMB)) { 'managed by Windows' } elseif ($setMB) { "at most $setMB MB" } else { 'missing' })
-        Write-Host "play.ps1: the page file is $now; with $ramGB GB of RAM the run can end with 0x8007000E. Set it to $wantMB MB, initial and maximum, then restart Windows (docs/requirements.md)" -ForegroundColor Yellow
-    }
+    & (Join-Path $PSScriptRoot 'pagefile.ps1') -Brief
 }
 if ($List) { return }
 
