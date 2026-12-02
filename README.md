@@ -297,33 +297,40 @@ measurements, or when the caches are known to be warm).
 
 With no pad connected the keyboard drives a stand-in pad: W A S D and I J K L the sticks, the
 arrows the D-pad, Enter, Backspace, X, Y the face buttons, Q / E the shoulders, Z / C the
-triggers, F / H the stick clicks, Esc / Tab Menu and View. `HLE_PC_CONTROLS=1` (off by
-default; `play.ps1 ... -More @{HLE_PC_CONTROLS='1'}`) gives mouse look and a PC-style layout
-instead, in two forms:
+triggers, F / H the stick clicks, Esc / Tab Menu and View. `HLE_PC_CONTROLS=1` (or
+`HLE_KBM_PC=1`, another name for it; off by default; `play.ps1 ... -More
+@{HLE_PC_CONTROLS='1'}`) gives full mouse and keyboard play instead:
 
-| | Form 1 | Form 2 |
+| Key | On foot | In a vehicle (after F) |
 |---|---|---|
-| Mouse | look (right stick); left button RT, right button LT, middle RS | look; left button LB, right button RB, middle RS |
-| W / S | left stick forward / back | RT / LT |
-| Space | X | RB |
-| E | D-pad right | LS |
-| H | RS | D-pad right |
+| Mouse | look (right stick) | look |
+| Left button | fire (RT) | fire while aiming |
+| Right button | aim (LT) | aim (RB) |
+| Middle button, C, Caps Lock | RS | RS |
+| Wheel | weapon wheel (LB held, the mouse picks) | weapon wheel |
+| W / S | left stick | gas / brake (RT / LT) |
+| A / D | left stick | steer |
+| Space | X (jump) | RB (handbrake) |
+| E | D-pad right | LS (horn) |
+| H | RS | D-pad right (lights) |
 
-In both: A / D the left stick's sides, Enter or Shift A, Backspace or R B, X X, F or Y Y, Tab LB,
-Q RB, Ctrl LS, C or Caps Lock RS, Esc or P Menu, V View, the arrows the D-pad (M, Z, G also up,
-down, left), keypad 8 4 2 6 the left stick, I J K L the right stick.
+In both: Shift or Enter A, R or Backspace B, X X, F or Y Y, Tab LB, Q RB, Ctrl LS, Esc or P
+Menu, V View, the arrows the D-pad (M, Z, G also up, down, left), keypad 8 4 2 6 the left
+stick, I J K L the right stick.
 
-- `F5` switches between the two forms, and the window's caption says which one is on. `F`
-  switches them too; `F5` puts the form right when `F` switched it at the wrong moment, and
+- A click into the window starts mouse look (that click presses nothing); `F2`, `` ` `` / `~`
+  or `F6` switch it on and off. While it is on the cursor is hidden and held inside the window.
+  `Esc` or `P`, another window in front, focus lost, minimized, moved or sized, or a pad
+  connected: it stops and the cursor goes free. The mouse is read by the input thread (every
+  8 ms, whatever the frame rate); no hook, no raw input.
+- `F` (enter or leave a vehicle) switches W / S between the two columns and the window's
+  caption says which is on; `F5` puts it right when `F` was pressed with no vehicle near.
   `HLE_AUTO_DRIVE=0` leaves the switching to `F5` alone.
-- The cursor is held inside the window only while the window is in front. It is given back on
-  `Esc`, on `F6`, and when the window loses the focus or is minimized, moved
-  or sized; a click into the window or `F6` takes it again. Raw mouse input follows the keyboard
-  focus: nothing is read while another program is in front, and no hook is set.
-- `HLE_MOUSE_SENS=<x>` (default `1.0`) and `HLE_MOUSE_INVERT_Y=1` set the look.
-  `HLE_KEYBINDS=<key>=<target>,...` gives keys other targets (`Space=A, B=RT, P=None`): a pad
-  button (`A B X Y LB RB LS RS MENU VIEW DUP DDOWN DLEFT DRIGHT`), `LT`, `RT` or `NONE`. A rebound
-  key does only that, a movement key too.
+- `HLE_MOUSE_SENS=<x>` (default `2.0`) and `HLE_MOUSE_INVERT_Y=1` set the look.
+  `HLE_CAR_AIM` / `HLE_CAR_FIRE` (`LB RB LT RT A B X Y`, default `RB` / `RT`) are what the
+  mouse buttons press in a vehicle. `HLE_KEYBINDS=<key>=<target>,...` gives keys other
+  targets (`Space=A, B=RT, P=None`): a pad button (`A B X Y LB RB LS RS MENU VIEW DUP DDOWN
+  DLEFT DRIGHT`), `LT`, `RT` or `NONE`. A rebound key does only that, a movement key too.
 
 ## License
 

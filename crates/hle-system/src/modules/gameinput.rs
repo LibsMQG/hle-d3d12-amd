@@ -1,7 +1,8 @@
 //! `gameinput.dll`: input devices from the host. Gamepads come from XInput
 //! (host slots 0-3); while none is connected, the keyboard drives one
-//! stand-in gamepad (`FALLBACK_BUTTONS`; with `HLE_PC_CONTROLS=1` the
-//! keyboard and the mouse instead, `mouse` and `pc_keyboard`). The keyboard
+//! stand-in gamepad (`FALLBACK_BUTTONS`; with `HLE_PC_CONTROLS=1` or
+//! `HLE_KBM_PC=1` the keyboard and the mouse instead, `mouse` and
+//! `pc_keyboard`). The keyboard
 //! is a device of its own too. A poll thread turns host state into readings
 //! (a new one per change) and runs device callbacks on connect and
 //! disconnect.
@@ -117,8 +118,9 @@ trait Source: Send {
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
     /// The stand-in pad the desktop makes of `keys` (and of the mouse, with
-    /// the PC controls on).
-    fn desktop_pad(&mut self, keys: &[KeyState]) -> PadState {
+    /// the PC controls on). `active`: the title reads the stand-in pad (no
+    /// real pad hides it).
+    fn desktop_pad(&mut self, keys: &[KeyState], _active: bool) -> PadState {
         fallback(keys)
     }
     /// Motor speeds: low frequency (left), high frequency (right).
@@ -259,7 +261,7 @@ fn parse_keybinds(spec: &str) -> Vec<(u8, Bind)> {
 static EXTRA_BINDS: LazyLock<Vec<(u8, Bind)>> =
     LazyLock::new(|| parse_keybinds(&std::env::var("HLE_KEYBINDS").unwrap_or_default()));
 
-/// The PC controls' keyboard (`HLE_PC_CONTROLS=1`), a PC-style layout in
+/// The PC controls' keyboard (`HLE_PC_CONTROLS=1` / `HLE_KBM_PC=1`), a PC-style layout in
 /// two forms, on foot and `driving` (`mouse` switches them with F5 and F).
 #[cfg(any(windows, test))]
 fn pc_keyboard(keys: &[KeyState], driving: bool) -> PadState {
@@ -1022,7 +1024,8 @@ impl Hub {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             let keys = source.keys();
-            let desktop = source.desktop_pad(&keys);
+            let active = self.one_pad || pads.iter().all(Option::is_none);
+            let desktop = source.desktop_pad(&keys, active);
             (pads, keys, desktop)
         };
         let events = self.state().poll(&self.devices, self.one_pad, pads, keys, desktop);
@@ -1845,9 +1848,9 @@ mod host {
                 .collect()
         }
 
-        fn desktop_pad(&mut self, keys: &[KeyState]) -> PadState {
+        fn desktop_pad(&mut self, keys: &[KeyState], active: bool) -> PadState {
             if mouse::enabled() {
-                mouse::read(keys)
+                mouse::read(keys, active)
             } else {
                 fallback(keys)
             }
