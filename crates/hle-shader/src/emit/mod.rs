@@ -157,6 +157,34 @@ pub fn loop_limit() -> u32 {
     })
 }
 
+/// Whether a loop whose trip count the program fixes runs every iteration, up to 2^16, past its
+/// stage's cap (`lower.rs` `count_iteration`): `HLE_LOOP_TRIPS=1`; off by default, every loop
+/// keeps the cap, as before. The cap is there for loops whose count comes from data the host may
+/// not have yet; a counter that starts from a constant, steps by constants and leaves on a compare
+/// with a constant cannot run away (`trips.rs`). The title's three programs that fill its
+/// environment-BRDF tables loop 256 and 512 times (`a467d848ace5810d`, `8992ac65c3b6b5eb`,
+/// `f9b6e2728e0628b0`): under the pixel cap of 128 every pixel was discarded, and the tables were
+/// never written. Part of the translation: the shader cache keys on it, as on every `HLE_*`
+/// switch this crate names.
+pub(crate) fn loop_trips() -> bool {
+    #[cfg(test)]
+    {
+        if let Some(on) = LOOP_TRIPS_IN_TEST.with(std::cell::Cell::get) {
+            return on;
+        }
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HLE_LOOP_TRIPS").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: [`loop_trips`] as if the switch were set (`Some(true)`) or not (`Some(false)`), on
+    /// this thread only.
+    pub(crate) static LOOP_TRIPS_IN_TEST: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Whether a pixel shader's helper lane reads its own value where the console reads the first
 /// lane's (`lower.rs` `first_lane`); on unless `HLE_HELPER_OWN=0`. Part of the translation:
 /// the shader cache keys on it.

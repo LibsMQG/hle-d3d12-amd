@@ -82,6 +82,11 @@ pub static D16_BITS_ACCESSES: std::sync::atomic::AtomicU64 = std::sync::atomic::
 #[path = "float64.rs"]
 mod float64;
 
+/// Loops whose trip count the program fixes (`HLE_LOOP_TRIPS`), a child module so it shares the
+/// emitter's state.
+#[path = "trips.rs"]
+mod trips;
+
 type Why = &'static str;
 
 /// How an interpolation evaluates an input channel.
@@ -124,6 +129,9 @@ pub(crate) struct Lowered {
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
+    /// The iteration cap of each loop header, in block order (`trips.rs`).
+    #[cfg(test)]
+    pub loop_caps: Vec<u32>,
 }
 
 pub(crate) struct Parts<'a> {
@@ -455,6 +463,12 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Loop headers whose trip count the program fixes, with that count, which is their cap
+    /// when it is above the stage's (`trips.rs`; only with `HLE_LOOP_TRIPS=1`, else empty).
+    trips: HashMap<usize, u32>,
+    /// [`Lowered::loop_caps`].
+    #[cfg(test)]
+    loop_caps: Vec<u32>,
     /// The program tests rays against tree nodes (`image_bvh*`): its loops
     /// are cut at [`TRACE_LOOP_LIMIT`].
     traces: bool,
@@ -1676,6 +1690,9 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            trips: HashMap::new(),
+            #[cfg(test)]
+            loop_caps: Vec::new(),
             traces: p.blocks.iter().any(|b| b.insts.iter().any(|i| i.name().starts_with("image_bvh"))),
             abort: None,
             twin: paired.then(Box::default),
@@ -2424,6 +2441,7 @@ impl<'a> Lower<'a> {
                 self.counters.insert(b, (phi, Vec::new()));
             }
         }
+        self.find_trips();
         self.cur = self.s.entry;
         self.find_sections();
         self.inputs()?;
@@ -2534,6 +2552,8 @@ impl<'a> Lower<'a> {
             nonuniform_handles: self.s.nonuniform_handles,
             #[cfg(test)]
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
+            #[cfg(test)]
+            loop_caps: self.loop_caps,
             dxil: self.s.finish(),
             user_data,
             samplers: self.samplers,
@@ -13003,14 +13023,7 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
-        let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            // (a ray-walk cap, a speed change, `HLE_TRACE_LOOP_LIMIT=1`)
-            LOOP_LIMIT if self.traces && super::base_switch("HLE_TRACE_LOOP_LIMIT") => TRACE_LOOP_LIMIT,
-            LOOP_LIMIT => 1 << 12,
-            named => named,
-        };
+        let limit = self.loop_cap(to);
         let limit = self.s.m.i32(limit);
         self.counters
             .get_mut(&to)
@@ -13020,6 +13033,21 @@ impl<'a> Lower<'a> {
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
         over
+    }
+
+    /// The iterations loop `h` runs at most per entry ([`Self::count_iteration`]): the stage's
+    /// cap, unless the switch names a limit for all; a loop whose trip count the program fixes
+    /// (`trips.rs`, `HLE_LOOP_TRIPS=1`) gets that count when it is higher.
+    fn loop_cap(&self, h: usize) -> u32 {
+        let own = self.trips.get(&h).copied().unwrap_or(0);
+        match super::loop_limit() {
+            LOOP_LIMIT if self.s.pixel => own.max(1 << 7),
+            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => own.max(1 << 8),
+            // (a ray-walk cap, a speed change, `HLE_TRACE_LOOP_LIMIT=1`)
+            LOOP_LIMIT if self.traces && super::base_switch("HLE_TRACE_LOOP_LIMIT") => own.max(TRACE_LOOP_LIMIT),
+            LOOP_LIMIT => own.max(1 << 12),
+            named => named,
+        }
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.

@@ -124,6 +124,12 @@ Written here and measured once in game:
 |---|---|---|
 | `HLE_MESH_ONE_DIM=1` | An indirect mesh record runs as its first count alone, `(x, 1, 1)`. A console mesh dispatch is one-dimensional and a direct one has always run so; the counts after the first are whatever the title's pass left there. Its terrain tessellation stores them as `(n, 0, 0)`, which multiplied out ran no group at all: beaches and terrain could be shaded black. The only records it changes are those whose second or third count is zero. | Off in the layer itself; `scripts/play.ps1` turns it on. Measured in game on a beach on foot, one run each way from the same save: off, the wet shore is black in stripes; on, it is drawn right. The log shows 0 records refused a frame in both runs and no errors or warnings. Not tried driving. Records it changes charge the list's budget where they charged nothing, so a long list could reach its cap sooner: watch the records refused a frame in the log. |
 
+Written here, not run in game yet:
+
+| Setting | What it is | State |
+|---|---|---|
+| `HLE_LOOP_TRIPS=1` | A translated loop whose trip count the program fixes (a counter that starts from a constant, steps by constants and leaves on a compare with a constant) runs every iteration, up to 65,536, instead of stopping at its stage's cap (pixel 128, vertex and mesh 256, compute 4,096). The cap is there for loops whose count comes from data the host may not have yet. The title's three programs that fill its environment-BRDF tables loop 256 and 512 times: at the cap of 128 every pixel was discarded, so the tables were never written. A census of the title's 26,503 programs found no other constant-trip loop past its cap. | Off. It changes the translation: the first start with it on translates the shaders again (minutes, once). Not run in game yet; what to look at is the reflections on cars, glass and wet roads. |
+
 ## When something is wrong
 
 | Symptom | Try |
