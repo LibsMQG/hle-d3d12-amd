@@ -203,8 +203,35 @@ PC of 32 GB or less needs. `scripts\pagefile.ps1` says whether this one has it, 
 
 **The shortest way: double-click [start.cmd](start.cmd)** in this folder (from a normal, not
 administrator, session). It is `scripts\setup.ps1 -Play -NoShortcut`: the same steps as below
-and then the start itself, and it keeps the window open so you can read what it did. What you
-write after it is passed on, so `start.cmd -Check` only looks.
+and then the start window (next paragraph), whose Start starts the title; its own window closes
+when the start window opens. `start.cmd -NoLauncher` starts the title at once instead and keeps its
+window open so you can read what it did. What you write after it is passed on, so
+`start.cmd -Check` only looks.
+
+**The start window: [launcher.cmd](launcher.cmd)**, which `start.cmd` and the desktop shortcut
+open with no console window (`launcher.cmd` shows its own for an instant, the shortcut none; the
+window's Paths page makes the shortcut too). It has four pages:
+
+- Play: what is ready; how much is made ahead of the start, a preset with what it makes and how
+  long it takes (Base, the experimental Near 5 and Near 20, or Off), its bars shown live, and
+  Update preload, which makes only what is missing of it and does not start the title; and Start;
+- Graphics: the output size, FSR and frame generation, ray tracing, light frames and the window
+  mode;
+- Paths: your copy, `hle.toml`, AMD's DLLs, the build and the preset, each found by itself unless
+  you pick one, and each checked: the executable is the one the title's manifest beside it names
+  (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a console title's;
+  `hle.toml` has a `[paths]` table, an existing `game_dir` and nothing inside this folder; every
+  DLL in AMD's folder is signed by AMD;
+- Output: what the start prints, as it prints it, with Stop; the start opens no console window.
+
+Every choice is a switch of `scripts\play.ps1` (below), with a tooltip of what it does and what it
+measured. The window saves them at every change (`%LOCALAPPDATA%\hle\launcher.ini`) and shows them
+again the next time, a path you picked included (one left to itself is found again), and shows the
+`play.ps1` line they make. Start runs that line, its output on the Output page and, with Log file on,
+in `%LOCALAPPDATA%\hle\logs`; it waits while a check fails. The choices take effect at the start,
+except the window mode (Alt+Enter or F11 in game) and the numbers panel (F3): while a start runs,
+the window locks them until it ends, then stays open. `hle.exe` has to be built first (`start.cmd`
+once, or the steps below).
 
 **The same by hand: [scripts/setup.ps1](scripts/setup.ps1)**, from a normal (not administrator)
 PowerShell window in this folder:

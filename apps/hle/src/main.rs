@@ -113,8 +113,9 @@ enum Command {
         /// read otherwise.
         #[arg(long)]
         if_new: bool,
-        /// A line on what is done every half second (`progress step=...`),
-        /// for scripts\play.ps1 to show.
+        /// A line on what is done as soon as it changes, at most ten a second,
+        /// and every half second (`progress step=...`), for scripts\play.ps1
+        /// to show.
         #[arg(long)]
         progress: bool,
     },
@@ -147,8 +148,9 @@ enum Command {
         /// minutes; the next warm goes on from there (0: none of them).
         #[arg(long)]
         minutes: Option<f64>,
-        /// A line on what is done every half second (`progress step=...`),
-        /// for scripts\play.ps1 to show.
+        /// A line on what is done as soon as it changes, at most ten a second,
+        /// and every half second (`progress step=...`), for scripts\play.ps1
+        /// to show.
         #[arg(long)]
         progress: bool,
         /// (What the processes it starts are given.)

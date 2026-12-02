@@ -1,7 +1,9 @@
 # hle-d3d12-amd setup: everything a player needs before the first start, in one go.
 #   scripts\setup.ps1                 asks what it needs and says what it does
 #   scripts\setup.ps1 -Check          only looks: this PC, the tools, hle.toml; changes nothing
-#   scripts\setup.ps1 -Play           the same, then starts the title at the end
+#   scripts\setup.ps1 -Play           the same, then opens the start window (scripts\launcher.ps1),
+#                                     whose Start starts the title, and ends with code 10 (handed
+#                                     over); -Play -NoLauncher starts the title at once
 #   start.cmd                         the same as -Play -NoShortcut, by double-click
 # It goes through, in order:
 #   1. this PC: Windows x64, AVX2, the graphics card and its driver, RAM and the page file
@@ -11,8 +13,10 @@
 #   3. hle.toml: where your own copy of the title is, and where caches and saves go
 #      (outside this folder); an existing one is kept
 #   4. the build: target\release\hle.exe (or -Build diag, the measurement build)
-#   5. a desktop shortcut that starts scripts\play.ps1 with the chosen preset, and with
-#      -Play the start itself (scripts\play.ps1 with that preset and this build)
+#   5. a desktop shortcut that opens the start window (-NoLauncher: one that starts
+#      scripts\play.ps1 with the chosen preset), and with -Play the window itself (-NoLauncher:
+#      the start itself, scripts\play.ps1 with that preset and this build). A -Preset or -Build
+#      given here is what the window starts with.
 # Nothing of the title is downloaded or copied: you need your own copy of the software.
 # Run it from a normal window, not as administrator (the winget installers ask for it
 # themselves): the driver keeps its shader cache elsewhere for administrators.
@@ -25,6 +29,7 @@ param(
     [switch]$NoBuild,
     [switch]$NoShortcut,
     [switch]$Play,
+    [switch]$NoLauncher,
     [switch]$Yes
 )
 $ErrorActionPreference = 'Stop'
@@ -368,17 +373,32 @@ $playScript = Join-Path $repo 'scripts\play.ps1'
 $playArgs = "-$Preset -Build $Build"
 if ($Exe) { $playArgs += " -Exe `"$Exe`"" }
 if ($Exe) { Write-Host "  To start it by hand: powershell -ExecutionPolicy Bypass -File `"$playScript`" $playArgs" }
+# The start window, where the start's choices are made and Start starts the title; a -Preset or
+# -Build given here is what it starts with (otherwise it keeps its own, found by itself at first).
+$launcher = Join-Path $repo 'scripts\launcher.ps1'
+$window = -not $NoLauncher -and (Test-Path $launcher)
+# (A hashtable: an array splatted would hand its values over by position.)
+$windowArgs = @{}
+if ($PSBoundParameters.ContainsKey('Preset')) { $windowArgs.Preset = $Preset }
+if ($PSBoundParameters.ContainsKey('Build')) { $windowArgs.Build = $Build }
 if (-not $Check -and -not $NoShortcut -and $Exe -and -not $problems.Count) {
-    if (Confirm-Choice 'Make a desktop shortcut to start it?') {
+    if (Confirm-Choice $(if ($window) { 'Make a desktop shortcut to the start window?' } else { 'Make a desktop shortcut to start it?' })) {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'hle-d3d12-amd.lnk'
         $shell = New-Object -ComObject WScript.Shell
         $s = $shell.CreateShortcut($lnk)
         $s.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$playScript`" $playArgs"
+        if ($window) {
+            $s.Arguments = ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`" " + (($windowArgs.Keys | Sort-Object | ForEach-Object { "-$_ $($windowArgs[$_])" }) -join ' ')).TrimEnd()
+            $s.Description = 'hle-d3d12-amd: the start window (scripts\launcher.ps1)'
+            # Minimized and then hidden by itself: no console window shows.
+            $s.WindowStyle = 7
+        } else {
+            $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$playScript`" $playArgs"
+            $s.Description = "scripts\play.ps1 $playArgs"
+        }
         $s.WorkingDirectory = $repo
-        $s.Description = "scripts\play.ps1 $playArgs"
         $s.Save()
-        Write-Ok "shortcut $lnk (play.ps1 $playArgs)"
+        Write-Ok "shortcut $lnk ($(if ($window) { 'the start window' } else { "play.ps1 $playArgs" }))"
     }
 }
 
@@ -393,7 +413,18 @@ if ($warnings.Count) { Write-Host "Ready, with $($warnings.Count) warning(s) abo
 Write-Host 'The first start translates the title''s shaders ahead (a few minutes, once) and the first'
 Write-Host 'minutes in the world stutter while pipelines are made; later starts are quicker.'
 
-# -Play: start it here, with the same preset and build the shortcut would have used.
+# -Play: the start window, whose Start starts the title; with -NoLauncher (or without the window)
+# the start itself here, with the same preset and build the shortcut would have used. The window
+# opens on its own, with no console (it shows what the start prints itself), and this one ends
+# with code 10, which start.cmd takes as "handed over": it closes without waiting.
+if ($Play -and -not $Check -and $window) {
+    Write-Step '6. The start window'
+    Write-Host '  Its Start starts the title (scripts\play.ps1 with the choices made there); start.cmd -NoLauncher starts it at once.'
+    $open = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$launcher`"")
+    foreach ($k in ($windowArgs.Keys | Sort-Object)) { $open += @("-$k", $windowArgs[$k]) }
+    Start-Process -FilePath 'powershell.exe' -ArgumentList $open -WorkingDirectory $repo -WindowStyle Hidden
+    exit 10
+}
 if ($Play -and -not $Check) {
     if (-not $Exe) { Write-Host ''; Write-Host 'Not started: no executable of your own copy was picked.' -ForegroundColor Red; exit 1 }
     if (-not (Test-Path $playScript)) { Write-Host ''; Write-Host "Not started: no $playScript" -ForegroundColor Red; exit 1 }

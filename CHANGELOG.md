@@ -5,6 +5,52 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## A window to choose how the title starts (2026-12-02)
+
+`launcher.cmd` (`scripts\launcher.ps1`) opens a dark window of four pages.
+Play shows what is ready and how much is made ahead of the start, a preset with
+what it makes and how long it takes: Base (the pipelines earlier runs drew and
+the heavy ones known, at most 5 minutes a start: a few seconds, or 8-10
+minutes once after a new driver; 2,870 pipelines in 459-567 s, measured),
+Near 5 (`-WarmNear 5`, about 8,700 more, some 9 minutes once, estimated) and
+Near 20 (`-WarmNear 20`, 13,646 pipelines in 822 s and a driver cache 1.2 GB
+larger, measured), both experimental while whether the near pipelines make
+the title make others again is measured, or Off (`-Warm off`). Update preload
+makes only what of the preset is missing and stops without starting the title
+(`-Warm only`). Its bars are shown live there: `hle shaders --progress` and `hle warm --progress` now tell
+what they did as soon as it changes (at most ten lines a second) and every
+half second when nothing does, and `play.ps1 -AheadState <file>` writes the
+bars' state, with the phase, to a file for a window of one's own (with
+`-NoAheadWindow`, only there). Start is on that page too. Graphics holds the
+output size and render scale, FSR, its version and frame generation, ray
+tracing, light frames, the window mode and the numbers panel. Paths holds your
+copy, `hle.toml`, AMD's DLLs, the build and the preset, each found by itself
+unless one is picked, its box showing what was found: the executable from
+`game_dir`, the DLLs from `fidelityfx_dir` or a folder of them next to the
+repository's, the build that is there, the preset as `scripts\setup.ps1`
+picks it. Each path is checked: the executable is a 64-bit program, not the
+translator, and the one the title's manifest beside it names
+(`MicrosoftGame.config`), or, without a manifest, one whose imports are a
+console title's (DLLs this PC has not, which the translator serves);
+`hle.toml` has a `[paths]` table, an existing `game_dir` and no path inside
+the repository; every DLL in AMD's folder is signed by AMD. What a check finds
+shows in green, yellow or red, and a red one keeps Start from being pressed.
+Every choice has a tooltip of what it does and what it measured. The window
+saves them at every change in `%LOCALAPPDATA%\hle\launcher.ini` and shows them
+again at the next opening, a picked path included (one left to itself is
+found again), and shows the `scripts\play.ps1` line they make. It starts that
+line with no console window: the Output page shows what it prints as it prints it, with Stop,
+and with Log file on it is kept in `%LOCALAPPDATA%\hle\logs` too. It refuses a
+second start while one runs, and locks the choices, which take effect at a
+start, until it ends; the window then stays open. Nothing changes in how a start works: every
+choice is a `play.ps1` switch, at its default unless picked.
+`start.cmd` (`scripts\setup.ps1 -Play`) and the desktop shortcut it makes now
+open this window, with a `-Preset` or `-Build` given to them, and the window
+makes that shortcut too; none of them opens a console window for it
+(`setup.ps1` hands over with exit code 10 and `start.cmd` then closes;
+`launcher.cmd` shows its own for an instant). `-NoLauncher` starts the title
+at once, as before.
+
 ## AMD FidelityFX upscaling and frame generation, off by default (2026-12-02)
 
 With a folder of AMD's own FidelityFX DLLs for PC (`-FidelityFX`,

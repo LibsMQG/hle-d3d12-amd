@@ -45,6 +45,9 @@
 # -WarmMinutes  at most this many minutes at a start on the heavy ones and those of
 #               -WarmNear (5 by default); the next start goes on from there. 0: none of
 #               them, only the pipelines earlier runs drew with
+# -AheadState   the bars' state also written to this file, as their window reads it, with the
+#               programs' phase, for a window of one's own (scripts\launcher.ps1); left there
+#               at the end, done. With -NoAheadWindow only there. Without it nothing changes
 # -Fsr          the title upscales with AMD FidelityFX instead of its own upscaler: native
 #               (renders at the output size), quality (2/3, as its own), balanced (1/1.7) or
 #               performance (1/2); HLE_FSR. Off by default. Needs AMD's DLLs for PC
@@ -78,6 +81,7 @@ param(
     [ValidateRange(0, 1000)][int]$WarmNear = 0,
     [ValidateRange(0, 1440)][int]$WarmMinutes = 5,
     [switch]$NoAheadWindow,
+    [string]$AheadState = '',
     [ValidateSet('native', 'quality', 'balanced', 'performance')][string]$Fsr = '',
     [string]$FsrVersion = '',
     [switch]$FrameGen,
@@ -388,7 +392,8 @@ $paths = 'HLE_CONFIG', 'HLE_GAME_DIR', 'HLE_CACHE_DIR', 'HLE_DATA_DIR', 'HLE_FID
 Get-ChildItem Env:HLE_* | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 $Exe = (Resolve-Path $Exe).Path
-# The caches made ahead tell what they have done every half second (`--progress`): shown here as
+# The caches made ahead tell what they have done as it changes, at most ten times a second and at
+# least every half second (`--progress`): shown here as
 # two bars over the window's text (the step; how many of how many, the time on it and about how
 # long is left), not printed, so that a run's log keeps their own lines and the summary below.
 # After a new translator or driver they take minutes (a run's log: shaders 209 s and pipelines
@@ -397,7 +402,7 @@ function Format-Span([TimeSpan]$Span) {
     if ($Span.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($Span.TotalHours), $Span } else { '{0:m\:ss}' -f $Span }
 }
 $ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L; LimitAt = -1.0; HeavyAt = -1.0; NearAt = -1.0
-    Window = $null; State = Join-Path ([IO.Path]::GetTempPath()) "hle-ahead-$PID.json" }
+    Window = $null; State = $(if ($AheadState) { $AheadState } else { Join-Path ([IO.Path]::GetTempPath()) "hle-ahead-$PID.json" }) }
 function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
     process {
         $line = "$_"
@@ -460,10 +465,12 @@ function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
                     '-State', "`"$($ahead.State)`"", '-Parent', $PID)
             } catch { $ahead.Window = $true }
         }
-        if ($ahead.Window) {
+        # (And in -AheadState's file, for a window of one's own, with the phase as the programs name it.)
+        if ($ahead.Window -or $AheadState) {
             $state = @{ Overall = $overall; What = $What; Status = $bar.Status; Operation = $bar.CurrentOperation
                 Percent = $(if ($bar.ContainsKey('PercentComplete')) { $bar.PercentComplete } else { -1 })
-                Left = $(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { -1 }); Done = $false }
+                Left = $(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { -1 }); Done = $false
+                Phase = $phase }
             Send-Ahead $state
         }
     }
@@ -492,11 +499,11 @@ try {
         & $hle @pipelines | Show-Ahead 2 $steps 'Pipelines earlier runs drew with'
         Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines earlier runs drew with' -Completed
         Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Completed
-        if ($ahead.Window) {
-            # The window closes itself on this.
+        if ($ahead.Window -or $AheadState) {
+            # The window closes itself on this; -AheadState's file is left done for its reader.
             Send-Ahead @{ Done = $true }
             if ($ahead.Window -is [Diagnostics.Process]) { $null = $ahead.Window.WaitForExit(3000) }
-            Remove-Item -LiteralPath $ahead.State -ErrorAction SilentlyContinue
+            if (-not $AheadState) { Remove-Item -LiteralPath $ahead.State -ErrorAction SilentlyContinue }
         }
         # In the run's log too: how long the start waited for them.
         $all = $ahead.Clock.Elapsed.TotalSeconds
