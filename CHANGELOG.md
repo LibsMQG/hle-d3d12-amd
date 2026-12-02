@@ -5,6 +5,23 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The page file: said plainly, and set on request (2026-12-02)
+
+- `scripts\pagefile.ps1` says what the page file of this PC is, what is asked
+  (`docs/requirements.md`) and why, and changes nothing. A page file left to Windows reaches what
+  is asked only by growing, from 90 % of the commit limit on and up to an eighth of its disk; the
+  script tells that from one that cannot get there at all (a small disk, a fixed size too small,
+  none).
+- `scripts\pagefile.ps1 -Set` sets what is asked, on the disk with the page file and room, else the
+  one with most room: it asks first, then Windows asks for administrator rights (nothing can set a
+  page file silently). The larger file is taken at once where Windows allows it, otherwise at the
+  next restart, and the script compares the commit limit before and after to say which. Not tried
+  on a PC yet: the judgement was checked on twelve made-up PCs and the question path on this one,
+  where nothing was changed.
+- `play.ps1` on a PC of 20 GB of RAM or less: yellow only when the page file cannot reach what is
+  asked; one plain line when it can only by growing; nothing when it is as asked. Before, a page
+  file left to Windows was always shown in yellow.
+
 ## PCs with 16 GB of RAM: windows on the card, out of memory said plainly (2026-12-01)
 
 From a run on a PC with 16 GB of RAM and a 16 GB card, which ended in the world with

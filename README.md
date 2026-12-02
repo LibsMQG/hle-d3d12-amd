@@ -198,7 +198,8 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
 ## How to run it
 
 See [docs/requirements.md](docs/requirements.md) for the requirements and the page-file setting a
-32 GB PC needs.
+PC of 32 GB or less needs. `scripts\pagefile.ps1` says whether this one has it, and
+`scripts\pagefile.ps1 -Set` sets it after asking (Windows then asks for administrator rights).
 
 **The shortest way: double-click [start.cmd](start.cmd)** in this folder (from a normal, not
 administrator, session). It is `scripts\setup.ps1 -Play -NoShortcut`: the same steps as below
