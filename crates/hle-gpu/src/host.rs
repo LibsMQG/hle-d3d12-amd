@@ -4188,6 +4188,7 @@ mod card_steps;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
 mod fullscreen;
+mod pace;
 #[cfg(feature = "diagnostics")]
 mod panel;
 mod place;
@@ -9957,6 +9958,7 @@ impl Meter {
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
+            pace::line();
             tracing::info!(
                 "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                 crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
@@ -10464,7 +10466,12 @@ impl Host {
                 }
             } else {
                 // `HLE_PRESENT_SKIP`: 0 as before, 1 never, N every Nth without waiting.
-                let _ = crate::shell::present_maybe(DXGI_PRESENT_DO_NOT_WAIT.0, |flags| p.swap_chain.Present(0, DXGI_PRESENT(flags)));
+                // `HLE_PRESENT_PACE=1`: a present made waits for most of the recent mean interval first
+                // (not with frame generation: its proxy paces the frames against the display).
+                let _ = crate::shell::present_maybe(DXGI_PRESENT_DO_NOT_WAIT.0, |flags| {
+                    pace::before_present();
+                    p.swap_chain.Present(0, DXGI_PRESENT(flags))
+                });
             }
             showing.next("the frame meter");
             #[cfg(feature = "diagnostics")]
