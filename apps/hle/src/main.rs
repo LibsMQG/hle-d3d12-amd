@@ -5,6 +5,7 @@
 
 mod census;
 mod inspect;
+mod progress;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -112,6 +113,10 @@ enum Command {
         /// read otherwise.
         #[arg(long)]
         if_new: bool,
+        /// A line on what is done every half second (`progress step=...`),
+        /// for scripts\play.ps1 to show.
+        #[arg(long)]
+        progress: bool,
     },
     /// Make the host pipelines of every pipeline the title ever created
     /// (runs with `HLE_PIPELINE_BOOK=1` write them down), so that the
@@ -131,6 +136,10 @@ enum Command {
         /// Only the pipelines earlier runs drew with.
         #[arg(long)]
         used: bool,
+        /// A line on what is done every half second (`progress step=...`),
+        /// for scripts\play.ps1 to show.
+        #[arg(long)]
+        progress: bool,
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
@@ -222,9 +231,13 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::Shaders { paths, jobs, if_new } => translate::precompile(paths, jobs, if_new),
+        Command::Shaders { paths, jobs, if_new, progress } => {
+            translate::precompile(paths, jobs, if_new, progress)
+        }
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, progress, these } => {
+            warm::run(jobs, limit, again, used, progress, these)
+        }
         Command::Run {
             exe,
             unimplemented,

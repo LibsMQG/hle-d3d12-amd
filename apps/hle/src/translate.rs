@@ -393,8 +393,73 @@ pub fn run(
     Ok(())
 }
 
+/// The files the last complete pass found shader containers in, beside its
+/// stamp in the cache folder (paths of the user's own files, never in the
+/// repository): `folders <what the folders were>`, `shaders <how many it went
+/// through>`, then one file a line. A pass after a new key reads only those
+/// while the title's folders are as they were then (every file's path, length
+/// and time of writing): the others hold no container, and reading them took
+/// 63 and 76 s of passes of 182 and 209 s (the first 1,000 shaders came only
+/// then). Anything else, and all the files are read, as before.
+const FILES: &str = "shaders-files.txt";
+
+/// Every file under `paths`, those too big to read too, with its length and
+/// time of writing (ns), by path.
+fn files_under(paths: &[PathBuf]) -> Vec<(PathBuf, u64, u128)> {
+    let mut all = Vec::new();
+    for root in paths {
+        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let written = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            all.push((entry.into_path(), meta.len(), written));
+        }
+    }
+    all.sort();
+    all
+}
+
+/// What the folders are: a hash of every file's path, length and time of
+/// writing.
+fn folders_print(files: &[(PathBuf, u64, u128)]) -> String {
+    let mut h = blake3::Hasher::new();
+    for (path, len, written) in files {
+        h.update(path.to_string_lossy().as_bytes());
+        h.update(&[0]);
+        h.update(&len.to_le_bytes());
+        h.update(&written.to_le_bytes());
+    }
+    h.finalize().to_hex()[..32].to_owned()
+}
+
+/// What the last complete pass left in [`FILES`]: the folders it saw, how
+/// many shaders it went through, and the files that held them.
+fn remembered(text: &str) -> Option<(&str, u64, Vec<PathBuf>)> {
+    let mut lines = text.lines();
+    let folders = lines.next()?.strip_prefix("folders ")?;
+    let shaders = lines.next()?.strip_prefix("shaders ")?.parse().ok()?;
+    Some((folders, shaders, lines.filter(|l| !l.is_empty()).map(PathBuf::from).collect()))
+}
+
+/// [`FILES`]'s text.
+fn remember(folders: &str, shaders: u64, with: &[PathBuf]) -> String {
+    let mut text = format!("folders {folders}\nshaders {shaders}\n");
+    for path in with {
+        text.push_str(&path.to_string_lossy());
+        text.push('\n');
+    }
+    text
+}
+
 /// Every shader found into the cache runs translate from.
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, if_new: bool) -> Result<()> {
+pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, if_new: bool, progress: bool) -> Result<()> {
+    let progress = crate::progress::Progress::new(progress, "shaders");
     let cfg = hle_core::Config::load()?;
     let cache = cfg.cache_subdir("shaders")?;
     hle_system::modules::d3d12x::use_shader_cache(cache.clone());
@@ -403,12 +468,17 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, if_new: bool) -> Res
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     // A run serves only translations cached under its own key: this line and
     // the run's log line of the same name must say the same (start this with
-    // the run's HLE_* settings, as `play.ps1` does).
+    // the run's HLE_* settings, as `play.ps1` does). The key opens the host
+    // first, and AMD's driver reads its whole pipeline cache from disk before
+    // it makes a device: 20.8 s on a start after the PC's file cache had let
+    // it go (run sprechi-g1), 0.1 s otherwise.
+    progress.phase("driver", 0);
     let key = hle_system::modules::d3d12x::shader_key_line();
     println!("{key}");
     // The key of the last complete pass, beside the cache.
     let stamp = cache.with_file_name("shaders-done.txt");
     if if_new && std::fs::read_to_string(&stamp).is_ok_and(|was| was.trim() == key) {
+        progress.phase("cached", 0);
         println!(
             "every shader is in the cache under this key already (a complete pass made it); \
              nothing read"
@@ -416,51 +486,74 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, if_new: bool) -> Res
         return Ok(());
     }
     let started = std::time::Instant::now();
+    let all = files_under(&paths);
+    let folders = folders_print(&all);
+    let list = cache.with_file_name(FILES);
+    let before = std::fs::read_to_string(&list).unwrap_or_default();
+    let before = remembered(&before);
+    let (to_read, expected) = match &before {
+        Some((was, shaders, with)) if *was == folders && with.iter().all(|f| f.is_file()) => {
+            println!(
+                "the title's folders are as the last complete pass saw them: only the {} files \
+                 that held shaders are read",
+                with.len()
+            );
+            (with.clone(), *shaders)
+        }
+        _ => (
+            all.iter().filter(|(_, len, _)| *len <= MAX_FILE).map(|(path, ..)| path.clone()).collect(),
+            before.as_ref().map_or(0, |b| b.1),
+        ),
+    };
+    progress.phase("translating", expected);
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
-    for root in &paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
-                continue;
-            }
-            let Ok(data) = std::fs::read(entry.path()) else {
-                continue;
-            };
-            let jobs = sources(&data);
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|s| {
-                for _ in 0..threads.min(jobs.len()) {
-                    s.spawn(|| {
-                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            let Some(bytes) = job.bytes() else { continue };
-                            let hash = blake3::hash(&bytes);
-                            if !lock(&seen).insert(hash) {
-                                continue;
+    let mut with_shaders = Vec::new();
+    for (at, path) in to_read.iter().enumerate() {
+        progress.note(|| format!("files={}/{}", at + 1, to_read.len()));
+        let Ok(data) = std::fs::read(path) else {
+            continue;
+        };
+        let jobs = sources(&data);
+        if jobs.is_empty() {
+            continue;
+        }
+        with_shaders.push(path.clone());
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(jobs.len()) {
+                s.spawn(|| {
+                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let Some(bytes) = job.bytes() else { continue };
+                        let hash = blake3::hash(&bytes);
+                        if !lock(&seen).insert(hash) {
+                            continue;
+                        }
+                        let made = hle_system::modules::d3d12x::precompile(&bytes);
+                        progress.add(1);
+                        match made {
+                            Ok(_) => {
+                                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                                if n.is_multiple_of(1000) {
+                                    println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
+                                }
                             }
-                            match hle_system::modules::d3d12x::precompile(&bytes) {
-                                Ok(_) => {
-                                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if n.is_multiple_of(1000) {
-                                        println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
-                                    }
-                                }
-                                Err(why) => {
-                                    let mut failed = lock(&failed);
-                                    failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
-                                }
+                            Err(why) => {
+                                let mut failed = lock(&failed);
+                                failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
                             }
                         }
-                    });
-                }
-            });
-        }
+                    }
+                });
+            }
+        });
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
+    let refused = failed.values().map(|f| f.0).sum::<usize>();
     println!(
-        "{} shaders in the cache, {} do not translate, {:.0} s",
+        "{} shaders in the cache, {refused} do not translate, {:.0} s",
         done.load(Ordering::Relaxed),
-        failed.values().map(|f| f.0).sum::<usize>(),
         started.elapsed().as_secs_f64()
     );
     for (why, (n, hash)) in failed {
@@ -470,6 +563,10 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, if_new: bool) -> Res
     // is complete.)
     if let Err(e) = std::fs::write(&stamp, format!("{key}\n")) {
         println!("could not write {}: {e}", stamp.display());
+    }
+    let through = (done.load(Ordering::Relaxed) + refused) as u64;
+    if let Err(e) = std::fs::write(&list, remember(&folders, through, &with_shaders)) {
+        println!("could not write {}: {e}", list.display());
     }
     Ok(())
 }
@@ -963,6 +1060,42 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    /// The files a pass found shaders in come back as written, and a list
+    /// that is not whole is not taken.
+    #[test]
+    fn the_files_with_shaders_come_back() {
+        let with = vec![PathBuf::from(r"D:\title\a.bin"), PathBuf::from(r"D:\title\sub dir\b.bin")];
+        let text = super::remember("0123abcd", 25_985, &with);
+        let (folders, shaders, back) = super::remembered(&text).expect("whole");
+        assert_eq!((folders, shaders, back), ("0123abcd", 25_985, with));
+        assert!(super::remembered("folders x\n").is_none());
+        assert!(super::remembered("shaders 3\nfolders x\n").is_none());
+    }
+
+    /// A file of another length, or a file more, gives other folders.
+    #[test]
+    fn a_changed_file_changes_the_folders() {
+        let dir = std::env::temp_dir().join(format!("hle-shader-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.bin"), b"abc").unwrap();
+        std::fs::write(dir.join("sub").join("b.bin"), b"de").unwrap();
+        let roots = [dir.clone()];
+        let first = super::files_under(&roots);
+        assert_eq!(first.len(), 2);
+        let print = super::folders_print(&first);
+        assert_eq!(super::folders_print(&super::files_under(&roots)), print, "the same folders");
+        std::fs::write(dir.join("a.bin"), b"abcd").unwrap();
+        assert_ne!(super::folders_print(&super::files_under(&roots)), print, "a longer file");
+        std::fs::write(dir.join("a.bin"), b"abc").unwrap();
+        std::fs::write(dir.join("c.bin"), b"").unwrap();
+        let more = super::files_under(&roots);
+        assert_eq!(more.len(), 3);
+        assert_ne!(super::folders_print(&more), print, "a file more");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Shader dumps are game-derived, so a dump directory in the repo is refused.
     #[test]
     fn emit_dump_inside_repo_is_refused() {

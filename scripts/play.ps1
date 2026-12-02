@@ -26,7 +26,10 @@
 #               the shader cache key changed (a new translator, other settings, another
 #               card; a few minutes), then makes the host pipelines earlier runs drew with
 #               that the driver's cache does not have yet (`hle warm --used`); always
-#               translates again whatever the key; off starts the title at once
+#               translates again whatever the key; off starts the title at once; only
+#               makes them as auto does and stops there (to have them ready before a
+#               start). Bars over the window's text show each step: how many of how
+#               many, the time, and about how long is left
 # -List         only print the settings this line would start with, and stop
 # -More         other settings: -More @{HLE_PANEL='1'}; from `powershell -File`, where a hashtable
 #               cannot be written, a string does the same: -More "HLE_PANEL=1;HLE_INPLACE_MB=768"
@@ -44,7 +47,7 @@ param(
     [ValidateSet('once', 'all')][string]$SkipMovies = '',
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidatePattern('^(\d{1,4}|off)$')][string]$Fps = '60',
-    [ValidateSet('auto', 'always', 'off')][string]$Warm = 'auto',
+    [ValidateSet('auto', 'always', 'off', 'only')][string]$Warm = 'auto',
     [object]$More = @{}
 )
 # -More as a string ("K=V;K=V", or the text of a hashtable, @{K='V'; K='V'}): `powershell -File`
@@ -344,6 +347,46 @@ $paths = 'HLE_CONFIG', 'HLE_GAME_DIR', 'HLE_CACHE_DIR', 'HLE_DATA_DIR'
 Get-ChildItem Env:HLE_* | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 $Exe = (Resolve-Path $Exe).Path
+# The caches made ahead tell what they have done every half second (`--progress`): shown here as
+# two bars over the window's text (the step; how many of how many, the time on it and about how
+# long is left), not printed, so that a run's log keeps their own lines and the summary below.
+# After a new translator or driver they take minutes (a run's log: shaders 209 s and pipelines
+# 471 s on a cold driver cache), and before they said nothing for minutes at a time.
+function Format-Span([TimeSpan]$Span) {
+    if ($Span.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($Span.TotalHours), $Span } else { '{0:m\:ss}' -f $Span }
+}
+$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L }
+function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
+    process {
+        $line = "$_"
+        if ($line -notmatch '^progress step=\S+ phase=(\S+) done=(\d+) total=(\d+) note=(\S+) ms=(\d+)$') { return $line }
+        $phase = $Matches[1]; $done = [long]$Matches[2]; $total = [long]$Matches[3]; $note = $Matches[4]; $ms = [long]$Matches[5]
+        if ($phase -ne $ahead.Phase) { $ahead.Phase = $phase; $ahead.Since = $ms }
+        $doing = switch ($phase) {
+            'driver' { 'the graphics driver opens (it reads its own pipeline cache first)' }
+            'cached' { 'already made under this key' }
+            'none' { 'nothing written down yet' }
+            'translating' { 'translated' }
+            'again' { 'made again, one process at a time' }
+            'start' { 'starting' }
+            default { 'made' }
+        }
+        $bar = @{ Id = 2; ParentId = 1; Activity = $What; CurrentOperation = "$(Format-Span ([TimeSpan]::FromMilliseconds($ms))) on this step" }
+        if ($total -gt 0) {
+            $bar.PercentComplete = [math]::Min(100, [int](100 * $done / $total))
+            $bar.Status = '{0:N0} of {1:N0} {2}' -f $done, $total, $doing
+            $spent = ($ms - $ahead.Since) / 1000
+            if ($done -gt 0 -and $spent -ge 3) { $bar.SecondsRemaining = [int](($total - $done) * $spent / $done) }
+        } elseif ($done -gt 0) {
+            $bar.Status = '{0:N0} {1}' -f $done, $doing
+        } else {
+            $bar.Status = $doing
+        }
+        if ($note -ne '-') { $bar.Status += ' (' + ($note -replace '[=_]', ' ') + ')' }
+        Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Status ('step {0} of {1}: {2}; {3} in all' -f $Step, $Steps, $What, (Format-Span $ahead.Clock.Elapsed))
+        Write-Progress @bar
+    }
+}
 Push-Location (Join-Path $PSScriptRoot '..')   # hle.toml is looked for here
 try {
     # The caches made ahead, with the same settings as the run (a translation is
@@ -352,8 +395,16 @@ try {
     if ($Warm -ne 'off') {
         $folder = Split-Path $Exe -Parent
         Write-Host "play.ps1: caches ahead (-Warm $Warm; -Warm off skips this)"
-        if ($Warm -eq 'always') { & $hle shaders $folder } else { & $hle shaders --if-new $folder }
-        & $hle warm --used
+        $ahead.Clock.Restart()
+        $shaders = @('shaders', '--progress') + @(if ($Warm -ne 'always') { '--if-new' }) + @($folder)
+        & $hle @shaders | Show-Ahead 1 2 'Translating the shaders'
+        $took = $ahead.Clock.Elapsed.TotalSeconds
+        & $hle warm --used --progress | Show-Ahead 2 2 'Pipelines earlier runs drew with'
+        Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines earlier runs drew with' -Completed
+        Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Completed
+        # In the run's log too: how long the start waited for them.
+        Write-Output ('play.ps1: caches ahead in {0:0} s (shaders {1:0} s, pipelines {2:0} s)' -f $ahead.Clock.Elapsed.TotalSeconds, $took, ($ahead.Clock.Elapsed.TotalSeconds - $took))
+        if ($Warm -eq 'only') { Write-Host 'play.ps1: -Warm only: the title is not started'; return }
     }
     & $hle run $Exe --execute
 } finally { Pop-Location }

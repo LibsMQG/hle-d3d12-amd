@@ -285,12 +285,16 @@ settings as the run, since a translation is served only under the key it was mad
 - `hle shaders --if-new <the program's folder>` translates every shader there when the shader
   cache key changed (a new translator, settings that change the translation, another card): a
   few minutes once, and nothing read otherwise. It prints the key ("shader cache key ..."); the
-  run's log has the same line, and they must say the same.
+  run's log has the same line, and they must say the same. It remembers which files held
+  shaders, and while the folder is as it was it reads only those.
 - `hle warm --used` makes the host pipelines earlier runs drew with that the driver's cache
   does not have yet, in at most four processes, then once more one at a time those left without
   one. Nothing to do when no run met new pipelines.
 
-`-Warm always` translates again whatever the key; `-Warm off` starts the program at once (scripted
+Two bars over the window's text show each step while it runs: how many of how many, the time on
+it and about how long is left. The last line says how long the start waited for each step.
+`-Warm always` translates again whatever the key; `-Warm only` makes them as `auto` does and stops
+there, without starting the program; `-Warm off` starts the program at once (scripted
 measurements, or when the caches are known to be warm).
 
 ### PC controls

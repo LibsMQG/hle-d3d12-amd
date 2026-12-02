@@ -47,7 +47,7 @@ varies by about 15 ms from run to run, so numbers from separate runs are weaker 
 | `-SkipMovies once` / `all` | Skips the opening movies; `all` also the looping menu backgrounds (they stay dark). |
 | `-Threads <n>`, `-RamGB <n>` | With `-Tuned`: size it as for another machine. |
 | `-More @{NAME='value'}` | Any setting by hand, on top of the preset. |
-| `-Warm auto` / `always` / `off` | Caches made ahead before the title starts, with the run's settings (README, "Caches made ahead"): `auto` (default) translates every shader only when the cache key changed and makes the pipelines earlier runs drew with that the driver lacks; `always` translates again; `off` starts at once. Scripted measurements may want `off` so a start is not held up. |
+| `-Warm auto` / `always` / `only` / `off` | Caches made ahead before the title starts, with the run's settings (README, "Caches made ahead"), with bars showing each step: `auto` (default) translates every shader only when the cache key changed and makes the pipelines earlier runs drew with that the driver lacks; `always` translates again; `only` makes them and does not start the title; `off` starts at once. Scripted measurements may want `off` so a start is not held up. |
 | `-List` | Prints the settings and stops. |
 
 ## Settings in `-Tuned` / `-RX7900XTX`, by weight

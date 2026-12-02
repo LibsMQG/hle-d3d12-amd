@@ -26,12 +26,21 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+pub fn run(
+    jobs: Option<usize>,
+    limit: Option<usize>,
+    again: bool,
+    used: bool,
+    progress: bool,
+    these: Option<String>,
+) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
     }
+    let progress = crate::progress::Progress::new(progress, "pipelines");
     if !dir.is_dir() {
+        progress.phase("none", 0);
         println!(
             "no pipelines written down yet: runs with HLE_PIPELINE_BOOK=1 (on in -Tuned) \
              write them down"
@@ -40,6 +49,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     }
     let began = Instant::now();
     hle_system::known_pipelines::use_translations(dir.with_file_name("shaders"));
+    // (The fingerprint opens the host: see `hle shaders` on the driver's
+    // first device.)
+    progress.phase("driver", 0);
     let fingerprint = known::fingerprint();
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
@@ -78,6 +90,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         bad.len(),
         all.len()
     );
+    progress.phase(if used { "used" } else { "all" }, all.len() as u64);
     let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
     let next = AtomicUsize::new(0);
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
@@ -95,6 +108,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                     let mut rest = chunk;
                     while !rest.is_empty() {
                         let (made, ended) = child(rest, |n, ms, there| {
+                            progress.add(1);
                             if ms >= SLOW_MS {
                                 let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
                             }
@@ -137,6 +151,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     if !without.is_empty() {
         let n = without.len();
         println!("{n} without a host pipeline: made again, one process at a time");
+        progress.phase("again", n as u64);
         for chunk in without.chunks(AT_ONCE) {
             let mut rest = chunk;
             while !rest.is_empty() {
@@ -144,6 +159,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                 // process alone has none with this translator and driver,
                 // and is tried again only when one of them changes.
                 let (made, ended) = child(rest, |n, _, there| {
+                    progress.add(1);
                     if there {
                         now += 1;
                     } else {

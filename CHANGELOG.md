@@ -5,6 +5,26 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The caches made ahead: shown while they are made, and fewer files read (2026-12-02)
+
+- `play.ps1` shows the caches it makes before the title starts as two bars over the window's
+  text: the step (the shaders, then the pipelines earlier runs drew with), how many of how many,
+  the time on it and about how long is left, and the graphics driver opening before them (AMD's
+  reads its whole pipeline cache from disk first: 20.8 s in a run's log after the PC's file cache
+  had let it go, 0.1-0.8 s otherwise). After a new translator or driver these steps took 209 s
+  and 471 s in a run's log, and said nothing for a minute at a time. `hle shaders --progress` and
+  `hle warm --progress` write the lines the bars are made from every half second; `play.ps1`
+  keeps them out of what it prints, so a run's log has only a last line on how long the start
+  waited for each step (`play.ps1: caches ahead in 84 s (shaders 72 s, pipelines 11 s)`).
+- `play.ps1 -Warm only` makes them as `auto` does and stops there, without starting the title.
+- `hle shaders` remembers, beside its stamp in the cache folder, which files of the title's
+  folder held shader containers, and a pass after a new key reads only those while the folder is
+  as it was (every file's path, length and time of writing); all of them otherwise. Here 4 of the
+  folder's 94 readable files (0.5 of 41.3 GB) hold them: a pass with every translation in the
+  cache took 72 s reading them all and 1 s reading the 4, with the same 25,782 shaders (and 203
+  that do not translate). A pass that translates (a new key) keeps its translating time, about
+  130 s here.
+
 ## The page file: said plainly, and set on request (2026-12-02)
 
 - `scripts\pagefile.ps1` says what the page file of this PC is, what is asked
