@@ -480,6 +480,8 @@ fn sweep() {
     #[cfg(feature = "diagnostics")]
     timed.part(4);
     crate::shadow::let_go_idle();
+    // (`HLE_WINDOW_POOL_MB`) Kept window buffers no window took, or that memory wants back.
+    crate::windowpool::sweep();
     #[cfg(feature = "diagnostics")]
     timed.part(5);
     crate::texture::let_go_idle();

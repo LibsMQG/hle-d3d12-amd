@@ -112,6 +112,9 @@ pub(crate) struct Shadow {
     changes_only: std::sync::atomic::AtomicBool,
     /// A window in card memory the CPU maps ([`window_mapped_for`]).
     mapped: bool,
+    /// (`HLE_WINDOW_POOL_MB`) A window whose buffer goes to `crate::windowpool` when it goes,
+    /// for the next window of its size.
+    pooled: bool,
     /// With `crate::inplace`: not a copy at all. `buffer` is placed in a
     /// heap opened on the title memory itself, so shaders read and write
     /// the title's own bytes and nothing is copied either way. The heap,
@@ -2898,6 +2901,10 @@ impl Drop for Shadow {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
         }
+        // (`HLE_WINDOW_POOL_MB`) Kept for the next window of its size, if it is to be.
+        if self.pooled {
+            crate::windowpool::put(self.len, &self.buffer, self.data);
+        }
     }
 }
 
@@ -3520,6 +3527,7 @@ impl Shadow {
             window: false,
             changes_only: Default::default(),
             mapped: false,
+            pooled: false,
             place: None,
         }
     }
@@ -5982,7 +5990,16 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
-    let (buffer, data) = host()?.shared_buffer(len)?;
+    let host = host()?;
+    // (`HLE_WINDOW_POOL_MB`) The buffer of a window that went, of this size, if one is kept.
+    let (buffer, data) = match crate::windowpool::take(len) {
+        Some(kept) => kept,
+        None => {
+            let made = host.shared_buffer(len)?;
+            crate::windowpool::made(len);
+            made
+        }
+    };
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
     // With room for windows on the card (`window_card_most`): shaders get a
     // buffer there, and the one just made is the CPU's side.
@@ -6011,6 +6028,8 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.card = card;
+    // (`HLE_WINDOW_POOL_MB`) With one side, its buffer is kept when it goes.
+    shadow.pooled = shadow.card.is_none() && crate::windowpool::set();
     let shadow = Arc::new(shadow);
     if shadow.card.is_some() {
         CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));

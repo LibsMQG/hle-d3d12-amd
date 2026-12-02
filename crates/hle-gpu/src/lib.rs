@@ -121,6 +121,8 @@ mod watch;
 mod texback;
 #[cfg(windows)]
 mod wcskip; // HLE_SKIP_WC_BACK=1 (off), HLE_SKIP_WC_MIN_KB=1024
+#[cfg(windows)]
+mod windowpool; // HLE_WINDOW_POOL_MB (off): buffers of windows that went, for the next of their size
 // F11 texture detail meter (HLE_TEXTURE_DETAIL, off by default).
 #[cfg(all(windows, feature = "diagnostics"))]
 mod texdetail;
