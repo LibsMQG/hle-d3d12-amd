@@ -9812,6 +9812,9 @@ struct Meter {
     #[cfg(feature = "diagnostics")]
     copy_stats_frames: u64,
     drawn: u64,
+    /// Frames generated so far when the caption was last made (frame
+    /// generation, `crate::framegen::generated_total`).
+    generated: u64,
     logged: std::time::Instant,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
@@ -9826,6 +9829,7 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
+            generated: crate::framegen::generated_total(),
             logged: now,
             caption: None,
         }
@@ -9857,7 +9861,9 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
-        (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
+        let generated_now = crate::framegen::generated_total();
+        let generated = generated_now.saturating_sub(self.generated) as f64 / elapsed.as_secs_f64();
+        (self.since, self.frames, self.drawn, self.generated) = (std::time::Instant::now(), 0, drawn, generated_now);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {
             SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
@@ -10118,7 +10124,7 @@ impl Meter {
         // Our scripts' caption (`shell::caption`): "<prefix> | <game> |
         // F FPS | M ms | D draws" (fields split at '|'; run-auto/input-check/run-compare).
         let _ = ms;
-        let text = crate::shell::caption_for(caption, fps, draws);
+        let text = crate::shell::caption_for(caption, fps, generated, draws);
         let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,

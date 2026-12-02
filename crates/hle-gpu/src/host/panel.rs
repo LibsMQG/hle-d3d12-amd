@@ -27,7 +27,7 @@ const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
 /// Characters in a line, lines, and the box's rim in dots.
 const COLUMNS: u32 = 40;
-const LINES: u32 = 9;
+const LINES: u32 = 10;
 const RIM: u32 = 3;
 
 /// The texts are put into one of these in turn: the card reads the others,
@@ -206,14 +206,15 @@ impl Counters {
 }
 
 /// The text. `c`: [`Counters`] per frame, `ms` a frame's time, `worst` the
-/// longest frame's, `cost` what this takes of a frame, in microseconds.
-fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, host: &Host) -> Vec<String> {
+/// longest frame's, `cost` what this takes of a frame, in microseconds,
+/// `generated` the frames generated a second (frame generation).
+fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, generated: f64, host: &Host) -> Vec<String> {
     let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
     let (working, private) = crate::copystat::process_memory();
     let [budget, used, _, shared] = host.video_memory().unwrap_or_default();
     let idle = (c[1] / 1e3).min(ms);
-    vec![
-        format!("FPS {:.1}  FRAME {ms:.1} MS  LONGEST {worst:.0}", 1e3 / ms.max(0.001)),
+    let mut lines = rate_lines(1e3 / ms.max(0.001), generated, ms, worst);
+    lines.extend([
         format!("DRAWS {:.0}  DROPPED {:.0}", c[10], c[8]),
         format!("SUBMIT BUSY {:.1}  WAITS FOR GPU {:.1}", c[0] / 1e3, c[3] / 1e3),
         format!("GPU BUSY {:.1}  IDLE BEHIND US {:.1}", ms - idle, c[2] / 1e3),
@@ -222,7 +223,23 @@ fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, host: &Host) -> Vec
         format!("RAM {:.1} GB  IN MEMORY {:.1}", gb(private), gb(working)),
         format!("VRAM {:.1}/{:.1} GB  SHARED {:.1}", gb(used), gb(budget), gb(shared)),
         format!("THIS PANEL {:.0} US A FRAME", cost),
-    ]
+    ]);
+    lines
+}
+
+/// The panel's frame-rate lines: the title's frames a second and a
+/// frame's time; with frame generation (`generated` frames a second) the
+/// frames shown a second first, split into the title's and the generated
+/// ones, and the frame's time on a line of its own.
+fn rate_lines(real: f64, generated: f64, ms: f64, worst: f64) -> Vec<String> {
+    if generated > 0.0 {
+        vec![
+            format!("FPS {:.1}  REAL {real:.1}  GENERATED {generated:.1}", real + generated),
+            format!("FRAME {ms:.1} MS  LONGEST {worst:.0}"),
+        ]
+    } else {
+        vec![format!("FPS {real:.1}  FRAME {ms:.1} MS  LONGEST {worst:.0}")]
+    }
 }
 
 /// The buffers of a box that size and format.
@@ -290,6 +307,8 @@ pub(super) struct Panel {
     /// What this took since the last text.
     cost: Duration,
     before: Counters,
+    /// Frames generated so far at the last numbers (frame generation).
+    generated: u64,
     lines: Vec<String>,
     changed: bool,
     buffers: Option<Buffers>,
@@ -306,6 +325,7 @@ impl Panel {
             worst: 0.0,
             cost: Duration::ZERO,
             before: Counters::default(),
+            generated: crate::framegen::generated_total(),
             lines: Vec::new(),
             changed: false,
             buffers: None,
@@ -327,6 +347,7 @@ impl Panel {
         if self.frames == 0 && now - self.last > 2 * EVERY {
             // (Shown from here on.)
             (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now());
+            self.generated = crate::framegen::generated_total();
             self.frames = 0;
         }
         self.frames += 1;
@@ -342,7 +363,10 @@ impl Panel {
         let c = counters.since(self.before, frames);
         self.before = counters;
         let cost = self.cost.as_secs_f64() * 1e6 / frames;
-        self.lines = text(&c, elapsed.as_secs_f64() * 1e3 / frames, self.worst, cost, host);
+        let generated_now = crate::framegen::generated_total();
+        let generated = generated_now.saturating_sub(self.generated) as f64 / elapsed.as_secs_f64();
+        self.generated = generated_now;
+        self.lines = text(&c, elapsed.as_secs_f64() * 1e3 / frames, self.worst, cost, generated, host);
         self.changed = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
         self.cost = now.elapsed();
@@ -470,5 +494,22 @@ mod tests {
         (a.0[1], b.0[1]) = (50, 20);
         let c = b.since(a, 10.0);
         assert_eq!((c[0], c[1]), (2.0, 2.0));
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_splits_the_frames_shown_with_frame_generation() {
+        assert_eq!(rate_lines(20.0, 0.0, 50.0, 61.0), ["FPS 20.0  FRAME 50.0 MS  LONGEST 61"]);
+        let lines = rate_lines(20.1, 20.2, 49.8, 54.0);
+        assert_eq!(lines, ["FPS 40.3  REAL 20.1  GENERATED 20.2", "FRAME 49.8 MS  LONGEST 54"]);
+        // Every line fits the box, in characters the panel draws.
+        for line in lines {
+            assert!(line.len() <= COLUMNS as usize, "{line}");
+            assert!(line.bytes().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || b". /-".contains(&c)), "{line}");
+        }
     }
 }

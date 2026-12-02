@@ -398,6 +398,16 @@ struct Generator {
 }
 
 /// The proxy's call during Present: generate the frames.
+/// Frames generated since the start, by every generator there was: for
+/// the frame-rate readouts (the window's caption, the panel), which take
+/// what came between two of their looks.
+static GENERATED: AtomicU64 = AtomicU64::new(0);
+
+/// Frames generated since the start (see [`GENERATED`]).
+pub(crate) fn generated_total() -> u64 {
+    GENERATED.load(Ordering::Relaxed)
+}
+
 unsafe extern "C" fn generate(desc: *mut Generate, user: *mut c_void) -> u32 {
     // SAFETY: the configured callback gets our boxed generator and a live
     // dispatch description the SDK owns.
@@ -409,6 +419,7 @@ unsafe extern "C" fn generate(desc: *mut Generate, user: *mut c_void) -> u32 {
         // written the generated-frame count in it.
         let count = unsafe { std::ptr::addr_of!((*desc).count).read() };
         g.generated.fetch_add(u64::from(count), Ordering::Relaxed);
+        GENERATED.fetch_add(u64::from(count), Ordering::Relaxed);
     } else {
         g.error.store(code, Ordering::Relaxed);
     }

@@ -192,13 +192,31 @@ pub fn present_maybe<R>(do_not_wait: u32, present: impl FnOnce(u32) -> R) -> Opt
 /// D draws` (the prefix is [`caption`]'s), the game's name from the manifest, else from `first`. The
 /// form our scripts parse (fields split at `|`), and the note another part
 /// of the host keeps ([`set_caption_note`]) as the last field.
-pub fn caption_for(first: &[u16], fps: f64, draws: f64) -> String {
+/// `generated`: frames generated a second over the same interval (frame
+/// generation), which adds [`generated_field`] after the draws.
+pub fn caption_for(first: &[u16], fps: f64, generated: f64, draws: f64) -> String {
     let name = match display_name() {
         Some(name) => name.to_owned(),
         None => game_in_caption(&String::from_utf16_lossy(first)).to_owned(),
     };
     let note = *NOTE.lock().unwrap_or_else(|e| e.into_inner());
-    with_note(caption(&name, fps, draws), note)
+    with_note(with_generated(caption(&name, fps, draws), fps, generated), note)
+}
+
+/// The frames shown a second with frame generation, the title's and the
+/// generated ones: "40.3 FPS shown (20.1 real + 20.2 generated)"; none
+/// while no frame is generated. Its own field, after the ones our scripts
+/// read by place: the "F FPS" field stays the title's own frames.
+pub fn generated_field(real: f64, generated: f64) -> Option<String> {
+    (generated > 0.0)
+        .then(|| format!("{:.1} FPS shown ({real:.1} real + {generated:.1} generated)", real + generated))
+}
+
+fn with_generated(caption: String, real: f64, generated: f64) -> String {
+    match generated_field(real, generated) {
+        Some(field) => format!("{caption} | {field}"),
+        None => caption,
+    }
 }
 
 /// The caption's last field, empty for none: the PC controls' keyboard
@@ -459,6 +477,19 @@ fn icon_from_bgra(width: i32, height: i32, pixels: &[u8]) -> windows::core::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_caption_says_the_frames_shown_with_frame_generation() {
+        assert_eq!(generated_field(20.0, 0.0), None);
+        assert_eq!(generated_field(20.1, 20.2).as_deref(), Some("40.3 FPS shown (20.1 real + 20.2 generated)"));
+        let caption = caption("Example Title", 20.0, 4225.0);
+        // The fields our scripts read by place come first, unchanged; the note stays last.
+        assert_eq!(with_generated(caption.clone(), 20.0, 0.0), caption);
+        assert_eq!(
+            with_note(with_generated(caption, 20.0, 19.5), "keys"),
+            "hle-d3d12 | Example Title | 20.0 FPS | 50.0 ms | 4225 draws | 39.5 FPS shown (20.0 real + 19.5 generated) | keys"
+        );
+    }
 
     #[test]
     fn the_caption_says_frame_rate_and_time_per_frame() {
