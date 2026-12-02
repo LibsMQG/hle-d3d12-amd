@@ -13,7 +13,8 @@ they are not in this one.
   script tells that from one that cannot get there at all (a small disk, a fixed size too small,
   none).
 - `scripts\pagefile.ps1 -Set` sets what is asked, on the disk with the page file and room, else the
-  one with most room: it asks first, then Windows asks for administrator rights (nothing can set a
+  one with most room (a page file Windows was sizing on another drive stays sized by Windows):
+  it asks first, then Windows asks for administrator rights (nothing can set a
   page file silently). The larger file is taken at once where Windows allows it, otherwise at the
   next restart, and the script compares the commit limit before and after to say which. Not tried
   on a PC yet: the judgement was checked on twelve made-up PCs and the question path on this one,

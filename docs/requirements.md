@@ -30,6 +30,8 @@ on a 240 GB disk): a burst can outrun it, and one PC with 16 GB stood at 42 of i
 `scripts\pagefile.ps1 -Set` sets what is asked: it asks first, then Windows asks for administrator
 rights (a page file is a setting of the whole PC, so nothing can set it silently); the larger file
 is taken at once where Windows allows it, otherwise at the next restart, and the script says which.
+Where Windows was sizing the page file and the script puts the asked one on another drive, the
+file Windows was sizing stays sized by Windows.
 
 16 GB of RAM meets a second limit, which no page file moves: the PC's memory shared with the
 card, which Windows makes half the RAM (about 7.8 GB). The layer holds some 3.5-3.9 GB there

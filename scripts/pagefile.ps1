@@ -107,6 +107,17 @@ function Select-PageDrive($state, [double]$initialMB) {
     return $null
 }
 
+# The page files Windows sizes by itself now on drives other than `$drive`: when -Set turns that off,
+# each gets a setting of its own of size 0, 0 ("system managed size"), so it stays as it is instead of
+# going at the next restart. With Windows sizing them, the one in use is usually on the system drive;
+# if none is listed in use there, the system drive's is kept all the same.
+function Get-OtherManagedFiles($state, [string]$drive) {
+    if (-not $state.Auto) { return @() }
+    $names = @($state.Usage | ForEach-Object Name | Where-Object { $_ -and $_.Substring(0, 2) -ine $drive })
+    if ($names.Count -eq 0 -and $state.System -and $state.System -ine $drive) { $names = @("$($state.System)\pagefile.sys") }
+    return @($names | Select-Object -Unique)
+}
+
 # (Dot-sourced: the functions only, for tests.)
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -163,6 +174,8 @@ $admin = (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.Wi
 if (-not $Elevated) {
     Write-Host "Now: $have; commit limit $([math]::Round($state.LimitMB)) MB."
     Write-Host "This sets the page file $path to $askText$(if ($state.Auto) { ', and turns off Windows sizing it by itself' })."
+    $others = @(Get-OtherManagedFiles $state $drive)
+    if ($others.Count -gt 0) { Write-Host "Windows keeps sizing the page file on $(($others | ForEach-Object { $_.Substring(0, 2) }) -join ', ') as it does now." }
     Write-Host 'Other page files stay as they are. Windows asks for administrator rights next; the larger file is'
     Write-Host 'taken at once where Windows allows it, otherwise at the next restart. To undo it: System > About >'
     Write-Host 'Advanced system settings > Performance > Settings > Advanced > Virtual memory.'
@@ -193,7 +206,14 @@ if (-not $admin) {
 # With administrator rights: the setting, then the file itself where Windows allows it now.
 try {
     if ($state.Auto) {
+        $others = @(Get-OtherManagedFiles $state $drive)
         Get-CimInstance Win32_ComputerSystem | Set-CimInstance -Property @{ AutomaticManagedPagefile = $false } -ErrorAction Stop
+        # The page files Windows was sizing on other drives stay so (size 0, 0: system managed).
+        foreach ($other in $others) {
+            if (-not @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $other })) {
+                New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $other; InitialSize = [uint32]0; MaximumSize = [uint32]0 } -ErrorAction Stop | Out-Null
+            }
+        }
     }
     $setting = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $path }) | Select-Object -First 1
     if (-not $setting) { $setting = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $path } -ErrorAction Stop }
