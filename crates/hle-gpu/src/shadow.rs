@@ -113,8 +113,8 @@ pub(crate) struct Shadow {
     /// A window in card memory the CPU maps ([`window_mapped_for`]).
     mapped: bool,
     /// (`HLE_WINDOW_POOL_MB`) A window whose buffer goes to `crate::windowpool` when it goes,
-    /// for the next window of its size.
-    pooled: bool,
+    /// for the next window of its kind and size.
+    pooled: Option<crate::windowpool::Kind>,
     /// With `crate::inplace`: not a copy at all. `buffer` is placed in a
     /// heap opened on the title memory itself, so shaders read and write
     /// the title's own bytes and nothing is copied either way. The heap,
@@ -651,7 +651,7 @@ fn mapped_cap(most: u64, pct: u64, budget: u64, shared: u64) -> u64 {
 
 #[cfg(test)]
 mod mapped_cap_tests {
-    use super::{mapped_cap, most_for, pct_for};
+    use super::{mapped_cap, most_for, pct_for, windows_fit};
 
     const MIB: u64 = 1 << 20;
 
@@ -714,6 +714,21 @@ mod mapped_cap_tests {
         // The 16 GB PC of 2026-12-01 with no setting at all: 4,359 MB.
         let cap = mapped_cap(most_for(None, SHARED_16), pct_for(None, SHARED_16), 15_569 * MIB, SHARED_16);
         assert_eq!(cap >> 20, 4_359);
+    }
+
+    #[test]
+    fn buffers_kept_for_windows_count_as_free_room_for_them() {
+        let budget = 23_748 * MIB;
+        let line = budget / 100 * 92;
+        // None kept: as it always was, a window goes while the card's use with it stays
+        // within 92 % of the budget.
+        assert!(windows_fit(budget, line - MIB, 0, MIB));
+        assert!(!windows_fit(budget, line - MIB + 1, 0, MIB));
+        // Those kept count as free: a window takes one instead of adding to the use.
+        assert!(windows_fit(budget, line + 255 * MIB, 256 * MIB, MIB));
+        assert!(!windows_fit(budget, line + 256 * MIB, 255 * MIB, MIB));
+        // More kept than in use (the two read at other moments): nothing in use.
+        assert!(windows_fit(budget, MIB, 2 * MIB, MIB));
     }
 }
 
@@ -783,7 +798,8 @@ pub(crate) fn windows_wanting_card(budget: u64, shared: u64) -> u64 {
 /// to be there ([`windows_mapped_now`], [`window_mapped_cap`]) and the card
 /// has room: under 92 % of its budget, above the 88 % the room rule keeps the
 /// rest under together with [`windows_wanting_card`], so the room the rule
-/// makes for windows is theirs.
+/// makes for windows is theirs ([`windows_fit`]). (`HLE_WINDOW_POOL_MB`) The
+/// buffer of a window that went, of this size, if one is kept.
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     if !windows_mapped_now() {
         return None;
@@ -792,18 +808,54 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     let [budget, used, shared, _] = host.video_memory()?;
     note_shared(shared);
     let cap = window_mapped_cap(budget, shared);
-    if cap == 0 || used + size > budget / 100 * 92 {
+    // (`HLE_WINDOW_POOL_MB`) Buffers kept for windows here count as free.
+    if cap == 0 || !windows_fit(budget, used, crate::windowpool::card_bytes(), size) {
         return None;
     }
     if WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size > cap {
         WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    let made = host.mapped_card_buffer(size, true);
+    // (`HLE_WINDOW_POOL_MB`) The buffer of a window that went, of this size, if one is kept.
+    let made = match crate::windowpool::take(crate::windowpool::Kind::Card, size) {
+        Some(kept) => Some(kept),
+        None => {
+            let made = host.mapped_card_buffer(size, true);
+            if made.is_some() {
+                crate::windowpool::made(crate::windowpool::Kind::Card, size);
+            }
+            made
+        }
+    };
     if made.is_none() {
         WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
     }
     made
+}
+
+/// Whether a window of `size` bytes goes to card memory the CPU maps by the card's room:
+/// with it, no more than 92 % of the card's `budget` in use, of `used` bytes in use now of
+/// which `kept` are buffers kept for such windows (`HLE_WINDOW_POOL_MB`), counted as free
+/// since a window takes one of them instead of adding to the card's use. None kept: the
+/// rule as it always was.
+fn windows_fit(budget: u64, used: u64, kept: u64, size: u64) -> bool {
+    used.saturating_sub(kept) + size <= budget / 100 * 92
+}
+
+/// For `crate::windowpool`'s sweep: whether a window could go to card memory the CPU maps
+/// now, by [`window_mapped_for`]'s rules but for its own size, with `kept` bytes of buffers
+/// kept for such windows counted as free ([`windows_fit`]). When none could, those kept go.
+pub(crate) fn windows_could_go_on_card(kept: u64) -> bool {
+    if !windows_mapped_now() {
+        return false;
+    }
+    let Some(host) = host() else {
+        return false;
+    };
+    let Some([budget, used, shared, _]) = host.video_memory() else {
+        return false;
+    };
+    host.mapped_card_memory() && window_mapped_cap(budget, shared) != 0 && windows_fit(budget, used, kept, 0)
 }
 
 /// Whether windows outside buffers have two sides too, so that submissions
@@ -2901,9 +2953,9 @@ impl Drop for Shadow {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
         }
-        // (`HLE_WINDOW_POOL_MB`) Kept for the next window of its size, if it is to be.
-        if self.pooled {
-            crate::windowpool::put(self.len, &self.buffer, self.data);
+        // (`HLE_WINDOW_POOL_MB`) Kept for the next window of its kind and size, if it is to be.
+        if let Some(kind) = self.pooled {
+            crate::windowpool::put(kind, self.len, &self.buffer, self.data);
         }
     }
 }
@@ -3527,7 +3579,7 @@ impl Shadow {
             window: false,
             changes_only: Default::default(),
             mapped: false,
-            pooled: false,
+            pooled: None,
             place: None,
         }
     }
@@ -5985,6 +6037,8 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         let mut shadow = Shadow::new(buffer, data, gpu, start, len);
         shadow.window = true;
         shadow.mapped = true;
+        // (`HLE_WINDOW_POOL_MB`) Its buffer is kept when it goes.
+        shadow.pooled = crate::windowpool::set().then_some(crate::windowpool::Kind::Card);
         let shadow = Arc::new(shadow);
         note(&shadow);
         map.insert((start, len), shadow.clone());
@@ -5992,11 +6046,11 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     }
     let host = host()?;
     // (`HLE_WINDOW_POOL_MB`) The buffer of a window that went, of this size, if one is kept.
-    let (buffer, data) = match crate::windowpool::take(len) {
+    let (buffer, data) = match crate::windowpool::take(crate::windowpool::Kind::Ram, len) {
         Some(kept) => kept,
         None => {
             let made = host.shared_buffer(len)?;
-            crate::windowpool::made(len);
+            crate::windowpool::made(crate::windowpool::Kind::Ram, len);
             made
         }
     };
@@ -6029,7 +6083,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     shadow.window = true;
     shadow.card = card;
     // (`HLE_WINDOW_POOL_MB`) With one side, its buffer is kept when it goes.
-    shadow.pooled = shadow.card.is_none() && crate::windowpool::set();
+    shadow.pooled = (shadow.card.is_none() && crate::windowpool::set()).then_some(crate::windowpool::Kind::Ram);
     let shadow = Arc::new(shadow);
     if shadow.card.is_some() {
         CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
