@@ -109,6 +109,34 @@ pub fn run(
         Console::SeriesS => hle_system::console::Console::SeriesS,
     });
     println!("console        {}", hle_system::console::current().name());
+    // AMD FidelityFX for PC in place of the title's console build, if the
+    // user named a folder with it (off without one). Before the import
+    // registry is first used: it holds the module only when it serves. The
+    // title is made to upscale with FidelityFX (HLE_FSR) only while the
+    // host's serves it: its own console build of it is not run here, so a
+    // folder that is missing, unsigned or offers nothing for the card leaves
+    // the title's own upscaler (and frame generation off), said so, in place
+    // of a picture that may stay black.
+    let mut fsr = None;
+    if execute {
+        fsr = hle_loader::resolution::asked_fsr();
+        let dir = cfg.fidelityfx_dir.as_deref().filter(|d| match hle_core::ensure_outside_repo(d) {
+            Ok(()) => true,
+            Err(e) => {
+                println!("fidelityfx     not used: {e}");
+                false
+            }
+        });
+        hle_system::modules::fidelityfx::use_host_dir(dir, fsr.is_some());
+        if hle_system::modules::fidelityfx::serving() {
+            println!("fidelityfx     the host's serves the title's");
+        } else if let Some(mode) = fsr.take() {
+            println!(
+                "fidelityfx     HLE_FSR={} not applied: AMD's FidelityFX for PC does not serve (no folder, not signed by AMD, or nothing for this card: see the log); the title keeps its own upscaler",
+                mode.name()
+            );
+        }
+    }
     let dlls = hle_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
@@ -172,9 +200,10 @@ pub fn run(
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { hle_loader::write_sites::apply_asked(&image_name, image.base(), size) };
         // The title's output size and render scale (HLE_OUTPUT, HLE_RENDER_SCALE;
-        // off without them).
+        // off without them); FidelityFX picked over the title's own upscaler at a quality
+        // mode (HLE_FSR, off without it).
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { hle_loader::resolution::apply_asked(image.base(), size) };
+        unsafe { hle_loader::resolution::apply_asked(image.base(), size, fsr) };
     }
     // Renderer port #2 (HLE_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots.

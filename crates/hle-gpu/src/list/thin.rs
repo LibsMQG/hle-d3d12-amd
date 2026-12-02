@@ -177,6 +177,41 @@ fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Host work written into a recording (`crate::external`, a host library's
+/// upscaling): run on the list of ours the recording is translated onto, in
+/// command-list order.
+pub(crate) type ExternalOp = Box<dyn FnOnce(This) + Send>;
+
+/// Whether the title list `this` is written down (`HLE_THIN=1`).
+pub(crate) fn is_thin(this: This) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    // SAFETY: the title passes one of our lists; only looked at.
+    unsafe { (*this.cast::<List>()).thin.recording.is_some() }
+}
+
+/// Writes `op` into the recording of the title list `this`, to run in
+/// command-list order on the list of ours it is translated onto; false if
+/// `this` is not a written-down list open for recording. A recording that
+/// is abandoned drops `op` unrun.
+pub(crate) fn enqueue_external(this: This, op: ExternalOp) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    let front = front(this);
+    if front.closed {
+        return false;
+    }
+    let Some(recording) = &front.recording else {
+        return false;
+    };
+    // Before its word: the thread that meets the word finds it queued.
+    held(&recording.inner).externals.push_back(op);
+    front.put(EXTERNAL, &[]);
+    true
+}
+
 /// One recording of a title list: what was written of it and not translated
 /// yet, and the list of ours it goes to.
 pub(crate) struct Recording {
@@ -199,6 +234,9 @@ struct Inner {
     back: usize,
     /// That list was closed by the stream.
     closed: bool,
+    /// Host work written in ([`enqueue_external`]), in the order of its
+    /// words in the stream.
+    externals: VecDeque<ExternalOp>,
 }
 
 impl Recording {
@@ -244,7 +282,12 @@ impl Recording {
                 (chunk, inner.back as This)
             };
             let began = std::time::Instant::now();
-            let (calls, closed) = translate(back, &chunk, || self.abandoned.load(Acquire));
+            let (calls, closed) = translate(
+                back,
+                &chunk,
+                || self.abandoned.load(Acquire),
+                || held(&self.inner).externals.pop_front(),
+            );
             STATS[0].fetch_add(calls, Relaxed);
             STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
             let mut inner = held(&self.inner);
@@ -483,6 +526,7 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+const EXTERNAL: u64 = after(17);
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -694,7 +738,13 @@ extern "system" fn copy_texture_region_x(
 
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
-fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
+/// `next_external` gives the host work written in, one per its word.
+fn translate(
+    list: This,
+    stream: &[u64],
+    left: impl Fn() -> bool,
+    mut next_external: impl FnMut() -> Option<ExternalOp>,
+) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
     while i < stream.len() {
@@ -711,6 +761,16 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             // SAFETY: a list of ours.
             let uploads = unsafe { &(*list.cast::<List>()).uploads };
             held(uploads).push(block);
+            continue;
+        }
+        if op == EXTERNAL {
+            // Taken in any case, to stay in step with the words; run only
+            // if the recording is not left.
+            if let Some(work) = next_external()
+                && !skip
+            {
+                work(list);
+            }
             continue;
         }
         if skip && op != CLOSE && op != RESET {
@@ -923,5 +983,46 @@ mod tests {
         assert_eq!(kept[1], 2);
         assert_ne!(kept[1], slot[1], "the record is a copy");
         assert_eq!(record(0), [0; RECORD]);
+    }
+
+    /// Host work written in runs in order, and a left recording drops it
+    /// unrun.
+    #[test]
+    fn host_work_runs_in_order_and_is_dropped_when_left() {
+        let log = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let rec = Arc::new(Recording::new(0));
+        let mut f = Front::default();
+        f.recording = Some(rec.clone());
+        for id in [1u32, 2] {
+            let log = log.clone();
+            held(&rec.inner).externals.push_back(Box::new(move |_| log.lock().unwrap().push(id)));
+            f.put(EXTERNAL, &[]);
+        }
+        let s = std::mem::take(&mut f.words);
+        let (calls, closed) = translate(std::ptr::null(), &s, || false, || held(&rec.inner).externals.pop_front());
+        assert_eq!((calls, closed), (2, false));
+        assert_eq!(*log.lock().unwrap(), vec![1, 2]);
+        assert!(held(&rec.inner).externals.is_empty());
+
+        // Left: taken and dropped, never run.
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = Dropped(dropped.clone());
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran2 = ran.clone();
+        held(&rec.inner).externals.push_back(Box::new(move |_| {
+            let _keep = &flag;
+            ran2.store(true, Relaxed);
+        }));
+        f.put(EXTERNAL, &[]);
+        let s = std::mem::take(&mut f.words);
+        translate(std::ptr::null(), &s, || true, || held(&rec.inner).externals.pop_front());
+        assert!(!ran.load(Relaxed));
+        assert!(dropped.load(Relaxed));
     }
 }

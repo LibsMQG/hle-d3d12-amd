@@ -12,6 +12,22 @@
 //! output's. Here that block becomes: write the size asked for into the settings, then the
 //! title's own else-path. The back buffers' pool (64 MB on this profile) is checked to be used
 //! up but for 2 MB (+0x247af25, an `int3`); for another size that check is jumped over.
+//!
+//! The upscaler: `HLE_FSR=native|quality|balanced|performance` (off
+//! without it). The title's picker (+0x7e93f0) returns 6, its own upscaler,
+//! on this profile; 7, AMD FidelityFX, only on the smaller console profile
+//! with a flag. FidelityFX's render size method (+0x28ef680) stores the
+//! quality mode at +0x90 of the upscaler (0, native, here; 1, quality, on
+//! the smaller profile) and renders at 1.0 or 2/3 of the output. With the
+//! switch the picker returns 7 (its capability check still runs) and the
+//! method stores the mode asked for and renders at its scale: native 1.0,
+//! quality 2/3, balanced 1/1.7, performance 1/2 (AMD's ratios). The title
+//! then takes the jitter phases and the texture level bias from that mode.
+//! Applied only while AMD's FidelityFX for PC serves the title's (the HLE
+//! `fidelityfx` module, on the host GPU; the caller decides): the title's
+//! console build of it is not run here. A scale of 1/2 given without its
+//! mode made the title divide by a jitter phase count of 0 in an earlier
+//! community build, which the mode avoids.
 
 /// What a site's patch came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +64,76 @@ pub fn asked_render_scale() -> Option<f32> {
 
 pub fn parse_render_scale(spec: &str) -> Option<f32> {
     spec.trim().parse::<f32>().ok().filter(|s| (0.5..=1.0).contains(s))
+}
+
+/// A FidelityFX quality mode the title is made to use (`HLE_FSR`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FsrMode {
+    Native,
+    Quality,
+    Balanced,
+    Performance,
+}
+
+impl FsrMode {
+    pub fn parse(spec: &str) -> Option<Self> {
+        Some(match spec.trim().to_ascii_lowercase().as_str() {
+            "native" => Self::Native,
+            "quality" => Self::Quality,
+            "balanced" => Self::Balanced,
+            "performance" => Self::Performance,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Quality => "quality",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+        }
+    }
+
+    /// The FidelityFX API's quality mode (`FFX_UPSCALE_QUALITY_MODE_*`).
+    pub fn mode(self) -> u8 {
+        match self {
+            Self::Native => 0,
+            Self::Quality => 1,
+            Self::Balanced => 2,
+            Self::Performance => 3,
+        }
+    }
+
+    /// The render size over the output size.
+    pub fn render_scale(self) -> f32 {
+        match self {
+            Self::Native => 1.0,
+            Self::Quality => 2.0 / 3.0,
+            Self::Balanced => 1.0 / 1.7,
+            Self::Performance => 0.5,
+        }
+    }
+
+    /// The render size for an output of `output`.
+    pub fn render_size(self, output: (u32, u32)) -> (u32, u32) {
+        let scale = self.render_scale();
+        ((output.0 as f32 * scale) as u32, (output.1 as f32 * scale) as u32)
+    }
+}
+
+/// `HLE_FSR=native|quality|balanced|performance` (unset, empty or `0`:
+/// off). `None` if off or not one (said why).
+pub fn asked_fsr() -> Option<FsrMode> {
+    let spec = std::env::var("HLE_FSR").ok()?;
+    if spec.trim().is_empty() || spec.trim() == "0" {
+        return None;
+    }
+    let mode = FsrMode::parse(&spec);
+    if mode.is_none() {
+        eprintln!("HLE_FSR={spec}: expected native, quality, balanced, performance or 0");
+    }
+    mode
 }
 
 pub fn parse_output(spec: &str) -> Option<(u32, u32)> {
@@ -120,6 +206,65 @@ pub const OWN_SCALE: Site = Site {
 pub fn own_scale_code(scale: f32) -> Vec<u8> {
     let mut c = OWN_SCALE.bytes[..6].to_vec();
     c.extend(scale.to_le_bytes());
+    c
+}
+
+/// FidelityFX's render size method, +0x28ef680, and its padding: the
+/// quality mode stored at +0x90 of the upscaler (+0x1a), then the scale
+/// loaded, 1.0 (+0x28) or, on the smaller profile, 2/3 (+0x32).
+pub const FFX_SCALE: Site = Site {
+    at: 0x28ef680,
+    what: "FidelityFX's quality mode and render scale",
+    bytes: &[
+        0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x44, 0x89, 0xcb, 0x4c, 0x89, 0xc6, 0x48, 0x89, 0xd7, 0x49, 0x89,
+        0xce, 0xe8, 0xa6, 0x5a, 0x78, 0xfd, 0x0f, 0xb6, 0xc0, 0x41, 0x89, 0x86, 0x90, 0x00, 0x00, 0x00, 0x84, 0xc0, 0x75, 0x0a,
+        0xc5, 0xfa, 0x10, 0x05, 0x28, 0x78, 0x6d, 0x03, 0xeb, 0x08, 0xc5, 0xfa, 0x10, 0x05, 0xa2, 0xe2, 0x86, 0x03, 0xc5, 0xf2,
+        0x2a, 0x54, 0x24, 0x70, 0xc5, 0xf2, 0x2a, 0xcb, 0xc5, 0xfa, 0x59, 0xc9, 0xc5, 0xfa, 0x2c, 0xc1, 0x89, 0x07, 0xc5, 0xfa,
+        0x59, 0xc2, 0xc5, 0xfa, 0x2c, 0xc0, 0x89, 0x06, 0x48, 0x83, 0xc4, 0x28, 0x5b, 0x5f, 0x5e, 0x41, 0x5e, 0xc3, 0xcc, 0xcc,
+        0xcc, 0xcc, 0xcc, 0xcc,
+    ],
+};
+
+/// The upscaler picker, +0x7e93f0, to its first `ret`: after its
+/// capability check (the call at +0x16), 7 if the check passed and a flag
+/// is set, else 6 (`mov eax, 6 ; cmovne eax, ecx` at +0x31).
+pub const PICKER: Site = Site {
+    at: 0x7e93f0,
+    what: "upscaler picker",
+    bytes: &[
+        0x48, 0x83, 0xec, 0x28, 0x80, 0x3d, 0x6d, 0xf0, 0x3a, 0x07, 0x00, 0x75, 0x09, 0x83, 0x3d, 0x68, 0xf0, 0x3a, 0x07, 0x00,
+        0x74, 0x28, 0xe8, 0x35, 0xbd, 0x88, 0xff, 0x8a, 0x0d, 0x5b, 0xf0, 0x3a, 0x07, 0x80, 0xe1, 0x40, 0x80, 0xf9, 0x01, 0xb9,
+        0x07, 0x00, 0x00, 0x00, 0x83, 0xd9, 0x00, 0x84, 0xc0, 0xb8, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x45, 0xc1, 0x48, 0x83, 0xc4,
+        0x28, 0xc3,
+    ],
+};
+
+/// What goes at [`PICKER`]: its capability check still runs, then 7
+/// (`mov eax, 7` and three `nop`s at +0x31).
+pub fn picker_fsr_code() -> Vec<u8> {
+    const SELECT: usize = 0x31;
+    let mut c = PICKER.bytes.to_vec();
+    c[SELECT..SELECT + 8].copy_from_slice(&[0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90]);
+    c
+}
+
+/// What goes at [`FFX_SCALE`] for `mode`: `mov eax, mode ; mov [r14+90h],
+/// eax` and a jump to the second scale load (+0x32); for a scale other
+/// than 2/3 that load reads it from the four bytes of the first load's
+/// displacement (+0x2c), which nothing runs any more (the title's shared
+/// constants stay as they are).
+pub fn fsr_code(mode: FsrMode) -> Vec<u8> {
+    const MODE_AT: usize = 0x1a;
+    const FIRST_LOAD: usize = 0x28;
+    const SECOND_LOAD: usize = 0x32;
+    let mut c = FFX_SCALE.bytes.to_vec();
+    c[MODE_AT..MODE_AT + 14].copy_from_slice(&[0xb8, mode.mode(), 0, 0, 0, 0x41, 0x89, 0x86, 0x90, 0, 0, 0, 0xeb, 0x0a]);
+    if mode != FsrMode::Quality {
+        let slot = FIRST_LOAD + 4;
+        c[slot..slot + 4].copy_from_slice(&mode.render_scale().to_le_bytes());
+        let displacement = slot as i32 - (SECOND_LOAD as i32 + 8);
+        c[SECOND_LOAD + 4..SECOND_LOAD + 8].copy_from_slice(&displacement.to_le_bytes());
+    }
     c
 }
 
@@ -197,16 +342,18 @@ pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patch
     Patched::Done
 }
 
-/// Applies what the switches ask for; a line each in the log and on
-/// standard output.
+/// Applies what the switches ask for, and FidelityFX at `fsr` if given (the
+/// caller gives [`asked_fsr`] only while the host's FidelityFX serves the
+/// title's); a line each in the log and on standard output.
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and no thread runs its
 /// code yet.
 #[cfg(windows)]
-pub unsafe fn apply_asked(base: usize, size: usize) {
+pub unsafe fn apply_asked(base: usize, size: usize, fsr: Option<FsrMode>) {
     let mut asked: Vec<(&Site, Vec<u8>, String)> = Vec::new();
-    if let Some((w, h)) = asked_output() {
+    let output = asked_output();
+    if let Some((w, h)) = output {
         asked.push((&OUTPUT, output_code(w, h), format!("{w}x{h}")));
         if (w, h) != (3840, 2160) {
             asked.push((&POOL_CHECK, pool_check_code(), format!("{w}x{h}")));
@@ -214,6 +361,11 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     }
     if let Some(s) = asked_render_scale() {
         asked.push((&OWN_SCALE, own_scale_code(s), format!("{s}")));
+    }
+    if let Some(mode) = fsr {
+        let (rw, rh) = mode.render_size(output.unwrap_or((3840, 2160)));
+        asked.push((&FFX_SCALE, fsr_code(mode), format!("{} (mode {}, renders {rw}x{rh})", mode.name(), mode.mode())));
+        asked.push((&PICKER, picker_fsr_code(), "7, FidelityFX".into()));
     }
     for (site, code, value) in asked {
         // SAFETY: the caller's promise.
@@ -292,6 +444,53 @@ mod tests {
         assert_eq!(own[6..], 0.5f32.to_le_bytes());
         assert_eq!(OWN_SCALE.bytes[6..], (2.0f32 / 3.0).to_le_bytes());
         assert_eq!(pool_check_code(), [0x48, 0x3d, 0xff, 0xff, 0x1f, 0x00, 0xeb, 0x01]);
+    }
+
+    #[test]
+    fn the_fsr_switch_parses() {
+        assert_eq!(FsrMode::parse(" Performance "), Some(FsrMode::Performance));
+        assert_eq!(FsrMode::parse("native"), Some(FsrMode::Native));
+        assert_eq!(FsrMode::parse("ultra"), None);
+        assert_eq!(FsrMode::Quality.render_size((3840, 2160)), (2560, 1440));
+        assert_eq!(FsrMode::Balanced.render_size((3840, 2160)), (2258, 1270));
+        assert_eq!(FsrMode::Performance.render_size((3840, 2160)), (1920, 1080));
+        assert_eq!(FsrMode::Native.render_size((2560, 1440)), (2560, 1440));
+    }
+
+    /// The picker keeps its check and returns 7; the render size method
+    /// stores the mode and loads its scale, and nothing else moves.
+    #[test]
+    fn the_fsr_codes() {
+        let p = picker_fsr_code();
+        assert_eq!(p.len(), PICKER.bytes.len());
+        assert_eq!(p[0x31..0x39], [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90]);
+        assert_eq!(p[..0x31], PICKER.bytes[..0x31], "the capability check still runs");
+        assert_eq!(p[0x39..], PICKER.bytes[0x39..]);
+        // The original method: mode from the profile check, then the loads.
+        let b = FFX_SCALE.bytes;
+        assert_eq!(b[0x1a..0x24], [0x0f, 0xb6, 0xc0, 0x41, 0x89, 0x86, 0x90, 0x00, 0x00, 0x00]);
+        assert_eq!((b[0x26], 0x28 + b[0x27] as usize), (0x75, 0x32), "jne to the second load");
+        for at in [0x28, 0x32] {
+            assert_eq!(b[at..at + 4], [0xc5, 0xfa, 0x10, 0x05], "vmovss xmm0, [rip+d]");
+        }
+        for mode in [FsrMode::Native, FsrMode::Quality, FsrMode::Balanced, FsrMode::Performance] {
+            let c = fsr_code(mode);
+            assert_eq!(c.len(), b.len());
+            assert_eq!(c[0x1a..0x1f], [0xb8, mode.mode(), 0, 0, 0]);
+            assert_eq!(c[0x1f..0x26], [0x41, 0x89, 0x86, 0x90, 0, 0, 0]);
+            assert_eq!((c[0x26], 0x28 + c[0x27] as usize), (0xeb, 0x32), "jmp to the second load");
+            let changed: Vec<usize> = (0..c.len()).filter(|&i| c[i] != b[i]).collect();
+            if mode == FsrMode::Quality {
+                // The second load reads the title's own 2/3.
+                assert!(changed.iter().all(|&i| (0x1a..0x28).contains(&i)), "{changed:?}");
+            } else {
+                assert!(changed.iter().all(|&i| (0x1a..0x30).contains(&i) || (0x36..0x3a).contains(&i)), "{changed:?}");
+                let disp = i32::from_le_bytes(c[0x36..0x3a].try_into().unwrap());
+                let from = (0x3a + disp) as usize;
+                assert_eq!(from, 0x2c);
+                assert_eq!(f32::from_le_bytes(c[from..from + 4].try_into().unwrap()), mode.render_scale());
+            }
+        }
     }
 
     #[cfg(windows)]

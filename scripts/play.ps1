@@ -45,6 +45,18 @@
 # -WarmMinutes  at most this many minutes at a start on the heavy ones and those of
 #               -WarmNear (5 by default); the next start goes on from there. 0: none of
 #               them, only the pipelines earlier runs drew with
+# -Fsr          the title upscales with AMD FidelityFX instead of its own upscaler: native
+#               (renders at the output size), quality (2/3, as its own), balanced (1/1.7) or
+#               performance (1/2); HLE_FSR. Off by default. Needs AMD's DLLs for PC
+#               (README.md, "AMD FidelityFX": -FidelityFX or fidelityfx_dir in hle.toml);
+#               without them serving, the title keeps its own upscaler (the log says why).
+# -FsrVersion   with AMD's DLLs: the upscaler version to use among those they offer for the
+#               card, say 3.1 or 4.1 (default: theirs); HLE_FIDELITYFX_UPSCALER
+# -FrameGen     with -Fsr and AMD's DLLs: AMD frame generation (3.x) between the title's
+#               frames; more frames shown, not more of the title's, and a frame more of
+#               latency; HLE_FIDELITYFX_FRAMEGEN
+# -FidelityFX   the folder with AMD's FidelityFX DLLs for PC (HLE_FIDELITYFX_DIR; or
+#               fidelityfx_dir in hle.toml)
 # -List         only print the settings this line would start with, and stop
 # -More         other settings: -More @{HLE_PANEL='1'}; from `powershell -File`, where a hashtable
 #               cannot be written, a string does the same: -More "HLE_PANEL=1;HLE_INPLACE_MB=768"
@@ -66,6 +78,10 @@ param(
     [ValidateRange(0, 1000)][int]$WarmNear = 0,
     [ValidateRange(0, 1440)][int]$WarmMinutes = 5,
     [switch]$NoAheadWindow,
+    [ValidateSet('native', 'quality', 'balanced', 'performance')][string]$Fsr = '',
+    [string]$FsrVersion = '',
+    [switch]$FrameGen,
+    [string]$FidelityFX = '',
     [object]$More = @{}
 )
 # -More as a string ("K=V;K=V", or the text of a hashtable, @{K='V'; K='V'}): `powershell -File`
@@ -114,6 +130,12 @@ if ($SkipMovies) { $settings.HLE_SKIP_BINK = $(if ($SkipMovies -eq 'all') { 'all
 # Light frames at up to 60 a second (the title's own limiter let through for them, its
 # simulation's shortest step following): -Safe and -Fps off leave the title's 30.
 if ($Fps -ne 'off' -and -not ($Safe -and -not $PSBoundParameters.ContainsKey('Fps'))) { $settings.HLE_FPS = $Fps }
+# AMD FidelityFX (off by default; README.md, "AMD FidelityFX").
+if ($Fsr) { $settings.HLE_FSR = $Fsr }
+if ($FsrVersion) { $settings.HLE_FIDELITYFX_UPSCALER = $FsrVersion }
+if ($FrameGen -and -not $Fsr) { Write-Host 'play.ps1: -FrameGen needs -Fsr (the title''s upscalings feed it): left off' }
+elseif ($FrameGen) { $settings.HLE_FIDELITYFX_FRAMEGEN = '1' }
+if ($FidelityFX) { $settings.HLE_FIDELITYFX_DIR = (Resolve-Path $FidelityFX).Path }
 if ($RX7900XTX) { $Tuned = $true }
 $machine = ''
 if ($Tuned) {
@@ -342,6 +364,7 @@ foreach ($k in $More.Keys) { $settings[($k -replace '^VICTORY_', 'HLE_')] = ([st
 
 # What this start runs with, one line, so a log or a terminal shows which preset it was.
 $names = @(); if ($RX7900XTX) { $names += 'RX7900XTX' } elseif ($Tuned) { $names += "Tuned for $machine" }; if ($Safe) { $names += 'Safe' }; if ($RayTracing) { $names += 'RayTracing' }
+if ($Fsr) { $names += "FSR $Fsr" }; if ($FrameGen) { $names += 'FrameGen' }
 if ($names.Count -eq 0) { $names = @('base') }
 $line = ($settings.Keys | Sort-Object | ForEach-Object { "$($_ -replace '^HLE_', '')=$($settings[$_])" }) -join ' '
 Write-Host "play.ps1 [$($names -join ' + ')] $Build, $($settings.Count) settings: $line"
@@ -361,7 +384,7 @@ $hle = Join-Path $PSScriptRoot "..\target\$Build\hle.exe"
 if (-not (Test-Path $hle)) { Write-Host "No $hle. Build it first (README.md)."; return }
 if (-not (Test-Path $Exe)) { Write-Host "No $Exe."; return }
 # (Other settings left over in this window go; where your files are stays.)
-$paths = 'HLE_CONFIG', 'HLE_GAME_DIR', 'HLE_CACHE_DIR', 'HLE_DATA_DIR'
+$paths = 'HLE_CONFIG', 'HLE_GAME_DIR', 'HLE_CACHE_DIR', 'HLE_DATA_DIR', 'HLE_FIDELITYFX_DIR'
 Get-ChildItem Env:HLE_* | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 $Exe = (Resolve-Path $Exe).Path

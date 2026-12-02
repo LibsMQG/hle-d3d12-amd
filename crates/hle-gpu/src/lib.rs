@@ -37,7 +37,12 @@ pub mod device;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;
+// A host library's work in a title list (AMD FidelityFX for PC).
+#[cfg(windows)]
+pub mod external;
 pub mod fence;
+#[cfg(windows)]
+mod framegen;
 pub mod frame;
 pub mod chunks; // F21 arena chunk meter (HLE_CHUNK_METER)
 #[cfg(windows)] pub mod framelog; // frame log, HLE_FRAME_LOG

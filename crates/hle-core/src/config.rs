@@ -23,6 +23,10 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Other titles used to exercise platform-level code.
     pub test_titles: Vec<PathBuf>,
+    /// The user's copy of AMD FidelityFX for PC (the folder with its upscaler
+    /// DLL), which then serves a title's console build of it. AMD's files,
+    /// never in the repository (README.md, "AMD FidelityFX").
+    pub fidelityfx_dir: Option<PathBuf>,
     /// The config file that was read, if any.
     pub source: Option<PathBuf>,
 }
@@ -42,6 +46,7 @@ struct FilePaths {
     data_dir: Option<PathBuf>,
     #[serde(default)]
     test_titles: Vec<PathBuf>,
+    fidelityfx_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -97,6 +102,7 @@ impl Config {
             cache_dir,
             data_dir,
             test_titles,
+            fidelityfx_dir: env_path("HLE_FIDELITYFX_DIR").or(file.fidelityfx_dir),
             source,
         })
     }
@@ -172,6 +178,18 @@ mod tests {
         let env = |k: &str| (k == "HLE_GAME_DIR").then(OsString::new);
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-file"));
+    }
+
+    /// The FidelityFX folder: off without it, the file's, the environment's
+    /// over it.
+    #[test]
+    fn fidelityfx_folder_is_off_unless_named() {
+        let none = |_: &str| None;
+        assert_eq!(Config::resolve(FilePaths::default(), None, none).unwrap().fidelityfx_dir, None);
+        let file = || FilePaths { fidelityfx_dir: Some("ffx-from-file".into()), ..Default::default() };
+        assert_eq!(Config::resolve(file(), None, none).unwrap().fidelityfx_dir, Some(PathBuf::from("ffx-from-file")));
+        let env = |k: &str| (k == "HLE_FIDELITYFX_DIR").then(|| OsString::from("ffx-from-env"));
+        assert_eq!(Config::resolve(file(), None, env).unwrap().fidelityfx_dir, Some(PathBuf::from("ffx-from-env")));
     }
 
     #[test]

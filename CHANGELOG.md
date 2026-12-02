@@ -5,6 +5,25 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## AMD FidelityFX upscaling and frame generation, off by default (2026-12-02)
+
+With a folder of AMD's own FidelityFX DLLs for PC (`-FidelityFX`,
+`fidelityfx_dir`; the README says where AMD publishes them; they are not in
+this repository), the title's FidelityFX calls run on them on the host GPU
+instead of the title's console build. `-Fsr native|quality|balanced|performance`
+(`HLE_FSR`) makes the title use FidelityFX at that quality mode instead of its
+own upscaler; `-FsrVersion` picks the upscaler version among those offered;
+`-FrameGen` adds AMD frame generation (3.x) through its proxy swap chain, fed
+by the title's upscalings. A DLL loads only from that folder and only with a
+valid signature from AMD. `-Fsr` and `-FrameGen` take effect only while AMD's
+DLLs serve: with no folder, an unsigned DLL or nothing offered for the card,
+the title keeps its own upscaler and the log says why, in place of a picture
+that may stay black (a black screen was reported with an earlier community
+build's frame generation); an upscaling that fails on the host is an error in
+the log. On an RX 7000 card AMD's DLL offered FSR 4.1.2, 3.1.6 and 2.3.4 and
+picked 4.1.2 by default (a community report's log, an RX 7600). Nothing
+changes without the switches. Not yet measured in the title.
+
 ## The pipelines known to take long, made first (2026-12-02)
 
 - A pipeline the title asks for that is not made yet holds each frame for up to half a second

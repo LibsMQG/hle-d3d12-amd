@@ -1697,6 +1697,17 @@ impl State {
         crate::draw::depth_bounds(list, min, max);
     }
 
+    /// A host library recorded into the host list (`crate::external::record`):
+    /// the heaps, root signatures and pipeline it may have set are set again
+    /// by the next draw or dispatch, with the root arguments.
+    pub(crate) fn host_state_lost(&mut self) {
+        self.host_pipeline = 0;
+        self.host_roots = [0; 2];
+        self.given = [Vec::new(), Vec::new()];
+        self.host_heaps = [0; 2];
+        self.host_heaps_set = false;
+    }
+
     /// `list` is a new host list that continues the title's list (it was
     /// cut at a wait for a memory value, `crate::list::cut`): a new host
     /// list has nothing set, so what the title set so far is set again.

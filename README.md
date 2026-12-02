@@ -343,6 +343,62 @@ stick, I J K L the right stick.
   targets (`Space=A, B=RT, P=None`): a pad button (`A B X Y LB RB LS RS MENU VIEW DUP DDOWN
   DLEFT DRIGHT`), `LT`, `RT` or `NONE`. A rebound key does only that, a movement key too.
 
+### AMD FidelityFX (optional)
+
+The title can upscale with AMD FidelityFX instead of its own upscaler, and AMD's frame generation
+can add frames between the title's. Both are off by default, and the title's own upscaler at 2/3
+of the output (as on its console) is what every number in this README was measured with.
+
+AMD's DLLs are **not in this repository**: they are AMD's, under AMD's license (it allows copies in
+binary form only, with its notices, and no reverse engineering). Get them from AMD's own
+FidelityFX SDK repository (`GPUOpen-LibrariesAndSDKs/FidelityFX-SDK`, linked from AMD's GPUOpen
+site), tag `v2.4.0` (FSR SDK 2.4.0), folder `Kits/FidelityFX/signedbin`, and put them in a
+folder of your own outside this one. The layouts of the API's descriptions used here come from
+that SDK's public headers (MIT).
+
+| File | Size | What for |
+|---|---|---|
+| `amd_fidelityfx_upscaler_dx12.dll` | 57,664,272 bytes | the upscaler (FSR 3.1; FSR 4.1 where the DLL offers it for the card: an RX 7000 card was offered 4.1.2) |
+| `amd_fidelityfx_framegeneration_dx12.dll` | 29,679,376 bytes | frame generation (only for `-FrameGen`; 3.x: AMD gives its 4.x frame generation to RX 9000 cards only) |
+| `amd_fidelityfx_loader_dx12.dll` | 39,184 bytes | AMD's loader, kept beside them |
+
+Keep AMD's license with them (`Kits/FidelityFX/docs/license.md` in the same tag). The runtime
+loads a DLL only from that folder (its own dependencies from there and System32), never from the
+title's folder, the current folder or PATH, and downloads nothing. Every DLL in that folder must
+carry a valid Authenticode signature from Advanced Micro Devices (Windows looks there first for
+their dependencies, so keep nothing else there), and the files are held unchanged while they load.
+If the folder is missing, a DLL is not signed by AMD, or the upscaler offers nothing for the card,
+the log says so and the title
+keeps its own upscaler (`-Fsr` and `-FrameGen` then do nothing), in place of a picture that may
+stay black. An upscaling that fails on the host is an error in the log, with what to do.
+
+The runtime itself needs a card with shader model 6.6 and mesh shaders (RDNA 2 or newer on AMD), with
+or without FSR: the Vega graphics built into Ryzen 4000 and 5000 G processors are not enough.
+
+```powershell
+scripts\play.ps1 -Tuned -Exe <your copy's executable> -FidelityFX D:\amd-fidelityfx -Fsr quality
+scripts\play.ps1 -Tuned -Exe <your copy's executable> -FidelityFX D:\amd-fidelityfx -Fsr performance -FrameGen
+```
+
+- `-Fsr native|quality|balanced|performance` (`HLE_FSR`): the render size over the output
+  size is 1, 2/3, 1/1.7 or 1/2; the title takes its jitter and texture detail from the mode.
+  Only with AMD's DLLs serving (above); else the title keeps its own upscaler.
+- `-FidelityFX <folder>` (`HLE_FIDELITYFX_DIR`, or `fidelityfx_dir` under `[paths]` in
+  `hle.toml`): AMD's DLLs above serve the title's FidelityFX on the host GPU.
+- `-FsrVersion 3.1` or `4.1` (`HLE_FIDELITYFX_UPSCALER`): which of the upscalers the DLL offers
+  for the card (by default the DLL's choice, its newest). The log line `FidelityFX: the host's
+  upscaler serves the title's` lists the versions offered: on an RX 7000 card "4.1.2, 3.1.6,
+  2.3.4", and 4.1.2, AMD's machine-learning upscaler, is the default. It costs the card more
+  than 3.1.6: on a card that is busy already, try `-FsrVersion 3.1`.
+- `-FrameGen` (`HLE_FIDELITYFX_FRAMEGEN=1`, only with `-Fsr` and the folder): the swap chain
+  becomes AMD's frame generation proxy, which shows a generated frame between two of the title's.
+  It raises the frames shown, not the title's frame rate, and holds a frame back, so input
+  latency grows by about one of the title's frames. The interface is interpolated with the scene.
+
+The frame here is limited by the CPU thread that submits the title's work, not by the card (see
+[Results](#results-at-a-glance)): a smaller render size frees card time but is not expected to
+raise the frame rate much.
+
 ## License
 
 GPL-3.0-or-later, the license of the project this one is a modified version of. See

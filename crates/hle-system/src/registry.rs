@@ -46,7 +46,17 @@ macro_rules! hle_export {
     };
 }
 
-static REGISTRY: LazyLock<Vec<HleModule>> = LazyLock::new(modules::all);
+static REGISTRY: LazyLock<Vec<HleModule>> = LazyLock::new(|| {
+    BUILT.store(true, std::sync::atomic::Ordering::Release);
+    modules::all()
+});
+
+static BUILT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the table is made (what joins it later is not in it).
+pub(crate) fn built() -> bool {
+    BUILT.load(std::sync::atomic::Ordering::Acquire)
+}
 
 /// All modules we implement.
 pub fn registry() -> &'static [HleModule] {

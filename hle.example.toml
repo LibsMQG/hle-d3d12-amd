@@ -14,6 +14,10 @@ game_dir = 'D:\hle-data\game'
 # Default: %LOCALAPPDATA%\hle\data.   env: HLE_DATA_DIR
 # data_dir = 'D:\hle-data\data'
 
+# AMD FidelityFX for PC (optional): a folder of your own with AMD's DLLs
+# (README.md, "AMD FidelityFX"). Off without it.   env: HLE_FIDELITYFX_DIR
+# fidelityfx_dir = 'D:\hle-data\fidelityfx'
+
 # Other titles of the platform used to test platform-level code.
 # env: HLE_TEST_TITLES (separated by ';')
 test_titles = []
