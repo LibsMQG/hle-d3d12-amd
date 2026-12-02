@@ -71,6 +71,8 @@ const GET_VERSIONS: u64 = 4;
 const OVERRIDE_VERSION: u64 = 5;
 const GET_PROVIDER_VERSION: u64 = 6;
 const MEMORY_USAGE_WITH_DEVICE: u64 = 0x1_0009;
+/// An upscaler context's flag: motion vectors at the output's size.
+const DISPLAY_RESOLUTION_MOTION_VECTORS: u32 = 1 << 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -380,30 +382,11 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
         return NO_PROVIDER;
     }
     // SAFETY: an upscaler description, by its type.
-    let mut upscale = unsafe { desc.cast::<CreateUpscale>().read() };
-    let mut backend = Backend {
-        header: Header { kind: HOST_BACKEND, next: null_mut() },
-        device: host.device.as_raw(),
-    };
-    link(&mut upscale, &mut backend);
-    // The provider asked for, after the backend.
-    let mut chosen = OverrideVersion {
-        header: Header { kind: OVERRIDE_VERSION, next: null_mut() },
-        id: 0,
-    };
-    if let Some(id) = host.chosen {
-        chosen.id = id;
-        // Through the pointer `link` put first in the chain, not `backend` itself: a write
-        // to the local after its address was taken would leave that pointer stale.
-        let ours = upscale.header.next;
-        // SAFETY: `link` made it point at `backend.header`, alive for the call.
-        unsafe {
-            chosen.header.next = (*ours).next;
-            (*ours).next = &raw mut chosen.header;
-        }
-    }
-    // SAFETY: a PC chain; the title's later descriptions live for the call.
-    let code = unsafe { (host.create)(context, &mut upscale.header, memory) };
+    let mut chain = Chain::new(unsafe { desc.cast::<CreateUpscale>().read() }, host.device.as_raw(), host.chosen);
+    // SAFETY: a PC chain in a box kept until the context is destroyed; the title's later
+    // descriptions are the title's to keep.
+    let code = unsafe { (host.create)(context, &raw mut chain.upscale.header, memory) };
+    let upscale = chain.upscale;
     if code != OK {
         tracing::error!(code, render = ?upscale.max_render, output = ?upscale.max_output, flags = format_args!("{:#x}", upscale.flags), "FidelityFX: the host refused the title's upscaler");
         return code;
@@ -426,25 +409,119 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
         "FidelityFX: upscaler context on the host"
     );
     // SAFETY: a successful create wrote the context.
-    context_flags(|f| f.insert(unsafe { *context } as usize, upscale.flags));
+    let handle = unsafe { *context } as usize;
+    contexts(|m| {
+        m.insert(handle, Made { flags: upscale.flags, max_render: upscale.max_render, max_output: upscale.max_output, _chain: chain })
+    });
     OK
 }
 
-/// The creation flags of each upscaler context, for frame generation's.
-fn context_flags<R>(f: impl FnOnce(&mut std::collections::HashMap<usize, u32>) -> R) -> R {
-    static FLAGS: std::sync::Mutex<Option<std::collections::HashMap<usize, u32>>> = std::sync::Mutex::new(None);
-    f(FLAGS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
+/// The descriptions a context is created from: the title's upscaler
+/// description, then our backend in place of the console's, then the
+/// provider asked for, then the rest of the title's chain. Boxed and kept
+/// until the context is destroyed (`Made`): the provider may keep pointers
+/// into them past the create.
+struct Chain {
+    upscale: CreateUpscale,
+    backend: Backend,
+    chosen: OverrideVersion,
 }
 
+impl Chain {
+    fn new(upscale: CreateUpscale, device: *mut c_void, chosen: Option<u64>) -> Box<Self> {
+        let mut chain = Box::new(Self {
+            upscale,
+            backend: Backend { header: Header { kind: HOST_BACKEND, next: null_mut() }, device },
+            chosen: OverrideVersion { header: Header { kind: OVERRIDE_VERSION, next: null_mut() }, id: 0 },
+        });
+        let c = &mut *chain;
+        link(&mut c.upscale, &mut c.backend);
+        if let Some(id) = chosen {
+            c.chosen.id = id;
+            // Through the pointer `link` put first in the chain: a write to the backend
+            // itself after its address was taken would leave that pointer stale.
+            let ours = c.upscale.header.next;
+            // SAFETY: `link` made it point at `c.backend.header`, in the same box.
+            unsafe {
+                c.chosen.header.next = (*ours).next;
+                (*ours).next = &raw mut c.chosen.header;
+            }
+        }
+        chain
+    }
+}
+
+/// What a live context was made with: its flags and largest sizes, to check
+/// its upscalings against and for frame generation's, and its creation
+/// chain, kept for the provider.
+struct Made {
+    flags: u32,
+    max_render: [u32; 2],
+    max_output: [u32; 2],
+    _chain: Box<Chain>,
+}
+
+// SAFETY: the chain is not touched after the create; the pointers in it are
+// the provider's to read (the host device, held by `Host`, and the title's
+// later descriptions).
+unsafe impl Send for Made {}
+
+/// The live upscaler contexts, by the handle the provider gave.
+fn contexts<R>(f: impl FnOnce(&mut std::collections::HashMap<usize, Made>) -> R) -> R {
+    static MADE: std::sync::Mutex<Option<std::collections::HashMap<usize, Made>>> = std::sync::Mutex::new(None);
+    f(MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
+}
+
+/// A context's flags and largest render and output sizes, if it is live.
+fn made(handle: usize) -> Option<(u32, [u32; 2], [u32; 2])> {
+    contexts(|m| m.get(&handle).map(|c| (c.flags, c.max_render, c.max_output)))
+}
+
+/// Whether `extent` is not empty and within `largest`.
+fn fits(extent: [u32; 2], largest: [u32; 2]) -> bool {
+    extent[0] != 0 && extent[1] != 0 && extent[0] <= largest[0] && extent[1] <= largest[1]
+}
+
+/// The output size an upscaling writes (its context's largest when it names
+/// none), if its sizes are within what its context was made for and the
+/// render size within the output: else the provider would read and write
+/// past the textures it sized at creation.
+fn dispatch_output(render: [u32; 2], output: [u32; 2], max_render: [u32; 2], max_output: [u32; 2]) -> Option<[u32; 2]> {
+    let output = if output == [0, 0] { max_output } else { output };
+    (fits(render, max_render) && fits(output, max_output) && fits(render, output)).then_some(output)
+}
+
+/// The smallest a resource of an upscaling must be, by its slot: the output,
+/// and the motion vectors where its context has them at the output's size,
+/// at the output size; the exposure any size; the others at the render size.
+fn minimum_extent(slot: usize, flags: u32, render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
+    match slot {
+        6 => output,
+        2 if flags & DISPLAY_RESOLUTION_MOTION_VECTORS != 0 => output,
+        3 => [1, 1],
+        _ => render,
+    }
+}
+
+/// The slots an upscaling cannot run without: colour, depth, motion vectors
+/// and output.
+const REQUIRED: [usize; 4] = [0, 1, 2, 6];
+
 extern "C" fn ffxDestroyContext(context: *mut *mut c_void, memory: *const c_void) -> u32 {
+    let Some(host) = HOST.get() else {
+        return NO_PROVIDER;
+    };
     // Lists still to translate and work in flight may name the context.
     hle_gpu::external::drain();
-    if !context.is_null() {
-        // SAFETY: the title passes its context slot.
-        context_flags(|f| f.remove(&(unsafe { *context } as usize)));
-    }
+    // SAFETY: the title passes its context slot.
+    let handle = if context.is_null() { 0 } else { (unsafe { *context }) as usize };
     // SAFETY: the title passes its context.
-    HOST.get().map_or(NO_PROVIDER, |h| unsafe { (h.destroy)(context, memory) })
+    let code = unsafe { (host.destroy)(context, memory) };
+    if code == OK {
+        // Its chain goes only now: the provider read it until here.
+        contexts(|m| m.remove(&handle));
+    }
+    code
 }
 
 /// Settings (key-value pairs, debug messages) name nothing console-specific.
@@ -553,6 +630,8 @@ struct PendingDispatch {
     context: usize,
     dispatch: DispatchUpscale,
     flags: u32,
+    /// The output size it writes, checked against its context (`dispatch_output`).
+    output: [u32; 2],
 }
 
 // SAFETY: `context` is the opaque FidelityFX handle (kept alive past any
@@ -581,7 +660,13 @@ fn failed(why: &str) -> u32 {
 fn execute_dispatch(host: &Host, pending: PendingDispatch, list: *const Object, mut ticket: Ticket) -> u32 {
     ticket.wait_turn();
     let _hold = ticket;
+    // Run later on a thin list: its context may be gone since.
+    if made(pending.context).is_none() {
+        once!(warn, "FidelityFX: an upscaling whose context was destroyed before it ran");
+        return failed("its context was destroyed before it ran");
+    }
     let mut dispatch = pending.dispatch;
+    let render = [dispatch.rest[4], dispatch.rest[5]];
     // Depth and motion as the title names them, for frame generation.
     let title = dispatch;
     // Alive for the call (the list holds them too).
@@ -596,6 +681,13 @@ fn execute_dispatch(host: &Host, pending: PendingDispatch, list: *const Object, 
             once!(warn, slot, state = r.state, detail, "FidelityFX: a resource has no host texture in its state; the upscaling did not run");
             return failed("a resource has no host texture in the state asked for");
         };
+        // SAFETY: a live texture.
+        let desc = unsafe { texture.GetDesc() };
+        let needed = minimum_extent(slot, pending.flags, render, pending.output);
+        if desc.Width < u64::from(needed[0]) || desc.Height < needed[1] {
+            once!(warn, slot, ?needed, width = desc.Width, height = desc.Height, "FidelityFX: a texture smaller than the upscaling's sizes; it did not run");
+            return failed("a texture smaller than the upscaling's sizes");
+        }
         r.resource = texture.as_raw();
         textures.push(texture);
     }
@@ -655,7 +747,20 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
     }
     // SAFETY: the title passes its context slot (or null).
     let ctx_val = if context.is_null() { 0 } else { (unsafe { *context }) as usize };
-    let flags = if ctx_val != 0 { context_flags(|f| f.get(&ctx_val).copied()).unwrap_or(0) } else { 0 };
+    let Some((flags, max_render, max_output)) = made(ctx_val) else {
+        once!(warn, "FidelityFX: an upscaling names no context the host made");
+        return failed("it names no context the host made");
+    };
+    if let Some(slot) = REQUIRED.into_iter().find(|&s| dispatch.resources[s].resource.is_null()) {
+        once!(warn, slot, "FidelityFX: an upscaling without a texture it needs");
+        return failed("a texture it needs is missing");
+    }
+    let render = [dispatch.rest[4], dispatch.rest[5]];
+    let Some(output) = dispatch_output(render, [dispatch.rest[6], dispatch.rest[7]], max_render, max_output) else {
+        once!(warn, ?render, output = ?[dispatch.rest[6], dispatch.rest[7]], ?max_render, ?max_output,
+            "FidelityFX: an upscaling's sizes outside what its context was made for; it did not run");
+        return failed("its sizes are outside what its context was made for");
+    };
     let orig_list = list as usize;
     // The title's chain after the dispatch lives only for this call: it is
     // given on when the upscaling runs now, left out when it runs later.
@@ -664,7 +769,7 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
         once!(warn, "FidelityFX: an upscaling with more descriptions after it; they are left out when it runs later");
     }
     dispatch.header.next = null_mut();
-    let pending = PendingDispatch { context: ctx_val, dispatch, flags };
+    let pending = PendingDispatch { context: ctx_val, dispatch, flags, output };
     let ticket = DISPATCH_GATE.reserve();
     match hle_gpu::external::run_on_list(list, move |exec_list| {
         let mut p = pending;
@@ -718,6 +823,59 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_are_checked_against_the_context() {
+        let (max_render, max_output) = ([2560, 1440], [3840, 2160]);
+        // Within: the output named, or none named (the context's largest).
+        assert_eq!(dispatch_output([2560, 1440], [3840, 2160], max_render, max_output), Some([3840, 2160]));
+        assert_eq!(dispatch_output([1920, 1080], [0, 0], max_render, max_output), Some([3840, 2160]));
+        // A render size above the context's, an output above its largest, a render size
+        // above the output, an empty size: refused.
+        assert_eq!(dispatch_output([2561, 1440], [3840, 2160], max_render, max_output), None);
+        assert_eq!(dispatch_output([2560, 1440], [3840, 2161], max_render, max_output), None);
+        assert_eq!(dispatch_output([2560, 1440], [1920, 1080], max_render, max_output), None);
+        assert_eq!(dispatch_output([0, 1440], [3840, 2160], max_render, max_output), None);
+    }
+
+    #[test]
+    fn each_texture_has_the_size_its_slot_needs() {
+        let (render, output) = ([2560, 1440], [3840, 2160]);
+        assert_eq!(minimum_extent(0, 0, render, output), render);
+        assert_eq!(minimum_extent(1, 0, render, output), render);
+        assert_eq!(minimum_extent(2, 0, render, output), render);
+        assert_eq!(minimum_extent(2, DISPLAY_RESOLUTION_MOTION_VECTORS, render, output), output);
+        assert_eq!(minimum_extent(3, 0, render, output), [1, 1]);
+        assert_eq!(minimum_extent(6, 0, render, output), output);
+    }
+
+    #[test]
+    fn the_creation_chain_points_into_its_own_box() {
+        let mut rest = Header { kind: 0x1234, next: null_mut() };
+        let mut console = Header { kind: CONSOLE_BACKEND, next: &raw mut rest };
+        let upscale = CreateUpscale {
+            header: Header { kind: CREATE_UPSCALE, next: &raw mut console },
+            flags: 0,
+            max_render: [2560, 1440],
+            max_output: [3840, 2160],
+            message: 0,
+        };
+        let device = std::ptr::without_provenance_mut::<c_void>(0x5000);
+        let mut chain = Chain::new(upscale, device, Some(42));
+        let backend = &raw mut chain.backend.header;
+        let chosen = &raw mut chain.chosen.header;
+        assert_eq!(chain.upscale.header.next, backend);
+        assert_eq!(chain.backend.header.next, chosen);
+        assert_eq!(chain.chosen.header.next, &raw mut rest);
+        assert_eq!(chain.chosen.id, 42);
+        assert_eq!(chain.backend.device, device);
+        // Moved, as into the table of live contexts: the box's contents stay where they are.
+        let moved = chain;
+        assert_eq!(moved.upscale.header.next, backend);
+        // No provider asked for: the backend leads straight to the rest.
+        let plain = Chain::new(upscale, device, None);
+        assert_eq!(plain.backend.header.next, &raw mut rest);
+    }
 
     fn header(kind: u64, next: *mut Header) -> Header {
         Header { kind, next }
