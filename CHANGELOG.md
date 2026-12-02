@@ -5,6 +5,15 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The caches made ahead: their bars in a window that opens by itself (2026-12-02)
+
+- When there is something to wait for before the start (work to do, or a driver reading its cache
+  for seconds), `play.ps1` opens a window of its own with the bars (`scripts\ahead-window.ps1`) and
+  closes it when the caches are done: the bars over `play.ps1`'s own text were not seen when that
+  window was hidden or its output went to a log. Nothing to do opens nothing; `-NoAheadWindow`
+  opens none. Tried without the title: the window opened with the first pipeline to make and
+  closed with the last.
+
 ## The pipelines near those drawn with, made ahead on request (2026-12-02)
 
 - `hle warm --used --near <places> [--minutes <m>]` then also makes the pipelines within that

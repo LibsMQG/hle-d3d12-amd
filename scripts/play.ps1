@@ -28,8 +28,10 @@
 #               that the driver's cache does not have yet (`hle warm --used`); always
 #               translates again whatever the key; off starts the title at once; only
 #               makes them as auto does and stops there (to have them ready before a
-#               start). Bars over the window's text show each step: how many of how
-#               many, the time, and about how long is left
+#               start). Bars show each step: how many of how many, the time, and about
+#               how long is left, over this window's text and, when there is something to
+#               wait for, in a window that opens by itself and closes when they are done
+#               (-NoAheadWindow: not that one)
 # -WarmNear     with -Warm auto or only: then also the pipelines within this many places of
 #               one earlier runs drew with, in the order the title created them (it creates
 #               a family of pipelines together), nearest first, into the driver's cache
@@ -59,6 +61,7 @@ param(
     [ValidateSet('auto', 'always', 'off', 'only')][string]$Warm = 'auto',
     [ValidateRange(0, 1000)][int]$WarmNear = 0,
     [ValidateRange(1, 1440)][int]$WarmMinutes = 5,
+    [switch]$NoAheadWindow,
     [object]$More = @{}
 )
 # -More as a string ("K=V;K=V", or the text of a hashtable, @{K='V'; K='V'}): `powershell -File`
@@ -366,7 +369,8 @@ $Exe = (Resolve-Path $Exe).Path
 function Format-Span([TimeSpan]$Span) {
     if ($Span.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($Span.TotalHours), $Span } else { '{0:m\:ss}' -f $Span }
 }
-$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L; NearAt = -1.0 }
+$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L; NearAt = -1.0; Window = $null
+    State = Join-Path ([IO.Path]::GetTempPath()) "hle-ahead-$PID.json" }
 function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
     process {
         $line = "$_"
@@ -405,9 +409,34 @@ function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
             $bar.Status = $doing
         }
         if ($note -ne '-') { $bar.Status += ' (' + ($note -replace '[=_]', ' ') + ')' }
-        Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Status ('step {0} of {1}: {2}; {3} in all' -f $Step, $Steps, $What, (Format-Span $ahead.Clock.Elapsed))
+        $overall = 'step {0} of {1}: {2}; {3} in all' -f $Step, $Steps, $What, (Format-Span $ahead.Clock.Elapsed)
+        Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Status $overall
         Write-Progress @bar
+        # A window of its own as soon as there is something to wait for (work to do, or a driver
+        # that reads its cache for seconds), so that the bars are seen even when this one is
+        # hidden or its output goes to a log; it closes when the caches are done (-NoAheadWindow:
+        # none). Nothing to do opens nothing.
+        if (-not $NoAheadWindow -and -not $ahead.Window -and (($total -gt 0) -or $phase -eq 'translating' -or ($phase -eq 'driver' -and $ms -ge 3000))) {
+            try {
+                $ahead.Window = Start-Process powershell -PassThru -ErrorAction Stop -ArgumentList @(
+                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $PSScriptRoot 'ahead-window.ps1')`"",
+                    '-State', "`"$($ahead.State)`"", '-Parent', $PID)
+            } catch { $ahead.Window = $true }
+        }
+        if ($ahead.Window) {
+            $state = @{ Overall = $overall; What = $What; Status = $bar.Status; Operation = $bar.CurrentOperation
+                Percent = $(if ($bar.ContainsKey('PercentComplete')) { $bar.PercentComplete } else { -1 })
+                Left = $(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { -1 }); Done = $false }
+            Send-Ahead $state
+        }
     }
+}
+# The bars' state for the window above, written whole (a new file renamed over the old one).
+function Send-Ahead($State) {
+    try {
+        [IO.File]::WriteAllText("$($ahead.State).new", ($State | ConvertTo-Json -Compress))
+        Move-Item -LiteralPath "$($ahead.State).new" -Destination $ahead.State -Force -ErrorAction Stop
+    } catch { }
 }
 Push-Location (Join-Path $PSScriptRoot '..')   # hle.toml is looked for here
 try {
@@ -426,6 +455,12 @@ try {
         & $hle @pipelines | Show-Ahead 2 $steps 'Pipelines earlier runs drew with'
         Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines earlier runs drew with' -Completed
         Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Completed
+        if ($ahead.Window) {
+            # The window closes itself on this.
+            Send-Ahead @{ Done = $true }
+            if ($ahead.Window -is [Diagnostics.Process]) { $null = $ahead.Window.WaitForExit(3000) }
+            Remove-Item -LiteralPath $ahead.State -ErrorAction SilentlyContinue
+        }
         # In the run's log too: how long the start waited for them.
         $all = $ahead.Clock.Elapsed.TotalSeconds
         $near = $(if ($ahead.NearAt -ge 0) { ', of them near ones {0:0} s' -f ($all - $ahead.NearAt) } else { '' })

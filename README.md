@@ -295,8 +295,10 @@ settings as the run, since a translation is served only under the key it was mad
   at most `-WarmMinutes` (5) at a start: the ones a first drive through a place tends to meet
   (CHANGELOG, 2026-12-02).
 
-Two bars over the window's text show each step while it runs: how many of how many, the time on
-it and about how long is left. The last line says how long the start waited for each step.
+Two bars show each step while it runs: how many of how many, the time on it and about how long
+is left, over the window's text and, when there is something to wait for, in a window of their own
+that opens by itself and closes when they are done (`-NoAheadWindow`: not that one). The last
+line says how long the start waited for each step.
 `-Warm always` translates again whatever the key; `-Warm only` makes them as `auto` does and stops
 there, without starting the program; `-Warm off` starts the program at once (scripted
 measurements, or when the caches are known to be warm).
