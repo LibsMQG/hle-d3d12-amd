@@ -6410,11 +6410,21 @@ mod tests {
             View::Placed(uav, resource, desc)
         };
 
+        // The view's title address after the strides (`VIEW_ADDRESSES`), two dwords a slot.
+        let read_address = |slot: u32| -> u64 {
+            let at = (data + hle_shader::emit::VIEW_ADDRESSES as usize) as *const u32;
+            // SAFETY: inside the `SLOT_STRIDES_BYTES` mapping of `heap.strides`.
+            unsafe { u64::from(*at.add(2 * slot as usize)) | u64::from(*at.add(2 * slot as usize + 1)) << 32 }
+        };
+
         let s0 = heap.dynamic(4).unwrap();
         // R16G16B16A16_UINT (12): 8 bytes + VIEW_INTEGER
         let u16x4 = placed_typed(true, 12, 64);
         heap.make_at(s0, &u16x4);
         assert_eq!(read_stride(s0), 8 | VIEW_INTEGER);
+        let address = view_address(&u16x4).expect("a buffer view's address");
+        assert_ne!(address, 0);
+        assert_eq!(read_address(s0), address, "make_at enters the view's address");
 
         // R16_SINT (59): 2 bytes + VIEW_INTEGER | VIEW_SIGNED
         let s16 = placed_typed(false, 59, 64);
@@ -6427,23 +6437,36 @@ mod tests {
         assert_eq!(read_stride(s0 + 2), 8);
 
         // Clearing / nulling / raw views overwrite stale bits cleanly.
+        assert_ne!(read_address(s0 + 1), 0);
+        assert_ne!(read_address(s0 + 2), 0);
         heap.make_null(s0);
         assert_eq!(read_stride(s0), 0);
+        assert_eq!(read_address(s0), 0, "make_null clears the address");
         heap.null_raw_at(s0 + 1);
         assert_eq!(read_stride(s0 + 1), 0);
+        assert_eq!(read_address(s0 + 1), 0, "null_raw_at clears the address");
         heap.null_raw_uav_at(s0 + 2);
         assert_eq!(read_stride(s0 + 2), 0);
+        assert_eq!(read_address(s0 + 2), 0, "null_raw_uav_at clears the address");
 
         // `make_listed` (both cold creation and cached copy hit) must populate strides.
         let mut slot_mem = [0u32; 8];
-        crate::descriptor::record(slot_mem.as_mut_ptr() as u64, u16x4);
+        crate::descriptor::record(slot_mem.as_mut_ptr() as u64, u16x4.clone());
         let rec = [slot_mem[0], slot_mem[1], slot_mem[2]];
         assert!(heap.make_listed(0x1234, rec, s0).is_some());
         assert_eq!(read_stride(s0), 8 | VIEW_INTEGER);
+        assert_eq!(read_address(s0), address, "make_listed (made) enters the address");
         heap.make_null(s0 + 3);
         assert_eq!(read_stride(s0 + 3), 0);
         assert!(heap.make_listed(0x1234, rec, s0 + 3).is_some());
         assert_eq!(read_stride(s0 + 3), 8 | VIEW_INTEGER);
+        assert_eq!(read_address(s0 + 3), address, "make_listed (copied) enters the address");
+
+        // A title slot: noted with a buffer view, its address; noted empty, 0.
+        heap.note_buffer(1, Some(&u16x4), false);
+        assert_eq!(read_address(1), address, "note_buffer enters the address");
+        heap.note_buffer(1, None, false);
+        assert_eq!(read_address(1), 0, "note_buffer of nothing clears it");
     }
 }
 
