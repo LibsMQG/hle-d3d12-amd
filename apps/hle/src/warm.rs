@@ -26,11 +26,133 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// The pipelines within `places` of one earlier runs drew with (`drawn`, by
+/// number in the book), in the book's order, which is the order the title
+/// created them in: nearest first, then by number. The title creates the
+/// pipelines of one family together, and those a drive met for the first
+/// time lay near the ones earlier runs drew with: of the lists of two of our
+/// caches, read offline, within 20 places held 91-92 % of them (13,463
+/// pipelines more than the 2,857 drawn with), within 5 places 67-69 %
+/// (7,410 more).
+fn near(drawn: &[bool], places: usize) -> Vec<usize> {
+    let len = drawn.len();
+    let mut far = vec![usize::MAX; len];
+    let mut last = None;
+    for n in 0..len {
+        if drawn[n] {
+            last = Some(n);
+        } else if let Some(at) = last {
+            far[n] = n - at;
+        }
+    }
+    let mut next = None;
+    for n in (0..len).rev() {
+        if drawn[n] {
+            next = Some(n);
+        } else if let Some(at) = next {
+            far[n] = far[n].min(at - n);
+        }
+    }
+    let mut out: Vec<usize> = (0..len).filter(|&n| far[n] <= places).collect();
+    out.sort_by_key(|&n| (far[n], n));
+    out
+}
+
+/// What the processes that make pipelines share.
+struct Makers<'a> {
+    keys: &'a [String],
+    fingerprint: &'a str,
+    progress: &'a crate::progress::Progress,
+    done_out: Mutex<std::fs::File>,
+    slow_out: Mutex<std::fs::File>,
+    bad_out: Mutex<std::fs::File>,
+    /// Each one's ms, how many have no host pipeline, how many ended their
+    /// process.
+    state: Mutex<(Vec<f64>, usize, usize)>,
+    /// Those a process gave no host pipeline: not written down as made.
+    without: Mutex<Vec<usize>>,
+}
+
+impl Makers<'_> {
+    /// Has `jobs` processes make `list`, `AT_ONCE` pipelines each, and
+    /// starts no process after `until`.
+    fn make(&self, list: &[usize], jobs: usize, until: Option<Instant>) {
+        let began = Instant::now();
+        let chunks: Vec<&[usize]> = list.chunks(AT_ONCE).collect();
+        let next = AtomicUsize::new(0);
+        let count = AtomicUsize::new(0);
+        let keys = self.keys;
+        std::thread::scope(|s| {
+            for _ in 0..jobs.min(chunks.len()) {
+                s.spawn(|| {
+                    while until.is_none_or(|t| Instant::now() < t)
+                        && let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        let mut rest = chunk;
+                        while !rest.is_empty() {
+                            let (made, ended) = child(rest, |n, ms, there| {
+                                self.progress.add(1);
+                                if ms >= SLOW_MS {
+                                    let _ = writeln!(lock(&self.slow_out), "\n{} {ms:.0}", keys[n]);
+                                }
+                                let mut state = lock(&self.state);
+                                state.0.push(ms);
+                                state.1 += usize::from(!there);
+                                drop(state);
+                                let made = count.fetch_add(1, Ordering::Relaxed) + 1;
+                                if made.is_multiple_of(1000) {
+                                    println!("{made} of {}, {:.0} s", list.len(), began.elapsed().as_secs_f64());
+                                }
+                                if there {
+                                    let _ = writeln!(lock(&self.done_out), "{} {}", self.fingerprint, keys[n]);
+                                } else {
+                                    lock(&self.without).push(n);
+                                }
+                            });
+                            rest = &rest[made.min(rest.len())..];
+                            match (ended, rest.split_first()) {
+                                (Some(why), Some((&n, after))) => {
+                                    // The one it was at.
+                                    println!("pipeline {n} {}: {why}", keys[n]);
+                                    let _ = writeln!(lock(&self.bad_out), "{} {why}", keys[n]);
+                                    lock(&self.state).2 += 1;
+                                    rest = after;
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// The summary line of what was made since the state was last taken.
+    fn told(&self, what: &str, began: Instant) -> String {
+        let (mut times, refused, crashed) = std::mem::take(&mut *lock(&self.state));
+        times.sort_by(f64::total_cmp);
+        let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
+        format!(
+            "{}{what} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
+            times.len(),
+            began.elapsed().as_secs_f64(),
+            at(0.5),
+            at(0.9),
+            at(0.99),
+            times.last().copied().unwrap_or(0.0),
+            times.iter().sum::<f64>() / 1e3
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     jobs: Option<usize>,
     limit: Option<usize>,
     again: bool,
     used: bool,
+    near_places: usize,
+    minutes: Option<f64>,
     progress: bool,
     these: Option<String>,
 ) -> Result<()> {
@@ -91,61 +213,24 @@ pub fn run(
         all.len()
     );
     progress.phase(if used { "used" } else { "all" }, all.len() as u64);
-    let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
-    let next = AtomicUsize::new(0);
-    let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
-    let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
-    // (Read back by the runs: these are made beside the others, not before.)
-    let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
-    let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
-    // Those a process gave no host pipeline: not written down as made yet,
-    // they are tried again below with one process alone.
-    let without = Mutex::new(Vec::<usize>::new());
-    std::thread::scope(|s| {
-        for _ in 0..jobs.min(chunks.len()) {
-            s.spawn(|| {
-                while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut rest = chunk;
-                    while !rest.is_empty() {
-                        let (made, ended) = child(rest, |n, ms, there| {
-                            progress.add(1);
-                            if ms >= SLOW_MS {
-                                let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
-                            }
-                            let mut state = lock(&state);
-                            state.0.push(ms);
-                            state.1 += usize::from(!there);
-                            let count = state.0.len();
-                            if count.is_multiple_of(1000) {
-                                println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
-                            }
-                            drop(state);
-                            if there {
-                                let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
-                            } else {
-                                lock(&without).push(n);
-                            }
-                        });
-                        rest = &rest[made.min(rest.len())..];
-                        match (ended, rest.split_first()) {
-                            (Some(why), Some((&n, after))) => {
-                                // The one it was at.
-                                println!("pipeline {n} {}: {why}", keys[n]);
-                                let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
-                                lock(&state).2 += 1;
-                                rest = after;
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-            });
-        }
-    });
-    let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    let makers = Makers {
+        keys: &keys,
+        fingerprint: &fingerprint,
+        progress: &progress,
+        done_out: Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?),
+        // (Read back by the runs: these are made beside the others, not before.)
+        slow_out: Mutex::new(
+            std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?,
+        ),
+        bad_out: Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?),
+        state: Mutex::new((Vec::new(), 0, 0)),
+        without: Mutex::new(Vec::new()),
+    };
+    let (done_out, bad_out) = (&makers.done_out, &makers.bad_out);
+    makers.make(&all, jobs, None);
     // Those left without a host pipeline, once more with one process at a
     // time (the driver's compiler beside no other).
-    let mut without = without.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut without = std::mem::take(&mut *lock(&makers.without));
     without.sort_unstable();
     let (mut now, mut still) = (0usize, 0usize);
     if !without.is_empty() {
@@ -165,13 +250,13 @@ pub fn run(
                     } else {
                         still += 1;
                     }
-                    let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
+                    let _ = writeln!(lock(done_out), "{fingerprint} {}", keys[n]);
                 });
                 rest = &rest[made.min(rest.len())..];
                 match (ended, rest.split_first()) {
                     (Some(why), Some((&n, after))) => {
                         println!("pipeline {n} {}: {why}", keys[n]);
-                        let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
+                        let _ = writeln!(lock(bad_out), "{} {why}", keys[n]);
                         rest = after;
                     }
                     _ => break,
@@ -183,18 +268,40 @@ pub fn run(
              of translator or driver)"
         );
     }
-    times.sort_by(f64::total_cmp);
-    let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
-    println!(
-        "{} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
-        times.len(),
-        began.elapsed().as_secs_f64(),
-        at(0.5),
-        at(0.9),
-        at(0.99),
-        times.last().copied().unwrap_or(0.0),
-        times.iter().sum::<f64>() / 1e3
-    );
+    println!("{}", makers.told("", began));
+    // Then those near them in the book (`--near`), nearest first, into the
+    // driver's cache only (a run makes them when a draw first asks, then in
+    // milliseconds): for at most `--minutes`, the next start going on from
+    // there. Those without a host pipeline here are tried again next time.
+    if used && near_places > 0 {
+        let drawn: Vec<bool> = keys.iter().map(|k| early.contains(k.as_str())).collect();
+        let around = near(&drawn, near_places);
+        let to_make: Vec<usize> = around
+            .iter()
+            .copied()
+            .filter(|&n| {
+                let key = keys[n].as_str();
+                (again || !done.contains(key)) && !bad.contains(key)
+            })
+            .collect();
+        println!(
+            "{} pipelines within {near_places} places of those in the book, {} made before; {} to make{}",
+            around.len(),
+            around.len() - to_make.len(),
+            to_make.len(),
+            minutes.map_or(String::new(), |m| format!(", for at most {m} minutes"))
+        );
+        progress.phase("near", to_make.len() as u64);
+        let near_began = Instant::now();
+        let until = minutes.map(|m| near_began + Duration::from_secs_f64(m.max(0.0) * 60.0));
+        makers.make(&to_make, jobs, until);
+        let made = lock(&makers.state).0.len();
+        println!(
+            "{}; {} left for the next start",
+            makers.told(" near ones", near_began),
+            to_make.len().saturating_sub(made)
+        );
+    }
     Ok(())
 }
 
@@ -278,4 +385,17 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_nearest_come_first_and_none_drawn_with() {
+        let drawn = [false, true, false, false, false, true, false, false, false, false];
+        assert_eq!(super::near(&drawn, 1), [0, 2, 4, 6]);
+        assert_eq!(super::near(&drawn, 2), [0, 2, 4, 6, 3, 7]);
+        assert_eq!(super::near(&drawn, 4), [0, 2, 4, 6, 3, 7, 8, 9]);
+        assert!(super::near(&[false; 4], 10).is_empty(), "nothing drawn with, nothing near");
+        assert!(super::near(&drawn, 0).is_empty());
+    }
 }

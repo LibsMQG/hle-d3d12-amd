@@ -48,6 +48,7 @@ varies by about 15 ms from run to run, so numbers from separate runs are weaker 
 | `-Threads <n>`, `-RamGB <n>` | With `-Tuned`: size it as for another machine. |
 | `-More @{NAME='value'}` | Any setting by hand, on top of the preset. |
 | `-Warm auto` / `always` / `only` / `off` | Caches made ahead before the title starts, with the run's settings (README, "Caches made ahead"), with bars showing each step: `auto` (default) translates every shader only when the cache key changed and makes the pipelines earlier runs drew with that the driver lacks; `always` translates again; `only` makes them and does not start the title; `off` starts at once. Scripted measurements may want `off` so a start is not held up. |
+| `-WarmNear <places>` / `-WarmMinutes <m>` | Also the pipelines near those earlier runs drew with (order of creation), nearest first, into the driver's cache, at most `<m>` minutes a start (default 0 = off, 5). Offline: 20 places held 91-92 % of a later drive's new pipelines, about 13,500 more to make (about 40 min on a cold driver cache, once per translator or driver; estimated) and about 3 GB more of driver cache. **Not measured in a run.** Worth trying where first drives through new places stutter. |
 | `-List` | Prints the settings and stops. |
 
 ## Settings in `-Tuned` / `-RX7900XTX`, by weight

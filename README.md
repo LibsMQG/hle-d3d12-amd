@@ -290,6 +290,10 @@ settings as the run, since a translation is served only under the key it was mad
 - `hle warm --used` makes the host pipelines earlier runs drew with that the driver's cache
   does not have yet, in at most four processes, then once more one at a time those left without
   one. Nothing to do when no run met new pipelines.
+- With `-WarmNear <places>` (off by default, not measured in a run yet), `hle warm --near` then
+  also makes the pipelines near those in the order the title created them, nearest first, for
+  at most `-WarmMinutes` (5) at a start: the ones a first drive through a place tends to meet
+  (CHANGELOG, 2026-12-02).
 
 Two bars over the window's text show each step while it runs: how many of how many, the time on
 it and about how long is left. The last line says how long the start waited for each step.

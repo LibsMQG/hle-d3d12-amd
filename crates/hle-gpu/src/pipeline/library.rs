@@ -72,6 +72,30 @@ pub(super) fn folder() -> Option<PathBuf> {
 pub(crate) static MADE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LOADED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static EARLY: AtomicU64 = AtomicU64::new(0);
+/// Of those made, how many took under 20 ms, 20 to 200 ms, and longer. A
+/// driver with the pipeline in its own cache answers in milliseconds (made
+/// by `hle warm` from a warm driver cache: median 1.5 ms, p90 11.7 ms), one
+/// that compiles it in a tenth of a second and more (a cold one: median
+/// 105 ms, p90 2.9 s), and those are what a draw waits for. Tells pipelines
+/// `hle warm` made ahead from those it did not, whichever cache made them.
+pub(crate) static MADE_BY_MS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A pipeline made since `began`, counted by how long it took.
+fn made_since(began: std::time::Instant) {
+    let ms = began.elapsed().as_secs_f64() * 1e3;
+    MADE_BY_MS[usize::from(ms >= 20.0) + usize::from(ms >= 200.0)].fetch_add(1, Ordering::Relaxed);
+}
+
+/// [`MADE_BY_MS`] for a log line: "under 20 ms / 20-200 ms / longer".
+pub(crate) fn made_by_ms() -> String {
+    let [a, b, c] = &MADE_BY_MS;
+    format!(
+        "{}/{}/{}",
+        a.load(Ordering::Relaxed),
+        b.load(Ordering::Relaxed),
+        c.load(Ordering::Relaxed)
+    )
+}
 /// For the memory lines: the bytes of the library's file, kept in memory
 /// while the library lives, and the bytes the last save wrote (a buffer of
 /// that size is made, filled and written every time pipelines were added,
@@ -522,7 +546,10 @@ pub(crate) fn pipeline(
     let wide = HSTRING::from(name);
     let Some(library) = library() else {
         MADE.fetch_add(1, Ordering::Relaxed);
-        return create();
+        let began = std::time::Instant::now();
+        let made = create();
+        made_since(began);
+        return made;
     };
     let began = std::time::Instant::now();
     let loaded = {
@@ -548,7 +575,10 @@ pub(crate) fn pipeline(
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
         let _call = call("make", name);
-        create()?
+        let making = std::time::Instant::now();
+        let made = create();
+        made_since(making);
+        made?
     };
     MADE.fetch_add(1, Ordering::Relaxed);
     crate::host::trail(|| {
@@ -684,6 +714,7 @@ pub(crate) fn save(now: bool) {
             bytes,
             early = used.len(),
             made = MADE.load(Ordering::Relaxed),
+            made_ms = %made_by_ms(),
             loaded = LOADED.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
             "host pipeline library saved"

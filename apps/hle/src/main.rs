@@ -136,6 +136,15 @@ enum Command {
         /// Only the pipelines earlier runs drew with.
         #[arg(long)]
         used: bool,
+        /// With --used: then also those within this many places of one of
+        /// them in the order the title created them, nearest first (it
+        /// creates a family of pipelines together).
+        #[arg(long, default_value_t = 0)]
+        near: usize,
+        /// With --near: start none of those near after this many minutes;
+        /// the next warm goes on from there.
+        #[arg(long)]
+        minutes: Option<f64>,
         /// A line on what is done every half second (`progress step=...`),
         /// for scripts\play.ps1 to show.
         #[arg(long)]
@@ -235,8 +244,8 @@ fn main() -> Result<()> {
             translate::precompile(paths, jobs, if_new, progress)
         }
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, progress, these } => {
-            warm::run(jobs, limit, again, used, progress, these)
+        Command::Warm { jobs, limit, again, used, near, minutes, progress, these } => {
+            warm::run(jobs, limit, again, used, near, minutes, progress, these)
         }
         Command::Run {
             exe,

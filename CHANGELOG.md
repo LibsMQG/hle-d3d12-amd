@@ -5,6 +5,29 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The pipelines near those drawn with, made ahead on request (2026-12-02)
+
+- `hle warm --used --near <places> [--minutes <m>]` then also makes the pipelines within that
+  many places of one earlier runs drew with, in the order the title created them (it creates a
+  family of pipelines together), nearest first, into the driver's cache only (a run makes them
+  when a draw first asks, then in milliseconds), and starts none after `<m>` minutes: the next
+  warm goes on from there. `play.ps1 -WarmNear <places> -WarmMinutes <m>` (0 and 5 by default)
+  shows it as a third step. Read offline from the lists of two of our caches: within 20 places
+  lay 91-92 % of the pipelines a later drive met for the first time (13,463 pipelines more than
+  the 2,857 drawn with), within 5 places 67-69 % (7,410 more). Those a drive meets for the first
+  time cost 3-16 s of waiting for pipelines in drives with caches that had driven before, and
+  131 s (377 made, frames of up to 1 s) in a drive with a cache that had only stood in one spot.
+  **Not measured in a run yet**: off by default.
+- What it costs, estimated: on a cold driver cache about 6 pipelines a second (4 processes), so
+  20 places take about 40 minutes once per translator or driver, a warm one seconds; the driver's
+  cache grows by about 0.2 MB a pipeline (about 3 GB for 20 places), and AMD's driver reads its
+  whole cache from disk when a program first makes a device after the PC's file cache let it go
+  (20.8 s with 2.8 GB in a run's log).
+- A run's log tells pipelines the driver had from those it compiled: `made_ms=<under 20 ms>/
+  <20-200 ms>/<longer>` in "host pipelines all made" and "host pipeline library saved" (from
+  `hle warm`'s own times: a warm driver cache median 1.5 ms, p90 11.7 ms; a cold one median
+  105 ms, p90 2.9 s).
+
 ## The caches made ahead: shown while they are made, and fewer files read (2026-12-02)
 
 - `play.ps1` shows the caches it makes before the title starts as two bars over the window's

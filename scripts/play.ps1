@@ -30,6 +30,15 @@
 #               makes them as auto does and stops there (to have them ready before a
 #               start). Bars over the window's text show each step: how many of how
 #               many, the time, and about how long is left
+# -WarmNear     with -Warm auto or only: then also the pipelines within this many places of
+#               one earlier runs drew with, in the order the title created them (it creates
+#               a family of pipelines together), nearest first, into the driver's cache
+#               only (`hle warm --near`): those a first drive through a place meets. 0 (the
+#               default) makes none; 20 held 91-92 % of a drive's new ones in two lists
+#               read offline, for about 13,500 pipelines more: on a cold driver cache about
+#               40 minutes (estimated), once per translator or driver
+# -WarmMinutes  with -WarmNear: at most this many minutes on them at a start (5 by
+#               default); the next start goes on from there
 # -List         only print the settings this line would start with, and stop
 # -More         other settings: -More @{HLE_PANEL='1'}; from `powershell -File`, where a hashtable
 #               cannot be written, a string does the same: -More "HLE_PANEL=1;HLE_INPLACE_MB=768"
@@ -48,6 +57,8 @@ param(
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidatePattern('^(\d{1,4}|off)$')][string]$Fps = '60',
     [ValidateSet('auto', 'always', 'off', 'only')][string]$Warm = 'auto',
+    [ValidateRange(0, 1000)][int]$WarmNear = 0,
+    [ValidateRange(1, 1440)][int]$WarmMinutes = 5,
     [object]$More = @{}
 )
 # -More as a string ("K=V;K=V", or the text of a hashtable, @{K='V'; K='V'}): `powershell -File`
@@ -355,13 +366,19 @@ $Exe = (Resolve-Path $Exe).Path
 function Format-Span([TimeSpan]$Span) {
     if ($Span.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($Span.TotalHours), $Span } else { '{0:m\:ss}' -f $Span }
 }
-$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L }
+$ahead = @{ Clock = [Diagnostics.Stopwatch]::new(); Phase = ''; Since = 0L; NearAt = -1.0 }
 function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
     process {
         $line = "$_"
         if ($line -notmatch '^progress step=\S+ phase=(\S+) done=(\d+) total=(\d+) note=(\S+) ms=(\d+)$') { return $line }
         $phase = $Matches[1]; $done = [long]$Matches[2]; $total = [long]$Matches[3]; $note = $Matches[4]; $ms = [long]$Matches[5]
         if ($phase -ne $ahead.Phase) { $ahead.Phase = $phase; $ahead.Since = $ms }
+        # The pipelines near those drawn with (-WarmNear) come in the same command, as a step of their own.
+        $limit = -1
+        if ($phase -eq 'near') {
+            $Step = 3; $What = 'Pipelines near those, in the order the title made them'; $limit = $WarmMinutes * 60
+            if ($ahead.NearAt -lt 0) { $ahead.NearAt = $ahead.Clock.Elapsed.TotalSeconds }
+        }
         $doing = switch ($phase) {
             'driver' { 'the graphics driver opens (it reads its own pipeline cache first)' }
             'cached' { 'already made under this key' }
@@ -377,6 +394,11 @@ function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
             $bar.Status = '{0:N0} of {1:N0} {2}' -f $done, $total, $doing
             $spent = ($ms - $ahead.Since) / 1000
             if ($done -gt 0 -and $spent -ge 3) { $bar.SecondsRemaining = [int](($total - $done) * $spent / $done) }
+            if ($limit -ge 0) {
+                # Stopped at the limit; the next start goes on from there.
+                $bar.SecondsRemaining = [int][math]::Max(0, [math]::Min($(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { $limit }), $limit - $spent))
+                $bar.CurrentOperation += "; at most $WarmMinutes min at a start, the next one goes on"
+            }
         } elseif ($done -gt 0) {
             $bar.Status = '{0:N0} {1}' -f $done, $doing
         } else {
@@ -396,14 +418,18 @@ try {
         $folder = Split-Path $Exe -Parent
         Write-Host "play.ps1: caches ahead (-Warm $Warm; -Warm off skips this)"
         $ahead.Clock.Restart()
+        $steps = $(if ($WarmNear -gt 0) { 3 } else { 2 })
         $shaders = @('shaders', '--progress') + @(if ($Warm -ne 'always') { '--if-new' }) + @($folder)
-        & $hle @shaders | Show-Ahead 1 2 'Translating the shaders'
+        & $hle @shaders | Show-Ahead 1 $steps 'Translating the shaders'
         $took = $ahead.Clock.Elapsed.TotalSeconds
-        & $hle warm --used --progress | Show-Ahead 2 2 'Pipelines earlier runs drew with'
+        $pipelines = @('warm', '--used', '--progress') + $(if ($WarmNear -gt 0) { @('--near', "$WarmNear", '--minutes', "$WarmMinutes") } else { @() })
+        & $hle @pipelines | Show-Ahead 2 $steps 'Pipelines earlier runs drew with'
         Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines earlier runs drew with' -Completed
         Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Completed
         # In the run's log too: how long the start waited for them.
-        Write-Output ('play.ps1: caches ahead in {0:0} s (shaders {1:0} s, pipelines {2:0} s)' -f $ahead.Clock.Elapsed.TotalSeconds, $took, ($ahead.Clock.Elapsed.TotalSeconds - $took))
+        $all = $ahead.Clock.Elapsed.TotalSeconds
+        $near = $(if ($ahead.NearAt -ge 0) { ', of them near ones {0:0} s' -f ($all - $ahead.NearAt) } else { '' })
+        Write-Output ('play.ps1: caches ahead in {0:0} s (shaders {1:0} s, pipelines {2:0} s{3})' -f $all, $took, ($all - $took), $near)
         if ($Warm -eq 'only') { Write-Host 'play.ps1: -Warm only: the title is not started'; return }
     }
     & $hle run $Exe --execute
