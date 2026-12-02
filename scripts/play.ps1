@@ -237,6 +237,16 @@ if ($Tuned) {
     # with more draws and less free RAM in the second; about 2,100 calls a second spared, three
     # views made real in the whole drive; no picture defect from it.
     $settings.HLE_SOFT_VIEWS = 'copies'
+    # The title's 6.1 GB page pool made of 256 MB sections instead of one: Windows keeps a
+    # section's views in one list under one lock, and every map and unmap of a view of that
+    # section waits while the list is walked. Five drives on this preset from the same save and
+    # route (diagnostics build): without it the title's remapping calls turned 5-15 times slower
+    # near the city in all three (up to 914 us a call, one call of the title's held up to 3.2 s,
+    # texture uploads down to a fifth) and cars whose textures had not come went missing; with it,
+    # in two, no slow period (at most 99 us a call) and no car missing. Frames in the scene the same
+    # (74.0 ms without, 71 and 74 with; p90 94 against 87 and 87), the kernel's time per ms of
+    # frame the same (1.93 without, 2.07 and 1.81 with).
+    $settings.HLE_SECTION_MB = '256'
     # A guarded texture wholly in those views, which the guard saw unwritten and the hash
     # never found changed behind it, is hashed every 32nd frame instead of every 8th (hot
     # textures and videos keep the short turn). In-run A/B on this preset with port 7 (test spot,
