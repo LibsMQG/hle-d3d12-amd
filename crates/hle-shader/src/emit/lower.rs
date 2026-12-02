@@ -5960,12 +5960,16 @@ impl<'a> Lower<'a> {
             l.operand(inst, op)
         };
         let sext16 = |l: &mut Self| l.s.m.i32(i32::from(imm.unwrap_or(0) as i16) as u32);
-        // Dword `h` of 64-bit source `k` (inline constants sign-extend).
+        // Dword `h` of 64-bit source `k` (integer inline constants sign-extend).
         let half = |l: &mut Self, k: usize, h: u8| -> Result<V, Why> {
             match src.get(k) {
                 Some(&Operand::Scalar { code, .. }) if code != NULL => {
                     let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
                     l.i32_of(v)
+                }
+                // A float one is the double, with `HLE_INLINE_F64=1` (`float64::inline_f64`).
+                Some(&Operand::Const(code @ 240..=248)) if super::inline_f64_on() => {
+                    Ok(l.s.m.i32((float64::inline_f64(code) >> (32 * u32::from(h))) as u32))
                 }
                 Some(op) if h == 0 => l.operand(inst, op),
                 Some(Operand::Const(k)) => {
@@ -9476,7 +9480,8 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A 64-bit source (a register pair; inline constants sign-extend).
+    /// A 64-bit source (a register pair; integer inline constants sign-extend, float ones are
+    /// doubles with `HLE_INLINE_F64=1`).
     fn src64(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
@@ -9497,6 +9502,10 @@ impl<'a> Lower<'a> {
             Operand::Vector { reg, .. } => pair(self, Reg::V(reg), Reg::V(reg + 1)),
             Operand::Scalar { code, .. } if code != NULL => {
                 pair(self, Reg::S(code), Reg::S(code + 1))
+            }
+            // A float one is the double, with `HLE_INLINE_F64=1` (`float64::inline_f64`).
+            Operand::Const(k @ 240..=248) if super::inline_f64_on() => {
+                Ok(self.s.m.int_const(i64t, float64::inline_f64(k) as i64))
             }
             Operand::Const(k @ 128..=208) => {
                 let x = crate::resource::inline(k).ok_or("a special operand")?;

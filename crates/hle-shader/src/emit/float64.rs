@@ -13,6 +13,16 @@
 use super::{Attr, Bin, Cast, Fields, Inst, Lower, MaskData, Operand, Reg, V, Value, Why, flags, need, pred};
 use crate::gfx10::NULL;
 
+/// The bits of the double a float inline constant (codes 240-248: 0.5, -0.5, 1.0, -1.0, 2.0,
+/// -2.0, 4.0, -4.0, 1/(2 pi)) stands for in a 64-bit operand. 1/(2 pi) is the value the hardware
+/// holds, `0x3fc45f306dc9c882` (the nearest double ends in ...883).
+pub(super) fn inline_f64(c: u8) -> u64 {
+    match c {
+        248 => 0x3FC4_5F30_6DC9_C882,
+        _ => [0.5f64, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0][usize::from(c - 240)].to_bits(),
+    }
+}
+
 impl Lower<'_> {
     /// The 64-bit float operations, if `name` is one.
     pub(super) fn valu_f64(&mut self, inst: &Inst, name: &str, guard: Option<V>) -> Option<Result<(), Why>> {
@@ -169,19 +179,7 @@ impl Lower<'_> {
             }
             Operand::Const(128) => (self.s.m.i32(0), self.s.m.i32(0)),
             Operand::Const(c @ 240..=248) => {
-                const INLINE_F64: [f64; 9] = [
-                    0.5,
-                    -0.5,
-                    1.0,
-                    -1.0,
-                    2.0,
-                    -2.0,
-                    4.0,
-                    -4.0,
-                    // 1 / (2 pi) as the hardware holds it (the nearest double ends in ...883)
-                    f64::from_bits(0x3FC4_5F30_6DC9_C882),
-                ];
-                let bits = INLINE_F64[(c - 240) as usize].to_bits();
+                let bits = inline_f64(c);
                 (self.s.m.i32(bits as u32), self.s.m.i32((bits >> 32) as u32))
             }
             // GFX10 places a 32-bit literal in the high 32 bits of a 64-bit float operand.
@@ -316,5 +314,22 @@ impl Lower<'_> {
         self.write(inst, Reg::V(reg), lo, guard);
         self.write(inst, Reg::V(reg + 1), hi, guard);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inline_f64;
+
+    /// The nine float inline constants as doubles: the float widened for 240-247, which it is
+    /// exactly, and the hardware's 1/(2 pi), one below the double nearest to it.
+    #[test]
+    fn float_inline_constants_as_doubles() {
+        for code in 240u8..=247 {
+            let float = f32::from_bits(crate::resource::inline(code).unwrap());
+            assert_eq!(inline_f64(code), f64::from(float).to_bits(), "code {code}");
+        }
+        assert_eq!(inline_f64(248), 0x3FC4_5F30_6DC9_C882);
+        assert_eq!(inline_f64(248) + 1, (1.0 / std::f64::consts::TAU).to_bits());
     }
 }

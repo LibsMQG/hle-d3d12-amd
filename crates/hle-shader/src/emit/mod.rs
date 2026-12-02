@@ -185,6 +185,33 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Whether a float inline constant (0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0, 1/(2 pi)) in a
+/// 64-bit integer operand reads as the double (`HLE_INLINE_F64=1`), as LLVM's AMDGPU backend
+/// encodes and decodes it: in the 64-bit shifts, the addend of `v_mad_u64_u32` and the 64-bit
+/// compares (`lower.rs` `src64`), and in the 64-bit sources of the scalar operations (`sop`).
+/// Off by default, as before: the vector reader zero-extends the float's bits, the scalar one
+/// puts their sign above them (`v_cmp_eq_u64 1.0` compared with `0x00000000_3f800000`). The
+/// 64-bit float operations read the double either way (`float64.rs`). Part of the translation:
+/// the shader cache keys on it.
+pub(crate) fn inline_f64_on() -> bool {
+    #[cfg(test)]
+    {
+        if let Some(on) = INLINE_F64_IN_TEST.with(std::cell::Cell::get) {
+            return on;
+        }
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HLE_INLINE_F64").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: [`inline_f64_on`] as if the switch were set (`Some(true)`) or not, on this thread
+    /// only.
+    pub(crate) static INLINE_F64_IN_TEST: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Whether a pixel shader's helper lane reads its own value where the console reads the first
 /// lane's (`lower.rs` `first_lane`); on unless `HLE_HELPER_OWN=0`. Part of the translation:
 /// the shader cache keys on it.

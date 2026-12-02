@@ -1317,6 +1317,80 @@ fn signed_64_bit_operands_sign_extend_their_literal() {
     check("s_ashr_i64", &ashr, &[([0; 4], u32::MAX)]);
 }
 
+/// A float inline constant (codes 240-248) in a 64-bit integer operand, with `HLE_INLINE_F64=1`:
+/// the double, as LLVM's AMDGPU backend encodes and decodes it, through the vector reader
+/// (`v_lshrrev_b64` by 0, `v_cmp_eq_u64`) and the scalar one (`s_mov_b64`). Off: as before, the
+/// float's bits, zero-extended by the vector reader, with their sign above them by the scalar
+/// one. Both read one table (`float64::inline_f64`, whose nine values its own test checks): a
+/// positive, a negative and the 1/(2 pi) constant here. Every case runs; the mismatches are
+/// listed before the test fails.
+#[test]
+fn float_inline_constants_in_64_bit_operands_are_doubles_with_the_switch() {
+    use super::INLINE_F64_IN_TEST;
+    let mut wrong: Vec<String> = Vec::new();
+    for on in [true, false] {
+        INLINE_F64_IN_TEST.with(|t| t.set(Some(on)));
+        // 1.0, -4.0, 1/(2 pi)
+        for code in [242u8, 247, 248] {
+            let float = crate::resource::inline(code).unwrap();
+            let double = match code {
+                248 => 0x3FC4_5F30_6DC9_C882,
+                _ => f64::from(f32::from_bits(float)).to_bits(),
+            };
+            for dword in 0..2u8 {
+                let high = dword == 1;
+                let as_double = (double >> (32 * u32::from(dword))) as u32;
+                let sign = if float >> 31 != 0 { u32::MAX } else { 0 };
+                // v_lshrrev_b64 v[5:6], 0, c (VOP3 0x300), then v0 = v5 or v6.
+                let mut vector = vop3(0x300, 5, 0x80, u16::from(code), 0x80).to_vec();
+                vector.push(vop1(0x001, 0, vgpr(5 + dword)));
+                // s_mov_b64 s[20:21], c (SOP1 4), then v0 = s20 or s21.
+                let scalar = [
+                    0xBE80_0000 | 20 << 16 | 0x04 << 8 | u32::from(code),
+                    vop1(0x001, 0, sgpr(20 + dword)),
+                ];
+                let forms = [
+                    ("v_lshrrev_b64", &vector[..], if on { as_double } else if high { 0 } else { float }),
+                    ("s_mov_b64", &scalar[..], if on { as_double } else if high { sign } else { float }),
+                ];
+                for (form, body, want) in forms {
+                    let shader = build_valu_cs(body);
+                    run_cases(&shader, &[[0; 4]], |backend, _, _, got| {
+                        if got != want {
+                            wrong.push(format!(
+                                "{backend}, switch {on}: {form} of constant {code}, dword {dword}: \
+                                 {got:#010x}, want {want:#010x}"
+                            ));
+                        }
+                    });
+                }
+            }
+        }
+        // v_cmp_eq_u64 s20, 1.0, v[1:2] (VOP3 0x0e2), then v0 = 1 where s20 is set.
+        let mut body = vop3(0x0E2, 20, 242, vgpr(1), 0x80).to_vec();
+        body.extend_from_slice(&vop3(0x101, 0, 0x80, 0x81, sgpr(20)));
+        let shader = build_valu_cs(&body);
+        // The double 1.0 equals it with the switch, the float's bits zero-extended without.
+        let cases = [
+            ([0, 0x3FF0_0000, 0, 0], u32::from(on)),
+            ([0x3F80_0000, 0, 0, 0], u32::from(!on)),
+            ([0x3F80_0000, 0x3FF0_0000, 0, 0], 0),
+        ];
+        let inputs: Vec<[u32; 4]> = cases.iter().map(|c| c.0).collect();
+        run_cases(&shader, &inputs, |backend, i, inp, got| {
+            let want = cases[i].1;
+            if got != want {
+                wrong.push(format!(
+                    "{backend}, switch {on}: v_cmp_eq_u64 1.0, {:#010x}_{:08x}: {got}, want {want}",
+                    inp[1], inp[0]
+                ));
+            }
+        });
+    }
+    INLINE_F64_IN_TEST.with(|t| t.set(None));
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 fn bfe_signed_and_unsigned_match_rdna2() {
     // v_bfe_i32 v0, v1, v2, v3 (VOP3 opcode 0x149)
