@@ -433,6 +433,33 @@ pub(crate) fn bounded_root_srvs() -> bool {
     *ON.get_or_init(|| std::env::var_os("HLE_ROOT_SRV_DIRECT").is_none())
 }
 
+/// Whether an immediate sampler's LOD bias is clamped into D3D12's static-sampler range,
+/// `[-16, 15.99]`, when its pipeline's root signature is made (`HLE_SAMPLER_BIAS_CLAMP=1`; off
+/// by default: the bias as the console's sampler words give it). The console's field is a
+/// signed fixed-point number of 6.8 bits, `[-32, 31.996]` (the translator's `sampler.rs`); the
+/// host refuses a root signature with a bias outside its own range ("root signature: ..." and
+/// "host root signature refused" in the log), and the pipeline is not made.
+pub(crate) fn sampler_bias_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HLE_SAMPLER_BIAS_CLAMP").is_some_and(|v| v == "1"))
+}
+
+/// The LOD bias of an immediate sampler as its host static sampler takes it: as it is, or with
+/// `clamp` ([`sampler_bias_clamp`]) within `D3D12_MIP_LOD_BIAS_MIN..=D3D12_MIP_LOD_BIAS_MAX` (a
+/// NaN, which the fixed-point field cannot give, as 0).
+fn host_lod_bias(bias: f32, clamp: bool) -> f32 {
+    if !clamp {
+        bias
+    } else if bias.is_nan() {
+        0.0
+    } else {
+        bias.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
+    }
+}
+
+/// Since the start: immediate samplers whose LOD bias [`host_lod_bias`] clamped.
+static BIASES_CLAMPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One stage of a host pipeline and where its bindings go.
 pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
@@ -652,12 +679,25 @@ impl HostPipeline {
                 }
             }
             for (n, s) in t.static_samplers.iter().enumerate() {
+                let bias = host_lod_bias(s.mip_lod_bias, sampler_bias_clamp());
+                if bias != s.mip_lod_bias {
+                    let times = BIASES_CLAMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if times <= 8 || times.is_power_of_two() {
+                        tracing::info!(
+                            times,
+                            bias = s.mip_lod_bias,
+                            clamped = bias,
+                            ?shaders,
+                            "an immediate sampler's LOD bias clamped to the host's range (HLE_SAMPLER_BIAS_CLAMP=1)"
+                        );
+                    }
+                }
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter_for_host(aniso_point_mip_supported) as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
                     AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
                     AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
-                    MipLODBias: s.mip_lod_bias,
+                    MipLODBias: bias,
                     MaxAnisotropy: s.max_anisotropy,
                     ComparisonFunc: D3D12_COMPARISON_FUNC(s.comparison as i32),
                     BorderColor: D3D12_STATIC_BORDER_COLOR(s.border as i32),
@@ -1658,5 +1698,68 @@ mod tests {
             element(DXGI_FORMAT_R32_FLOAT, D3D12_APPEND_ALIGNED_ELEMENT),
         ];
         let _ = offsets(&inputs);
+    }
+
+    /// An immediate sampler's LOD bias (the low 14 bits of its word 2, signed 6.8 fixed point)
+    /// outside D3D12's static-sampler range is clamped into it with `HLE_SAMPLER_BIAS_CLAMP=1`
+    /// and kept as it is without. The host refuses a root signature with such a bias as it is,
+    /// and takes it clamped.
+    #[test]
+    fn immediate_sampler_lod_biases_are_clamped_to_the_host_range_with_the_switch() {
+        use hle_shader::emit::StaticSampler;
+        for (raw, clamped) in [
+            (0x2000, -16.0),          // -32
+            (0x2800, -16.0),          // -24
+            (0x3000, -16.0),          // -16
+            (0x3E80, -1.5),           // a bias the title's immediate samplers have
+            (0x0080, 0.5),
+            (0x0FFD, 4093.0 / 256.0), // 15.988
+            (0x0FFE, 15.99),          // 15.992
+            (0x1800, 15.99),          // 24
+            (0x1FFF, 15.99),          // 31.996
+        ] {
+            let bias = StaticSampler::from_words([0, 0, raw, 0]).mip_lod_bias;
+            assert_eq!(host_lod_bias(bias, true), clamped, "bias word {raw:#06x}");
+            assert_eq!(host_lod_bias(bias, false).to_bits(), bias.to_bits(), "bias word {raw:#06x}");
+        }
+        assert_eq!(host_lod_bias(f32::NAN, true), 0.0);
+        // A root signature of one static sampler with this bias, serialized.
+        let serializes = |bias: f32| {
+            let sampler = D3D12_STATIC_SAMPLER_DESC {
+                Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
+                AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                MipLODBias: bias,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D12_COMPARISON_FUNC_LESS_EQUAL,
+                BorderColor: D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
+                MinLOD: 0.0,
+                MaxLOD: 15.0,
+                ShaderRegister: 0,
+                RegisterSpace: SAMPLER_SPACE,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            };
+            let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+                Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+                Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+                    Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                        NumParameters: 0,
+                        pParameters: std::ptr::null(),
+                        NumStaticSamplers: 1,
+                        pStaticSamplers: &sampler,
+                        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+                    },
+                },
+            };
+            let mut blob = None;
+            // SAFETY: the description points at live data; the blob is released unread.
+            unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, None) }.is_ok()
+        };
+        for bias in [-24.0, -16.5, 16.0, 24.0] {
+            assert!(!serializes(bias), "{bias} as it is");
+            assert!(serializes(host_lod_bias(bias, true)), "{bias} clamped");
+        }
+        assert!(serializes(-1.5));
     }
 }
