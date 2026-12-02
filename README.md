@@ -394,10 +394,24 @@ scripts\play.ps1 -Tuned -Exe <your copy's executable> -FidelityFX D:\amd-fidelit
   becomes AMD's frame generation proxy, which shows a generated frame between two of the title's.
   It raises the frames shown, not the title's frame rate, and holds a frame back, so input
   latency grows by about one of the title's frames. The interface is interpolated with the scene.
+  While frames are generated the window's caption adds "N FPS shown (R real + G generated)" (the
+  "FPS" field before it stays the title's own frames) and the panel (`HLE_PANEL=1`, F3, diagnostics
+  builds) shows the same split.
 
 The frame here is limited by the CPU thread that submits the title's work, not by the card (see
 [Results](#results-at-a-glance)): a smaller render size frees card time but is not expected to
-raise the frame rate much.
+raise the frame rate much. Measured on the PC above, standing in the usual test spot, diagnostics
+build, the caches made ahead first:
+
+| | Frame time (median) | Frames shown a second | Notes |
+|---|---|---|---|
+| `-Fsr quality` (FSR 4.1.2, 2560x1440 to 3840x2160) | 46-52 ms (about 48) | about 21 | the card about 70 % busy, as with the title's own upscaler at the same size; picture sharp, no trails |
+| `-Fsr performance -FrameGen`, generation on and off in turns of 20 s in one run | on: 47.3-48.5 ms, off: 46.9-48.6 ms | on: about 40, off: about 20 | the title's frames the same both ways; frame generation 3.1.6 on this card |
+
+The first start after a driver install (or after AMD's software was installed) found the driver's
+shader cache empty: pipelines were compiled while playing and frames took 300-500 ms. If that
+happens, set aside `<cache>\pipelines\warm-done.txt` and start again: `play.ps1` then makes
+them before the title starts.
 
 ## License
 

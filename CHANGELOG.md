@@ -22,7 +22,13 @@ that may stay black (a black screen was reported with an earlier community
 build's frame generation); an upscaling that fails on the host is an error in
 the log. On an RX 7000 card AMD's DLL offered FSR 4.1.2, 3.1.6 and 2.3.4 and
 picked 4.1.2 by default (a community report's log, an RX 7600). Nothing
-changes without the switches. Not yet measured in the title.
+changes without the switches. Measured in the title (standing, diagnostics
+build): `-Fsr quality` with FSR 4.1.2 at about 48 ms a frame, as with the
+title's own upscaler (the frame is the CPU's); `-Fsr performance -FrameGen`
+with frame generation 3.1.6 on and off in turns in one run: the title's frames
+the same (47-48 ms), about 40 frames shown a second against 20. The window's
+caption and the panel show the frames shown, real and generated, while frames
+are generated.
 
 ## The pipelines known to take long, made first (2026-12-02)
 
