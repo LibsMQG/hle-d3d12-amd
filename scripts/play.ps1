@@ -60,6 +60,16 @@
 #               latency; HLE_FIDELITYFX_FRAMEGEN
 # -FidelityFX   the folder with AMD's FidelityFX DLLs for PC (HLE_FIDELITYFX_DIR; or
 #               fidelityfx_dir in hle.toml)
+# -Console      the console model the title starts as: series-x, the full-size one (the default),
+#               or series-s, the smaller one (a 1080p picture from a 720p scene and smaller memory
+#               budgets; README.md, "The console model"). The smaller one needs AMD's DLLs
+#               (-FidelityFX): the title upscales with FidelityFX there, and without them its own
+#               console build of it runs, which drew a black world on other PCs. There -Fsr native
+#               and HLE_OUTPUT above 1920x1080 are
+#               refused (a scene above 720p is past the title's memory budgets: it stops),
+#               HLE_RENDER_SCALE is left out (it scales the title's own upscaler, not used there),
+#               -FrameGen brings -Fsr quality (the scale the title has there anyway), and the card
+#               keeps 1536 MB for render targets in place of 3072 (HLE_CARD_ROOM_FOR_TARGETS_MB)
 # -List         only print the settings this line would start with, and stop
 # -More         other settings: -More @{HLE_PANEL='1'}; from `powershell -File`, where a hashtable
 #               cannot be written, a string does the same: -More "HLE_PANEL=1;HLE_INPLACE_MB=768"
@@ -86,7 +96,8 @@ param(
     [string]$FsrVersion = '',
     [switch]$FrameGen,
     [string]$FidelityFX = '',
-    [object]$More = @{}
+    [object]$More = @{},
+    [ValidateSet('series-x', 'series-s')][string]$Console = 'series-x'
 )
 # -More as a string ("K=V;K=V", or the text of a hashtable, @{K='V'; K='V'}): `powershell -File`
 # hands every argument over as text.
@@ -134,6 +145,15 @@ if ($SkipMovies) { $settings.HLE_SKIP_BINK = $(if ($SkipMovies -eq 'all') { 'all
 # Light frames at up to 60 a second (the title's own limiter let through for them, its
 # simulation's shortest step following): -Safe and -Fps off leave the title's 30.
 if ($Fps -ne 'off' -and -not ($Safe -and -not $PSBoundParameters.ContainsKey('Fps'))) { $settings.HLE_FPS = $Fps }
+# The console model (-Console).
+$consoleModel = $Console
+$smaller = $consoleModel -eq 'series-s'
+# There the title upscales with FidelityFX anyway, at 2/3 (the quality mode), and frame generation
+# goes with -Fsr only: -FrameGen brings -Fsr quality.
+if ($smaller -and $FrameGen -and -not $Fsr) {
+    $Fsr = 'quality'
+    Write-Host 'play.ps1: -FrameGen on the smaller console model: with -Fsr quality, the scale the title has there anyway'
+}
 # AMD FidelityFX (off by default; README.md, "AMD FidelityFX").
 if ($Fsr) { $settings.HLE_FSR = $Fsr }
 if ($FsrVersion) { $settings.HLE_FIDELITYFX_UPSCALER = $FsrVersion }
@@ -375,11 +395,68 @@ if ($Tuned) {
     $settings.HLE_CCD = 'near'
 }
 foreach ($k in $More.Keys) { $settings[($k -replace '^VICTORY_', 'HLE_')] = ([string]$More[$k] -replace 'VICTORY_', 'HLE_') }
+# The smaller console model's limits, with -More's settings in: what cannot run there stops the
+# start, saying why; what does nothing there is left out.
+if ($smaller) {
+    $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    # AMD's DLLs for PC, found as the start finds them: -FidelityFX, HLE_FIDELITYFX_DIR, then
+    # fidelityfx_dir in the config file (HLE_CONFIG, else hle.toml, or the old victory.toml); their
+    # upscaler signed by AMD, in a folder outside any repository (hle-core's policy).
+    $ffx = $settings.HLE_FIDELITYFX_DIR
+    if (-not $ffx) { $ffx = $env:HLE_FIDELITYFX_DIR }
+    if (-not $ffx) {
+        $config = $(if ($env:HLE_CONFIG) { $env:HLE_CONFIG } elseif (Test-Path (Join-Path $repo 'hle.toml')) { 'hle.toml' } else { 'victory.toml' })
+        if (-not [IO.Path]::IsPathRooted($config)) { $config = Join-Path $repo $config }
+        $entry = $(if (Test-Path -LiteralPath $config) { Select-String -LiteralPath $config -Pattern '^\s*fidelityfx_dir\s*=\s*(["''])(?<dir>.*?)\1' | Select-Object -First 1 })
+        if ($entry) {
+            $ffx = $entry.Matches[0].Groups['dir'].Value
+            if ($entry.Matches[0].Groups[1].Value -eq '"') { $ffx = $ffx -replace '\\\\', '\' }
+        }
+    }
+    $missing = ''
+    if (-not $ffx) {
+        $missing = 'no folder is named (-FidelityFX, HLE_FIDELITYFX_DIR or fidelityfx_dir in hle.toml)'
+    } else {
+        if (-not [IO.Path]::IsPathRooted($ffx)) { $ffx = Join-Path $repo $ffx }
+        $dll = Join-Path $ffx 'amd_fidelityfx_upscaler_dx12.dll'
+        if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+            $missing = "no amd_fidelityfx_upscaler_dx12.dll in $ffx"
+        } else {
+            $inside = ''
+            for ($at = (Resolve-Path -LiteralPath $ffx).Path; $at; $at = Split-Path $at -Parent) {
+                if (Test-Path -LiteralPath (Join-Path $at '.hle-root') -PathType Leaf) { $inside = $at; break }
+            }
+            $sign = Get-AuthenticodeSignature -LiteralPath $dll
+            if ($inside) { $missing = "$ffx is inside the repository $inside, where the start does not use it" }
+            elseif ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notlike '*Advanced Micro Devices*') { $missing = "$dll does not carry AMD's signature (Windows says $($sign.Status) of it)" }
+        }
+    }
+    if ($missing) {
+        Write-Host "play.ps1: the smaller console model needs AMD's FidelityFX DLLs for PC (README.md, ""AMD FidelityFX""): $missing. The title upscales with FidelityFX there, and without them its own console build of it runs, which drew a black world on other PCs. Not started."
+        return
+    }
+    if ($settings.HLE_FSR -eq 'native') {
+        Write-Host 'play.ps1: -Fsr native on the smaller console model: its scene would be 1080p, past the 720p the title''s memory budgets there are made for (it stops); quality, balanced or performance. Not started.'
+        return
+    }
+    if ($settings.HLE_OUTPUT -match '^\s*(\d+)\s*[xX]\s*(\d+)\s*$' -and ([int]$Matches[1] -gt 1920 -or [int]$Matches[2] -gt 1080)) {
+        Write-Host "play.ps1: HLE_OUTPUT=$($settings.HLE_OUTPUT) on the smaller console model: above 1920x1080 its scene passes the 720p the title's memory budgets there are made for (it stops). Not started."
+        return
+    }
+    if ($settings.ContainsKey('HLE_RENDER_SCALE')) {
+        Write-Host 'play.ps1: HLE_RENDER_SCALE does nothing on the smaller console model (it scales the title''s own upscaler; FidelityFX upscales there): left out'
+        $settings.Remove('HLE_RENDER_SCALE')
+    }
+    # Its render targets are smaller (a 720p scene, a 1080p picture): half the room the card keeps
+    # for them (3072 MB otherwise), as two other projects' settings for it have.
+    if (-not $settings.ContainsKey('HLE_CARD_ROOM_FOR_TARGETS_MB')) { $settings.HLE_CARD_ROOM_FOR_TARGETS_MB = '1536' }
+}
 
 # What this start runs with, one line, so a log or a terminal shows which preset it was.
 $names = @(); if ($RX7900XTX) { $names += 'RX7900XTX' } elseif ($Tuned) { $names += "Tuned for $machine" }; if ($Safe) { $names += 'Safe' }; if ($RayTracing) { $names += 'RayTracing' }
 if ($Fsr) { $names += "FSR $Fsr" }; if ($FrameGen) { $names += 'FrameGen' }
 if ($names.Count -eq 0) { $names = @('base') }
+if ($PSBoundParameters.ContainsKey('Console')) { $names += "console $consoleModel" }
 $line = ($settings.Keys | Sort-Object | ForEach-Object { "$($_ -replace '^HLE_', '')=$($settings[$_])" }) -join ' '
 Write-Host "play.ps1 [$($names -join ' + ')] $Build, $($settings.Count) settings: $line"
 # A PC of 20 GB of RAM or less (docs/requirements.md): the layer puts the windows in the card's
@@ -524,5 +601,5 @@ try {
         Write-Output ('play.ps1: caches ahead in {0:0} s (shaders {1:0} s, pipelines {2:0} s{3})' -f $all, $took, ($all - $took), $of)
         if ($Warm -eq 'only') { Write-Host 'play.ps1: -Warm only: the title is not started'; return }
     }
-    & $hle run $Exe --execute
+    & $hle run $Exe --console $consoleModel --execute
 } finally { Pop-Location }

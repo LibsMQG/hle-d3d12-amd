@@ -441,6 +441,42 @@ shader cache empty: pipelines were compiled while playing and frames took 300-50
 happens, set aside `<cache>\pipelines\warm-done.txt` and start again: `play.ps1` then makes
 them before the title starts.
 
+### The console model (optional)
+
+The title can start as the full-size console model (`series-x`, the default, which every other
+number in this README was measured with) or as the smaller one (`series-s`): a 1080p picture from
+a 720p scene, with the smaller model's memory budgets. The model is picked at the start only.
+
+```powershell
+scripts\play.ps1 -Tuned -Exe <your copy's executable> -FidelityFX D:\amd-fidelityfx -Console series-s
+```
+
+- `-Console series-x|series-s` (`hle run --console`).
+- The smaller model needs AMD's DLLs (above: `-FidelityFX` or `fidelityfx_dir`): the title
+  upscales with FidelityFX there, and without them its own console build of it runs, which drew
+  a black world on other PCs. `play.ps1` does not start it without them, nor with `-Fsr native`
+  or `HLE_OUTPUT` above 1920x1080 (a scene above 720p is past the title's memory budgets there).
+  `HLE_RENDER_SCALE` does nothing there and is left out; `-FrameGen` brings `-Fsr quality`.
+
+Measured on the PC above, diagnostics build, the same build for both models, the caches made
+ahead first, standing in the usual test spot for 8 minutes:
+
+| | Full-size | Smaller |
+|---|---|---|
+| Frame time (median) | 40 ms | 38 ms |
+| The submitting thread's work a frame (median) | 35.8 ms | 33.6 ms |
+| Private memory at the peak | 30,229 MB | 24,153 MB |
+| Card memory in use at the end | 14,105 MB | 11,222 MB |
+
+- It is not a speed setting here: the frame is limited by the CPU thread that submits the title's
+  work (above), and a smaller scene frees the card, not that thread.
+- Standing, it takes less memory. In a first short drive (under 4 minutes) the smaller model
+  already took 32,404 MB of private memory, a little below two full-size drives (about 34,700 MB
+  at the same minute, other builds): how much it saves while driving, or on a PC with less RAM or
+  card memory, is not measured yet.
+- With `-FrameGen` on the smaller model, subtitles in a scene were seen broken (the interface is
+  interpolated with the scene, above).
+
 ## License
 
 GPL-3.0-or-later, the license of the project this one is a modified version of. See
