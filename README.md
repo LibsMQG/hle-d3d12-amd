@@ -215,8 +215,8 @@ window's Paths page makes the shortcut too). It has four pages:
 - Play: what is ready; how much is made ahead of the start, a preset with what it makes and how
   long it takes (Base, the experimental Near 5 and Near 20, or Off), its bars shown live, and
   Update preload, which makes only what is missing of it and does not start the title; and Start;
-- Graphics: the output size, FSR and frame generation, ray tracing, light frames and the window
-  mode;
+- Graphics: the console model (full-size or smaller, "The console model" below), the output size,
+  FSR and frame generation, ray tracing, light frames and the window mode;
 - Paths: your copy, `hle.toml`, AMD's DLLs, the build and the preset, each found by itself unless
   you pick one, and each checked: the executable is the one the title's manifest beside it names
   (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a console title's;
@@ -457,6 +457,9 @@ scripts\play.ps1 -Tuned -Exe <your copy's executable> -FidelityFX D:\amd-fidelit
   a black world on other PCs. `play.ps1` does not start it without them, nor with `-Fsr native`
   or `HLE_OUTPUT` above 1920x1080 (a scene above 720p is past the title's memory budgets there).
   `HLE_RENDER_SCALE` does nothing there and is left out; `-FrameGen` brings `-Fsr quality`.
+- In the start window (above) it is the first choice of Graphics, Console model. On the smaller
+  model the window names the AMD DLLs it found even with FSR off, takes the screen's size as at
+  most 1920x1080, and its Start waits, saying why, while one of the limits above is not met.
 
 Measured on the PC above, diagnostics build, the same build for both models, the caches made
 ahead first, standing in the usual test spot for 8 minutes:

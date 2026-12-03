@@ -5,6 +5,23 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The smaller console model, picked at the start (2026-12-03)
+
+`scripts\play.ps1 -Console series-x|series-s` starts the title as the full-size
+console model (`series-x`, the default, as `hle run` has it: without `-Console`
+the start is as before) or as the smaller one (`series-s`), a 1080p picture
+from a 720p scene with that model's memory budgets (`hle run --console`). The
+start window has it as the first choice of its Graphics page. The smaller model
+needs AMD's DLLs, signed by AMD and outside the repository, as the title
+upscales with FidelityFX there: `play.ps1` does not start it without them, nor
+with `-Fsr native` or `HLE_OUTPUT` above 1920x1080 (a scene above 720p is past
+the title's memory budgets there), and the window's Start waits for the same,
+saying why. There `HLE_RENDER_SCALE` is left out, `HLE_CARD_ROOM_FOR_TARGETS_MB`
+is 1536 unless set, and `-FrameGen` brings `-Fsr quality`. Measured standing,
+the same build for both: not faster (38 ms a frame against 40) and less memory
+(24,153 MB of private memory at the peak against 30,229). README.md, "The
+console model", has the rest.
+
 ## A window to choose how the title starts (2026-12-02)
 
 `launcher.cmd` (`scripts\launcher.ps1`) opens a dark window of four pages.

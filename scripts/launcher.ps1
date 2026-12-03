@@ -18,14 +18,14 @@
 #   -Plan -Log <file>        what is missing of the caches made ahead, counted and not made
 #                            (play.ps1 -WarmPlan, when this play.ps1 has it), written to that file
 # Pages: Play (what is ready, the shaders and pipelines made ahead by a preset with their bars live,
-# Start), Graphics (the picture, AMD FidelityFX, ray tracing), Paths (your copy, hle.toml, AMD's
-# DLLs, the build and the preset, each found by itself unless one is picked, and each checked to be
-# what it should: the title's executable, a valid hle.toml, AMD's DLLs signed by AMD) and Output
-# (what the start prints, as it prints it; it opens no console window). Every choice is a switch
-# of scripts\play.ps1 (docs/tuning.md says what each one measured): the window only keeps them and
-# starts play.ps1 with them. They take effect at the start, as each changes how the title starts,
-# but for the window mode (Alt+Enter or F11 in game) and the numbers panel (F3). Nothing is
-# downloaded.
+# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing), Paths (your
+# copy, hle.toml, AMD's DLLs, the build and the preset, each found by itself unless one is picked,
+# and each checked to be what it should: the title's executable, a valid hle.toml, AMD's DLLs
+# signed by AMD) and Output (what the start prints, as it prints it; it opens no console window).
+# Every choice is a switch of scripts\play.ps1 (docs/tuning.md says what each one measured): the
+# window only keeps them and starts play.ps1 with them. They take effect at the start, as each
+# changes how the title starts, but for the window mode (Alt+Enter or F11 in game) and the numbers
+# panel (F3). Nothing is downloaded.
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [string]$Settings = '',
@@ -58,6 +58,7 @@ $options = [ordered]@{
     Build       = @(@('auto', 'found by itself'), @('diag', 'diag (the measurement build)'), @('release', 'release'))
     Preset      = @(@('auto', 'found by itself'), @('RX7900XTX', 'RX7900XTX (the measured values)'),
         @('Tuned', 'Tuned (sized to this PC)'), @('Safe', 'Safe (without the newer ways)'), @('base', 'none (the base line)'))
+    Console     = @(@('series-x', 'full-size (series-x)'), @('series-s', 'smaller (series-s)'))
     Output      = @(@('title', "the title's own (3840x2160)"), @('screen', "the screen's size"), @('2560x1440', '2560x1440'),
         @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
     RenderScale = @(@('title', "the title's own (2/3)"), @('1.0', '1.0'), @('0.85', '0.85'), @('0.75', '0.75'),
@@ -111,6 +112,7 @@ $help = @{
     FidelityFX  = "The folder with AMD's FidelityFX DLLs for PC, for FSR and frame generation (README.md, AMD FidelityFX). Found by itself: HLE_FIDELITYFX_DIR, fidelityfx_dir in hle.toml, or a folder of them next to the repository folder or in %LOCALAPPDATA%\hle\fidelityfx. The program loads them only signed by AMD."
     Build       = 'diag: target\diag\hle.exe, the build every number in the README is of. release: target\release\hle.exe. Found by itself: diag if it is built, else release. Either is built first (start.cmd once, or README.md, How to run it).'
     Preset      = 'The measured switches (docs/tuning.md). RX7900XTX: the exact values of the reference PC (RX 7900 XTX 24 GB, a 12-core Ryzen, 32 GB). Tuned: the same switches sized to this PC (not tested as such). Safe: without the newer, faster ways, the first thing to try when something is wrong. Found by itself: RX7900XTX on a PC like the reference one, else Tuned, as scripts\setup.ps1 picks it.'
+    Console     = "The console model the title starts as (play.ps1 -Console; README.md, The console model). Full-size: the default, the one every number here was measured with. Smaller: a 1080p picture from a 720p scene, with that model's memory budgets. It needs AMD's DLLs (Paths), signed by AMD and outside the repository, as the title upscales with FidelityFX there; Start waits for them, for an upscaling other than FSR native and for a resolution of at most 1920x1080 (the screen's size is at most that there). The render scale does nothing there; frame generation brings FSR quality. Measured standing, the same build for both: not faster (38 ms a frame against 40: the CPU's submitting thread is the limit) and less memory (24,153 MB private at the peak against 30,229; 11,222 MB of the card against 14,105); a first short drive already took 32,404 MB. With frame generation on it, subtitles were seen broken."
     Output      = "The size the title renders and lays out its picture for (HLE_OUTPUT), in place of its own 3840x2160; the window stretches it to the screen. The screen's size: the largest of the title's sizes that fits this screen. At the start: the title makes its back buffers at that size. Not measured on this tree."
     RenderScale = "The title's own upscaler's render scale (HLE_RENDER_SCALE), in place of its 2/3; tried at 1.0 only. With FSR the title does not use it. Not measured."
     Window      = 'Borderless fullscreen or a window. This PC''s setting: as play.ps1 reads it from the environment (borderless unless HLE_FULLSCREEN is 0); the other two hold over it. Alt+Enter or F11 switch it in game at any time.'
@@ -258,6 +260,9 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
         'Tuned' { $a.Tuned = $true }
         'Safe' { $a.Safe = $true }
     }
+    # The full-size console model is play.ps1's own: only the smaller one is named.
+    $smaller = $S.Console -eq 'series-s'
+    if ($smaller) { $a.Console = 'series-s' }
     if ($S.RayTracing -eq 'on') { $a.RayTracing = $true }
     if ($S.Window -eq 'window') { $a.Windowed = $true }
     if ($S.Fps -ne 'preset') { $a.Fps = $S.Fps }
@@ -265,6 +270,10 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.Fsr -ne 'off') {
         $a.Fsr = $S.Fsr
         if ($S.FsrVersion -ne 'dll') { $a.FsrVersion = $S.FsrVersion }
+    }
+    # Frame generation and AMD's DLLs with FSR; on the smaller console model with FSR off too: the
+    # title upscales with FidelityFX there, and play.ps1 brings FSR quality with frame generation.
+    if ($S.Fsr -ne 'off' -or $smaller) {
         if ($S.FrameGen -eq 'on') { $a.FrameGen = $true }
         # The program reads HLE_FIDELITYFX_DIR and hle.toml itself; a folder picked or found here is named.
         $ffx = Find-FidelityFX $S
@@ -280,6 +289,10 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     }
     $more = @{}
     $output = $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output })
+    # The smaller console model's own picture is 1920x1080; above it, its scene passes the 720p its
+    # memory budgets are made for, and play.ps1 does not start it. The screen's size is at most
+    # 1920x1080 there.
+    if ($smaller -and $S.Output -eq 'screen' -and @('3840x2160', '2560x1440') -contains $output) { $output = '1920x1080' }
     if ($output -ne 'title' -and $output -ne '3840x2160') { $more.HLE_OUTPUT = $output }
     if ($S.RenderScale -ne 'title') { $more.HLE_RENDER_SCALE = $S.RenderScale }
     if ($S.PcControls -eq 'on') { $more.HLE_PC_CONTROLS = '1' }
@@ -449,6 +462,41 @@ function Test-FidelityFX([string]$Path) {
     New-Check $(if ($generation) { 'ok' } else { 'warn' }) "$($dlls.Count) DLLs, all signed by AMD$(if (-not $generation) { '; no frame generation one among them' })."
 }
 
+# What keeps the smaller console model from starting, as scripts\play.ps1 checks it: $null, or
+# @{ Wait = what Start waits for; Hint = the same, short }. AMD's DLLs, signed by AMD and in a
+# folder outside any copy of the repository (the title upscales with FidelityFX there); no FSR
+# native and no output above 1920x1080 (its scene would pass the 720p its memory budgets are made
+# for). Nothing on the full-size model.
+function Get-SmallerStop($S) {
+    if ($S.Console -ne 'series-s') { return $null }
+    $ffx = (Find-FidelityFX $S).Path
+    if (-not $ffx) {
+        return @{ Hint = "Start waits for AMD's DLLs (Paths)."; Wait = "AMD's DLLs, which the smaller console model needs (Paths)" }
+    }
+    $check = Test-FidelityFX $ffx
+    if ($check.Level -eq 'bad') {
+        return @{ Hint = "AMD's DLLs refused: see Paths."; Wait = "AMD's DLLs, which the smaller console model needs ($($check.Text))" }
+    }
+    for ($at = [IO.Path]::GetFullPath($ffx); $at; $at = Split-Path $at -Parent) {
+        if (Test-Path -LiteralPath (Join-Path $at '.hle-root') -PathType Leaf) {
+            return @{ Hint = "AMD's DLLs inside the repository."; Wait = "AMD's DLLs outside the repository ($ffx is in $at; the program refuses that)" }
+        }
+    }
+    $more = (Get-PlayArgs $S $false).More
+    if ($S.Fsr -eq 'native' -or ($more -and $more.HLE_FSR -eq 'native')) {
+        return @{ Hint = 'Start waits: not with FSR native.'
+            Wait = "an upscaling other than FSR native, which would make the smaller console model's scene 1080p, past its memory budgets"
+        }
+    }
+    $size = $(if ($more) { $more.HLE_OUTPUT })
+    if ($size -match '^\s*(\d+)\s*[xX]\s*(\d+)\s*$' -and ([int]$Matches[1] -gt 1920 -or [int]$Matches[2] -gt 1080)) {
+        return @{ Hint = 'Start waits: at most 1920x1080.'
+            Wait = "a resolution of at most 1920x1080 (not $size): above it the smaller console model's scene passes 720p, past its memory budgets"
+        }
+    }
+    $null
+}
+
 # What would keep a choice from doing what it says, said before the start.
 function Get-Warnings($S) {
     $w = @()
@@ -459,13 +507,21 @@ function Get-Warnings($S) {
     if ($settings.Level -eq 'bad') { $w += "Settings file: $($settings.Text)" }
     $build = Resolve-Build $S
     if (-not (Test-Path (Join-Path $repo "target\$build\hle.exe"))) { $w += "No target\$build\hle.exe yet: build it first (start.cmd once, or README.md)." }
-    if ($S.Fsr -ne 'off') {
-        $ffx = Test-FidelityFX (Find-FidelityFX $S).Path
-        if ($ffx.Level -ne 'ok') { $w += "AMD's DLLs: $($ffx.Text)" }
+    $smaller = $S.Console -eq 'series-s'
+    $stop = Get-SmallerStop $S
+    if ($stop) { $w += "Smaller console model: Start waits for $($stop.Wait)." }
+    if ($S.Fsr -ne 'off' -or $smaller) {
+        $ffxPath = (Find-FidelityFX $S).Path
+        $ffx = Test-FidelityFX $ffxPath
+        # On the smaller model a folder missing or refused is what Start waits for, said above.
+        if ($ffx.Level -ne 'ok' -and -not ($smaller -and ($ffx.Level -eq 'bad' -or -not $ffxPath))) { $w += "AMD's DLLs: $($ffx.Text)" }
     }
+    if ($smaller -and $S.RenderScale -ne 'title') { $w += 'Render scale: it does nothing on the smaller console model, and play.ps1 leaves it out.' }
     if ($S.FrameGen -eq 'on') {
-        if ($S.Fsr -eq 'off') { $w += 'Frame generation needs FSR: without it, it stays off.' }
+        if ($S.Fsr -eq 'off' -and -not $smaller) { $w += 'Frame generation needs FSR: without it, it stays off.' }
         else { $w += 'Frame generation: never together with AFMF in AMD Software.' }
+        if ($smaller -and $S.Fsr -eq 'off') { $w += 'Frame generation on the smaller console model brings FSR quality, the scale the title has there anyway.' }
+        if ($smaller) { $w += 'Frame generation on the smaller console model: subtitles were seen broken in one run.' }
     }
     if ($S.RayTracing -eq 'on') { $w += 'Ray tracing: about a third slower.' }
     if ($warmPresets[$S.WarmPreset].Mark -eq 'experimental') { $w += "$($warmPresets[$S.WarmPreset].Name) is experimental: the near pipelines are being measured." }
@@ -940,6 +996,8 @@ function Update-View {
     $exeCheck = Test-TitleExe $exe.Path (Get-ConfigValue $config 'game_dir')
     $configCheck = Test-Config $(if ($S.Config) { $S.Config } else { $config })
     $ffxCheck = Test-FidelityFX $ffx.Path
+    # The smaller console model needs them with FSR off too (Get-SmallerStop).
+    if ($S.Console -eq 'series-s' -and -not $ffx.Path) { $ffxCheck = New-Check 'bad' 'Not found: the smaller console model needs them (README.md, AMD FidelityFX).' }
     # Play: what is ready.
     Set-Fact 'Exe' $(if ($exe.Path) { "$(Split-Path $exe.Path -Leaf): $($exeCheck.Text)" } else { $exeCheck.Text }) (Get-LevelColor $exeCheck.Level)
     Set-Fact 'Config' $(if ($config) { "$(Split-Path $config -Leaf): $($configCheck.Text)" } else { $configCheck.Text }) (Get-LevelColor $configCheck.Level)
@@ -951,12 +1009,16 @@ function Update-View {
     $card = (@($pc.Cards | Select-Object -First 1) -join '') -replace '^(AMD Radeon|NVIDIA GeForce|Intel\(R\)) ', ''
     Set-Fact 'Pc' ('{0}, {1} threads, {2} GB, {3}' -f $card, $pc.Threads, $pc.RamGB, $screen) $c.Text
     # Graphics: the hints that depend on other choices.
-    $hints['Output'].Text = "This screen: $screen."
+    $smaller = $S.Console -eq 'series-s'
+    $stop = Get-SmallerStop $S
+    $hints['Console'].Text = $(if ($stop) { $stop.Hint } elseif ($smaller) { 'A 1080p picture from a 720p scene.' } else { 'Every number here was measured on it.' })
+    $hints['Console'].ForeColor = $(if ($stop) { $c.Bad } else { $c.Muted })
+    $hints['Output'].Text = $(if ($smaller) { "The title's own here: 1920x1080, the most." } else { "This screen: $screen." })
     $hints['Fsr'].Text = $(if ($ffx.Path) { "AMD's DLLs: $($ffxCheck.Text)" } else { "AMD's DLLs not found: see Paths." })
-    $hints['Fsr'].ForeColor = $(if ($S.Fsr -eq 'off') { $c.Muted } elseif ($ffx.Path) { Get-LevelColor $ffxCheck.Level } else { $c.Warn })
-    $hints['FrameGen'].Text = $(if ($S.Fsr -eq 'off') { 'Needs FSR: off without it.' } else { 'Never together with AFMF in AMD Software.' })
-    $hints['FrameGen'].ForeColor = $(if ($S.FrameGen -eq 'on' -and $S.Fsr -eq 'off') { $c.Warn } else { $c.Muted })
-    $hints['RenderScale'].Text = $(if ($S.Fsr -eq 'off') { "The title's own upscaler; tried at 1.0 only." } else { 'Not used with FSR.' })
+    $hints['Fsr'].ForeColor = $(if ($S.Fsr -eq 'off' -and -not $smaller) { $c.Muted } elseif ($ffx.Path) { Get-LevelColor $ffxCheck.Level } else { $c.Warn })
+    $hints['FrameGen'].Text = $(if ($S.Fsr -ne 'off') { 'Never together with AFMF in AMD Software.' } elseif ($smaller) { 'With FSR quality on the smaller model.' } else { 'Needs FSR: off without it.' })
+    $hints['FrameGen'].ForeColor = $(if ($S.FrameGen -eq 'on' -and $S.Fsr -eq 'off' -and -not $smaller) { $c.Warn } else { $c.Muted })
+    $hints['RenderScale'].Text = $(if ($smaller) { 'Not used on the smaller model.' } elseif ($S.Fsr -eq 'off') { "The title's own upscaler; tried at 1.0 only." } else { 'Not used with FSR.' })
     foreach ($k in 'FsrVersion', 'FrameGen', 'RenderScale') { $boxes[$k].Invalidate() }
     # Paths: what each check found, coloured by it.
     $from = @{ Exe = $exe.From; Config = 'HLE_CONFIG or this folder'; FidelityFX = $ffx.From }
@@ -973,6 +1035,7 @@ function Update-View {
     $script:blocked = $(if ($exeCheck.Level -eq 'bad') { "your copy ($($exeCheck.Text))" }
         elseif (-not (Test-Path $built)) { "target\$build\hle.exe, to be built" }
         elseif ($configCheck.Level -eq 'bad') { "the settings file ($($configCheck.Text))" }
+        elseif ($stop) { $stop.Wait }
         else { '' })
     # Play: the line and the warnings.
     $preview.Text = Format-PlayArgs (Get-PlayArgs $S $false)
@@ -1340,20 +1403,21 @@ try {
     $tips.SetToolTip($listButton, "Every setting play.ps1 would start with (play.ps1 -List): the preset's and these.")
     $tips.SetToolTip($logsButton, "Opens $logs, where a start's output is kept with Log file on (Paths).")
 
-    # Graphics: the picture, AMD FidelityFX, ray tracing.
-    $picture = New-Card $pages[1] 0 0 414 316 'Picture'
-    Add-Choice $picture 44 'Output' 'Resolution' ''
-    Add-Choice $picture 96 'RenderScale' 'Render scale' '' { $script:s.Fsr -ne 'off' }
-    Add-Choice $picture 148 'Window' 'Window *' 'Alt+Enter or F11 switch it in game.'
-    Add-Choice $picture 200 'Fps' 'Menus and videos' 'Light frames; the world stays at 30.'
-    Add-Choice $picture 252 'Panel' 'Numbers panel *' 'F3 in game; diag build only.'
+    # Graphics: the console model and the picture, AMD FidelityFX, ray tracing.
+    $picture = New-Card $pages[1] 0 0 414 368 'Picture'
+    Add-Choice $picture 44 'Console' 'Console model' ''
+    Add-Choice $picture 96 'Output' 'Resolution' ''
+    Add-Choice $picture 148 'RenderScale' 'Render scale' '' { $script:s.Fsr -ne 'off' -or $script:s.Console -eq 'series-s' }
+    Add-Choice $picture 200 'Window' 'Window *' 'Alt+Enter or F11 switch it in game.'
+    Add-Choice $picture 252 'Fps' 'Menus and videos' 'Light frames; the world stays at 30.'
+    Add-Choice $picture 304 'Panel' 'Numbers panel *' 'F3 in game; diag build only.'
     $ffxCard = New-Card $pages[1] 438 0 414 212 'AMD FidelityFX'
     Add-Choice $ffxCard 44 'Fsr' 'Upscaling' ''
     Add-Choice $ffxCard 96 'FsrVersion' 'FSR version' 'Their pick on an RX 7000 card: 4.1.2.' { $script:s.Fsr -eq 'off' }
-    Add-Choice $ffxCard 148 'FrameGen' 'Frame generation' '' { $script:s.Fsr -eq 'off' }
+    Add-Choice $ffxCard 148 'FrameGen' 'Frame generation' '' { $script:s.Fsr -eq 'off' -and $script:s.Console -ne 'series-s' }
     $rt = New-Card $pages[1] 438 224 414 104 'Ray tracing'
     Add-Choice $rt 44 'RayTracing' 'Ray tracing' 'Lit interiors; about a third slower.'
-    $null = New-Label $pages[1] 0 340 852 36 ('* also in game. The rest takes effect at the next start. Hover a choice for what it does and what it ' +
+    $null = New-Label $pages[1] 0 380 852 36 ('* also in game. The rest takes effect at the next start. Hover a choice for what it does and what it ' +
         'measured (docs/tuning.md).') $c.Muted $fonts.Small
 
     # Output: what the start prints, as it prints it (it has no console window of its own).
