@@ -427,12 +427,13 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         let first = description
             .as_ref()
             .and_then(|w| words(w[0] as usize));
-        tracing::warn!(
+        tracing::info!(
             slot = format_args!("{:#x}", SLOT),
             calls,
             description = format_args!("{description:x?}"),
             first_points_at = format_args!("{first:x?}"),
-            "a pipeline creation method that is not implemented: the title goes without this pipeline"
+            "a pipeline creation method that is not implemented: told E_NOTIMPL, the title makes the \
+             pipeline another way, by its stream method (seen in our runs)"
         );
     }
     E_NOTIMPL

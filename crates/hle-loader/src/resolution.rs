@@ -4,6 +4,12 @@
 //! presents it; the window scales it. Each place is compared byte for byte first and left
 //! alone, said so, if it differs (another build of the title).
 //!
+//! Only the title's own modes, all 16:9 ([`MODES`]). An output of another shape was tried
+//! (3440x1440, 2026-12-03): the title then still presents a 16:9 picture (2560x1440) while
+//! its scene is made at the size asked, and the scene comes out broken; only the menus and
+//! the interface look right. Another shape needs the title's mode itself changed, not only
+//! its settings' size.
+//!
 //! What the title does (version 1.0.2.1, image offsets): its settings' output size
 //! (3840x2160 as written on the console; live at +0x204/+0x208) is applied by +0x22434a0:
 //! from +0x224352b it hands it to +0x2478130, the one writer of the screen size

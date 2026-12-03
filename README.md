@@ -200,6 +200,8 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
 See [docs/requirements.md](docs/requirements.md) for the requirements and the page-file setting a
 PC of 32 GB or less needs. `scripts\pagefile.ps1` says whether this one has it, and
 `scripts\pagefile.ps1 -Set` sets it after asking (Windows then asks for administrator rights).
+The start window's Memory page (below) does the same with the size this PC needs: estimated from
+its card before any start, then measured in the starts made from the window.
 
 **The shortest way: double-click [start.cmd](start.cmd)** in this folder (from a normal, not
 administrator, session). It is `scripts\setup.ps1 -Play -NoShortcut`: the same steps as below
@@ -210,13 +212,22 @@ window open so you can read what it did. What you write after it is passed on, s
 
 **The start window: [launcher.cmd](launcher.cmd)**, which `start.cmd` and the desktop shortcut
 open with no console window (`launcher.cmd` shows its own for an instant, the shortcut none; the
-window's Paths page makes the shortcut too). It has four pages:
+window's Paths page makes the shortcut too). It has five pages:
 
-- Play: what is ready; how much is made ahead of the start, a preset with what it makes and how
-  long it takes (Base, the experimental Near 5 and Near 20, or Off), its bars shown live, and
-  Update preload, which makes only what is missing of it and does not start the title; and Start;
-- Graphics: the console model (full-size or smaller, "The console model" below), the output size,
-  FSR and frame generation, ray tracing, light frames and the window mode;
+- Play: what is ready; how much is made ahead of the start (the preload), a preset with what it
+  makes and how long it takes: Played (what earlier runs met and the slow pipelines known), the
+  experimental Likely and Most likely (also the pipelines a new place is likeliest to ask for), or
+  All (every pipeline the title has made, about 84,000: about an hour once, estimated, and a start
+  stopped in the middle goes on at the next); its bars shown live, and Preload now, which makes
+  only what is missing of it and does not start the title; and Start;
+- Graphics: the console model (full-size or smaller, "The console model" below), the output size
+  ("Picture size and shape" below), FSR and frame generation, ray tracing, light frames and the
+  window mode;
+- Memory: the page file this PC needs for the title (docs/requirements.md): estimated from the
+  card's memory before any start, then measured in each start made from the window that ran a
+  minute or more (its peak commit, what was left, whether the title held memory back or ran out),
+  the largest kept; what the page files reach now; and Set it, which sets the recommended size
+  after asking (Windows asks for administrator rights);
 - Paths: your copy, `hle.toml`, AMD's DLLs, the build and the preset, each found by itself unless
   you pick one, and each checked: the executable is the one the title's manifest beside it names
   (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a console title's;
@@ -293,8 +304,20 @@ above the program uses about 11 GB of it.
 **Fullscreen.** Alt+Enter or F11 switches the program's window to borderless fullscreen on its
 monitor and back, and it starts in it; `-Windowed` (or `HLE_FULLSCREEN=0` in the
 environment) starts it in a window instead. The picture keeps the program's own size and is
-stretched to the monitor (a monitor that is not 16:9 shows it stretched). There is no exclusive
-fullscreen.
+scaled to the monitor with its shape: a picture of another shape than the monitor (a 16:9 one on
+a 21:9 monitor) gets black bars at its sides, and in a window the window takes the picture's shape
+(`HLE_FIT_BARS=0`: stretched to the whole monitor, as before). There is no exclusive fullscreen.
+
+**Picture size and shape.** `HLE_OUTPUT=<w>x<h>` (the start window's Resolution) makes the title
+render and lay out its picture at that size in place of its 3840x2160: one of its own sizes,
+1280x720, 1664x936, 1920x1080 or 2560x1440, all 16:9; "this screen's size" is the largest of them
+that fits the screen. Another shape was tried (3440x1440): the title still presents a 16:9 picture
+while its scene is made at the size asked, and the scene comes out broken; a native 21:9 picture
+needs the title's mode itself changed, which this tree does not do. Below 3840x2160 the title lays
+its interface out too large (menus overlap, seen at 2560x1440): its own 3840x2160, scaled to the
+screen, keeps the interface right, and the GPU time is rarely the limit (the CPU is). The program
+is DPI-aware per monitor, so a desktop scaled to 125 % or 150 % does not blur the picture or change
+the window's size (`HLE_DPI_AWARE=0`: as before).
 
 Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6 and mesh shaders,
 Rust (the toolchain is pinned) and the MSVC build tools.
@@ -322,7 +345,9 @@ settings as the run, since a translation is served only under the key it was mad
   drew with them: in game each would cost as many seconds of frames of half a second.
 - With `-WarmNear <places>` (off by default), `hle warm --near` then also makes the pipelines
   near those in the order the title created them, nearest first, within the same minutes: the
-  ones a first drive through a place tends to meet (CHANGELOG, 2026-12-02).
+  ones a first drive through a place tends to meet (CHANGELOG, 2026-12-02). `-WarmNear 100000`
+  (more places than the title has pipelines) makes every pipeline it has made, the nearest
+  first: the start window's All, with `-WarmMinutes 1440`.
 
 Two bars show each step while it runs: how many of how many, the time on it and about how long
 is left, over the window's text and, when there is something to wait for, in a window of their own

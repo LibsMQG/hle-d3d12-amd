@@ -5,6 +5,45 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## Black bars, a Memory page, a clearer preload (2026-12-03)
+
+The picture keeps its 16:9 shape on a monitor of another shape (21:9, 16:10):
+black bars at its sides in borderless fullscreen (a black window of ours under
+the game's, which follows it; the taskbar is told the window is fullscreen),
+and in a window the window takes the picture's shape. Before, the picture was
+stretched to the monitor (`HLE_FIT_BARS=0`: as before). The program is
+DPI-aware per monitor before the title makes its window (`HLE_DPI_AWARE=0`:
+off). Alt+Enter between the two was tried in game; the bars themselves only
+in tests, as the reference PC's screen is 16:9.
+
+`HLE_OUTPUT` stays one of the title's own sizes, all 16:9. Another shape was
+tried (3440x1440, the title's settings written as for the 16:9 sizes): the
+title still presents a 16:9 picture (2560x1440) while its scene is made at
+the size asked, and the scene comes out broken, only the menus and the
+interface right. A native 21:9 picture needs the title's mode itself changed.
+Below 3840x2160 the title lays its interface out too large (menus overlap,
+seen at 2560x1440): the start window says so when such a size is picked, and
+its own 3840x2160, scaled to the screen, keeps the interface right. A new
+Memory page
+estimates the page file this PC needs from its card's memory (the title
+commits about 41-44 GB at its peak with a 24 GB card, measured, about 31-34
+GB with a 16 GB card, estimated), corrects it with what each start made from
+the window measured
+(its peak commit and what was left, and from its output whether the title held
+memory back or ran out), and sets it with `scripts\pagefile.ps1 -Set
+-InitialMB -MaximumMB` after asking. The preload presets are named for what
+they make: Played (was Base), Likely (was Near 5), Most likely (was Near 20)
+and All, in place of Off: every pipeline the title has made, about 84,000,
+nearest first, with no time limit (`-WarmNear 100000 -WarmMinutes 1440`); a
+start stopped in the middle goes on at the next. Old choices are read as the
+new names, Off as Played. Update preload is Preload now, and the texts say
+what each step makes.
+
+The release meter's dropped draws now say how many were stages of the
+ray-tracing structure builder, not run while ray tracing is off, and the
+pipeline creation methods the title falls back from are logged as
+information, not as a warning.
+
 ## The smaller console model, picked at the start (2026-12-03)
 
 `scripts\play.ps1 -Console series-x|series-s` starts the title as the full-size

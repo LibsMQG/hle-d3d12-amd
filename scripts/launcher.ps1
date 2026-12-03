@@ -1,10 +1,10 @@
-# hle-d3d12-amd start window: how the title starts, on four pages, kept for the next time, and
+# hle-d3d12-amd start window: how the title starts, on five pages, kept for the next time, and
 # the start itself.
 #   launcher.cmd             in the repository folder: double-click for the window
 #   scripts\launcher.ps1     the same, from a PowerShell window
 #   -Run                     starts the title with the kept choices, in this window (the window's
 #                            Start runs this hidden, with -Log, and shows its output itself)
-#   -Run -WarmOnly           only makes the caches ahead with them (the window's Update preload)
+#   -Run -WarmOnly           only makes the caches ahead with them (the window's Preload now)
 #   -PrintArgs               prints the scripts\play.ps1 line the kept choices make, and stops
 #   -ListSettings            prints every setting play.ps1 would start with (play.ps1 -List)
 #   -Smoke                   builds the window without showing it, and stops (a check)
@@ -18,7 +18,8 @@
 #   -Plan -Log <file>        what is missing of the caches made ahead, counted and not made
 #                            (play.ps1 -WarmPlan, when this play.ps1 has it), written to that file
 # Pages: Play (what is ready, the shaders and pipelines made ahead by a preset with their bars live,
-# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing), Paths (your
+# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing), Memory (the page
+# file this PC wants, estimated and measured in the starts made here, and setting it), Paths (your
 # copy, hle.toml, AMD's DLLs, the build and the preset, each found by itself unless one is picked,
 # and each checked to be what it should: the title's executable, a valid hle.toml, AMD's DLLs
 # signed by AMD) and Output (what the start prints, as it prints it; it opens no console window).
@@ -59,6 +60,7 @@ $options = [ordered]@{
     Preset      = @(@('auto', 'found by itself'), @('RX7900XTX', 'RX7900XTX (the measured values)'),
         @('Tuned', 'Tuned (sized to this PC)'), @('Safe', 'Safe (without the newer ways)'), @('base', 'none (the base line)'))
     Console     = @(@('series-x', 'full-size (series-x)'), @('series-s', 'smaller (series-s)'))
+    # (Made for this screen once its size is known: Get-OutputOptions.)
     Output      = @(@('title', "the title's own (3840x2160)"), @('screen', "the screen's size"), @('2560x1440', '2560x1440'),
         @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
     RenderScale = @(@('title', "the title's own (2/3)"), @('1.0', '1.0'), @('0.85', '0.85'), @('0.75', '0.75'),
@@ -76,33 +78,36 @@ $options = [ordered]@{
     PcControls  = @(@('off', 'off (the keyboard as a pad)'), @('on', 'on'))
     LogFile     = @(@('on', 'on'), @('off', 'off'))
 }
-# What is made ahead of a start: shaders when their key changed, the pipelines earlier runs drew
-# with, and then as much more as the preset says (the levels of scripts\play.ps1 -WarmPreset:
-# -WarmNear and -WarmMinutes; times of the reference PC, on a cache of 4,544 pipelines drawn
-# with). The first one is the default. The near ones are experimental: in one drive the title made
-# again some 50 heavy compute pipelines the warm had made, and whether the near ones are why is
-# being measured. For all of them, after a restart of the PC the driver reads its whole cache
-# again before the title, about 14 ms a MB.
+# What is made ahead of a start, so that the title does not stop to make it in game (a pipeline it
+# meets for the first time is a frame of up to half a second, a slow one seconds): the shaders when
+# their key changed, the pipelines earlier runs drew with, the slow ones known, and then as many
+# more as the preset says, in the order the title made them (it makes a family of pipelines
+# together, so the ones next to those already drawn are the likeliest next ones): -WarmNear and
+# -WarmMinutes of scripts\play.ps1. Times of the reference PC, on a book of about 84,000 pipelines
+# the title made and 4,544 drawn with. The first one is the default. Likely and Most likely are
+# experimental: in one drive the title made again some 50 heavy compute pipelines the warm had
+# made, and whether these are why is being measured. For all of them, after a restart of the PC
+# the driver reads its whole cache again before the title, about 14 ms a MB.
 $warmPresets = [ordered]@{
-    base   = @{ Name = 'Base'; Minutes = 5; Near = 0; Time = 'seconds; 8-10 min after a new driver'; Mark = 'recommended'
-        Text = 'The pipelines already drawn and the heavy ones known, at most 5 min a start.'
-        Help = 'The pipelines earlier runs drew with that the driver does not have, then those known to take long, at most 5 minutes a start (-WarmNear 0 -WarmMinutes 5). A few seconds a start; 8-10 minutes once after a new driver, AMD Software or translator (measured: 459-567 s for 2,870 pipelines, 4 processes).'
+    played = @{ Name = 'Played'; Minutes = 5; Near = 0; Time = 'seconds; 8-10 min after a new driver'; Mark = 'recommended'
+        Text = 'What your runs met before, and the slow ones known. New places can stutter.'
+        Help = 'Makes ahead the pipelines your earlier runs drew with that the driver does not have yet, then the ones known to take long, at most 5 minutes a start (-WarmNear 0 -WarmMinutes 5). Usually a few seconds; 8-10 minutes once after a new graphics driver, AMD Software or translator (measured: 459-567 s for 2,870 pipelines, 4 processes). A place you have not been to yet can still stutter the first time.'
     }
-    near5  = @{ Name = 'Near 5'; Minutes = 15; Near = 5; Time = '~9 min once (estimated)'; Mark = 'experimental'
-        Text = 'Also about 8,700 near ones (5 places), at most 15 min a start.'
-        Help = 'Experimental. Also the pipelines within 5 places of one earlier runs drew with, in the order the title made them (-WarmNear 5 -WarmMinutes 15): about 8,700 more, some 9 minutes once and about 0.75 GB more of driver cache (estimated); the next start goes on where one stopped. Whether the near ones make the title make others again is being measured.'
+    likely = @{ Name = 'Likely'; Minutes = 15; Near = 5; Time = 'about 9 min once, then seconds'; Mark = 'experimental'
+        Text = 'Also the likeliest next ones: 2 in 3 of what a new place asks for.'
+        Help = 'Experimental. Also the pipelines the title made right next to ones your runs drew with (within 5 places in its own order, -WarmNear 5 -WarmMinutes 15): about 8,700 more, which held 2 in 3 of the new pipelines of a drive through new places (67-69 %, two lists read offline). Some 9 minutes once and about 0.75 GB more of driver cache (estimated); at most 15 minutes a start, the next start goes on where one stopped.'
     }
-    near20 = @{ Name = 'Near 20'; Minutes = 30; Near = 20; Time = '~14 min once, +1.2 GB'; Mark = 'experimental'
-        Text = 'Also about 14,400 near ones (20 places), at most 30 min a start.'
-        Help = 'Experimental. Also the pipelines within 20 places (-WarmNear 20 -WarmMinutes 30): measured, 13,646 pipelines in 822 s and a driver cache 1.2 GB larger; once per translator or driver. A larger cache costs at a cold start: after a restart the driver reads it all, about 14 ms a MB. Whether the near ones make the title make others again is being measured.'
+    most   = @{ Name = 'Most likely'; Minutes = 30; Near = 20; Time = 'about 14 min once, +1.2 GB'; Mark = 'experimental'
+        Text = 'Also most of the rest nearby: 9 in 10 of what a new place asks for.'
+        Help = 'Experimental. Also the pipelines a little further along (within 20 places, -WarmNear 20 -WarmMinutes 30): about 14,400 more, which held 9 in 10 of the new pipelines of a drive (91-92 %). Measured: 13,646 pipelines in 822 s and a driver cache 1.2 GB larger; once per translator or driver, at most 30 minutes a start, the next start goes on where one stopped.'
     }
-    off    = @{ Name = 'Off'; Minutes = 0; Near = 0; Time = 'starts at once'; Mark = 'for tests'
-        Text = 'Nothing made ahead: new pipelines stutter in game (up to 0.5 s a frame).'
-        Help = 'Nothing made ahead (-Warm off): the title starts at once and makes every pipeline it meets in game, frames of up to half a second for a slow one. For tests.'
+    all    = @{ Name = 'All'; Minutes = 1440; Near = 100000; Time = 'about an hour once (estimated)'; Mark = 'long, once'
+        Text = 'Every pipeline the title has made: about 84,000, the likeliest first.'
+        Help = 'Every pipeline in the book of those the title made in your runs, not only the ones near those drawn (-WarmNear 100000 -WarmMinutes 1440): about 84,000 on the reference PC, the likeliest first, with no time limit. Estimated, not measured: about an hour once (60 % of them are small interface ones, about 20 ms each) and a few GB more of driver cache, which a cold start reads first (about 14 ms a MB, so up to a minute after a restart of the PC); whether the driver keeps them all is not known (it kept 2.2 GB). Preload now makes them without starting the title; stopped, the next start goes on where it was.'
     }
 }
-# The presets' earlier names, read as the ones they became.
-$renamedPresets = @{ around = 'near5'; complete = 'near20'; none = 'off' }
+# The presets' earlier names, read as the ones they became (Off is gone: the first preset).
+$renamedPresets = @{ base = 'played'; near5 = 'likely'; near20 = 'most'; around = 'likely'; complete = 'most'; none = 'played'; off = 'played' }
 # Kept as text: a path, or nothing for the one found by itself.
 $texts = @('Exe', 'Config', 'FidelityFX', 'More')
 # What each choice does, as its tooltip. Numbers are of the reference PC (docs/tuning.md).
@@ -113,7 +118,7 @@ $help = @{
     Build       = 'diag: target\diag\hle.exe, the build every number in the README is of. release: target\release\hle.exe. Found by itself: diag if it is built, else release. Either is built first (start.cmd once, or README.md, How to run it).'
     Preset      = 'The measured switches (docs/tuning.md). RX7900XTX: the exact values of the reference PC (RX 7900 XTX 24 GB, a 12-core Ryzen, 32 GB). Tuned: the same switches sized to this PC (not tested as such). Safe: without the newer, faster ways, the first thing to try when something is wrong. Found by itself: RX7900XTX on a PC like the reference one, else Tuned, as scripts\setup.ps1 picks it.'
     Console     = "The console model the title starts as (play.ps1 -Console; README.md, The console model). Full-size: the default, the one every number here was measured with. Smaller: a 1080p picture from a 720p scene, with that model's memory budgets. It needs AMD's DLLs (Paths), signed by AMD and outside the repository, as the title upscales with FidelityFX there; Start waits for them, for an upscaling other than FSR native and for a resolution of at most 1920x1080 (the screen's size is at most that there). The render scale does nothing there; frame generation brings FSR quality. Measured standing, the same build for both: not faster (38 ms a frame against 40: the CPU's submitting thread is the limit) and less memory (24,153 MB private at the peak against 30,229; 11,222 MB of the card against 14,105); a first short drive already took 32,404 MB. With frame generation on it, subtitles were seen broken."
-    Output      = "The size the title renders and lays out its picture for (HLE_OUTPUT), in place of its own 3840x2160; the window stretches it to the screen. The screen's size: the largest of the title's sizes that fits this screen. At the start: the title makes its back buffers at that size. Not measured on this tree."
+    Output      = "The size the title renders and lays out its picture for (HLE_OUTPUT), in place of its own 3840x2160: one of its own sizes, all 16:9 (another shape was tried, 3440x1440: the title still shows a 16:9 picture and its scene comes out broken). This screen's size: the largest of them that fits this screen. On a screen of another shape (21:9, 16:10) the picture keeps its 16:9 shape, with black bars beside it. Below 3840x2160 the title lays its interface out too large (menus overlap, seen at 2560x1440): its own 3840x2160, scaled to the screen, keeps it right."
     RenderScale = "The title's own upscaler's render scale (HLE_RENDER_SCALE), in place of its 2/3; tried at 1.0 only. With FSR the title does not use it. Not measured."
     Window      = 'Borderless fullscreen or a window. This PC''s setting: as play.ps1 reads it from the environment (borderless unless HLE_FULLSCREEN is 0); the other two hold over it. Alt+Enter or F11 switch it in game at any time.'
     Fps         = "Frames a second for light frames, those of videos, loading screens, the pause menu and the map, in place of the title's 30 (HLE_FPS); the world stays at the title's 30. Measured: loading 30 -> 59, pause 51-60, map 30 -> 42-50."
@@ -147,16 +152,45 @@ function Get-PcInfo {
     $info
 }
 
-# The largest of the title's sizes that fits this screen.
-function Get-ScreenMode {
-    if ((Get-PcInfo).Screen -notmatch '^(\d+)x(\d+)$') { return 'title' }
+# A size's shape as people name it: 16:9, 21:9, 32:9, 16:10, 4:3, or its numbers.
+function Get-ShapeName([int]$W, [int]$H) {
+    $r = $W / $H
+    foreach ($s in @(@('16:9', (16 / 9)), @('21:9', 2.37), @('32:9', (32 / 9)), @('16:10', 1.6), @('4:3', (4 / 3)), @('5:4', 1.25))) {
+        if ([math]::Abs($r / $s[1] - 1) -le 0.02) { return $s[0] }
+    }
+    [string]::Format($en, '{0:0.00}:1', $r)
+}
+
+# The title's own sizes (crates\hle-loader\src\resolution.rs, MODES), all 16:9: the only ones it
+# takes as its output.
+$wideSizes = @('3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720')
+
+# This screen's size and shape: @{ W; H; Shape }, or $null when not known.
+function Get-Screen {
+    if ((Get-PcInfo).Screen -notmatch '^(\d+)x(\d+)$') { return $null }
     $w = [int]$Matches[1]
     $h = [int]$Matches[2]
-    foreach ($m in '3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720') {
+    @{ W = $w; H = $h; Shape = (Get-ShapeName $w $h) }
+}
+
+# The largest of the title's sizes that fits this screen.
+function Get-ScreenMode {
+    $screen = Get-Screen
+    if (-not $screen) { return 'title' }
+    foreach ($m in $wideSizes) {
         $size = $m -split 'x'
-        if ([int]$size[0] -le $w -and [int]$size[1] -le $h) { return $m }
+        if ([int]$size[0] -le $screen.W -and [int]$size[1] -le $screen.H) { return $m }
     }
     '1280x720'
+}
+
+# The resolutions the window offers: the title's own, the screen's, and its other sizes.
+function Get-OutputOptions {
+    $mode = Get-ScreenMode
+    $list = @(@('title', "the title's own (3840x2160)"),
+        @('screen', $(if ($mode -ne 'title') { "this screen's size ($mode)" } else { "the screen's size" })))
+    foreach ($m in $wideSizes) { if ($m -ne '3840x2160') { $list += , @($m, $m) } }
+    $list
 }
 
 # hle.toml as the program would read it: the one picked, HLE_CONFIG, or this folder's ('' if none).
@@ -279,20 +313,17 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
         $ffx = Find-FidelityFX $S
         if ($ffx.From -eq 'picked' -or $ffx.From -like 'found*') { $a.FidelityFX = $ffx.Path }
     }
-    # The preset's caches made ahead (None, and only the caches asked for: Base's).
+    # The preset's caches made ahead (only them, without the title: -Warm only).
     $warm = $warmPresets[$S.WarmPreset]
-    if ($CachesOnly -and $S.WarmPreset -eq 'off') { $warm = $warmPresets['base'] }
-    $a.Warm = $(if ($CachesOnly) { 'only' } elseif ($S.WarmPreset -eq 'off') { 'off' } elseif ($S.Translate -eq 'always') { 'always' } else { 'auto' })
-    if ($a.Warm -ne 'off') {
-        $a.WarmMinutes = [int]$warm.Minutes
-        if ($warm.Near -gt 0) { $a.WarmNear = [int]$warm.Near }
-    }
+    $a.Warm = $(if ($CachesOnly) { 'only' } elseif ($S.Translate -eq 'always') { 'always' } else { 'auto' })
+    $a.WarmMinutes = [int]$warm.Minutes
+    if ($warm.Near -gt 0) { $a.WarmNear = [int]$warm.Near }
     $more = @{}
     $output = $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output })
     # The smaller console model's own picture is 1920x1080; above it, its scene passes the 720p its
     # memory budgets are made for, and play.ps1 does not start it. The screen's size is at most
     # 1920x1080 there.
-    if ($smaller -and $S.Output -eq 'screen' -and @('3840x2160', '2560x1440') -contains $output) { $output = '1920x1080' }
+    if ($smaller -and $S.Output -eq 'screen' -and $output -match '^(\d+)x(\d+)$' -and ([int]$Matches[1] -gt 1920 -or [int]$Matches[2] -gt 1080)) { $output = '1920x1080' }
     if ($output -ne 'title' -and $output -ne '3840x2160') { $more.HLE_OUTPUT = $output }
     if ($S.RenderScale -ne 'title') { $more.HLE_RENDER_SCALE = $S.RenderScale }
     if ($S.PcControls -eq 'on') { $more.HLE_PC_CONTROLS = '1' }
@@ -524,8 +555,18 @@ function Get-Warnings($S) {
         if ($smaller) { $w += 'Frame generation on the smaller console model: subtitles were seen broken in one run.' }
     }
     if ($S.RayTracing -eq 'on') { $w += 'Ray tracing: about a third slower.' }
-    if ($warmPresets[$S.WarmPreset].Mark -eq 'experimental') { $w += "$($warmPresets[$S.WarmPreset].Name) is experimental: the near pipelines are being measured." }
+    $asked = (Get-PlayArgs $S $false).More
+    $size = $(if ($asked -and $asked.HLE_OUTPUT) { $asked.HLE_OUTPUT } else { '' })
+    if ($size -and $wideSizes -notcontains $size) {
+        $w += "Resolution $size (More): not one of the title's sizes (all 16:9): the program leaves the title's own 3840x2160."
+    } elseif ($size -and -not $smaller) {
+        $w += "Resolution ${size}: below 3840x2160 the title lays its interface out too large (menus overlap). The title's own 3840x2160, scaled to the screen, keeps it right."
+    }
+    $preset = $warmPresets[$S.WarmPreset]
+    if ($preset.Mark -eq 'experimental') { $w += "Made ahead, $($preset.Name): experimental (whether making these ahead makes the title make others again is being measured)." }
+    if ($S.WarmPreset -eq 'all') { $w += 'Made ahead, All: the first start makes every pipeline the title made (about an hour, estimated) before the title; Preload now does it without starting it.' }
     if ($S.Panel -eq 'on' -and $build -ne 'diag') { $w += 'The numbers panel is in the diag build only.' }
+    if ($memory -and $memory.Short) { $w += $memory.Short }
     $w
 }
 
@@ -586,6 +627,8 @@ function Invoke-Start($S, [bool]$CachesOnly) {
     0
 }
 
+# The resolutions this screen allows (a kept one it does not is left at the default).
+$options.Output = @(Get-OutputOptions)
 $s = Read-Choices $Settings
 # What scripts\setup.ps1 was given wins over what was kept (and is kept from then on).
 if ($Preset -and @($options.Preset | ForEach-Object { $_[0] }) -contains $Preset) { $s.Preset = $Preset }
@@ -639,19 +682,192 @@ function ConvertFrom-Plan([string[]]$Lines) {
 # What the window says of a plan: a short line, a longer one, the colour.
 function Format-Plan($P) {
     if ($null -eq $P) { return @{ Short = ''; Long = ''; Level = '' } }
-    if ($P.Off) { return @{ Short = 'Off: nothing made ahead.'; Long = 'The preset is Off: nothing is made ahead of the start.'; Level = 'warn' } }
-    $all = @($P.Parts.Keys | ForEach-Object { [string]::Format($en, '{0} {1:N0}/{2:N0}', $_, $P.Parts[$_][0], $P.Parts[$_][1]) }) -join ', '
-    if ($P.Ready) { return @{ Short = 'All ready: nothing missing.'; Long = "All ready, nothing is missing: shaders ready; missing of all, $all."; Level = 'ok' } }
-    $what = @($P.Parts.Keys | Where-Object { $P.Parts[$_][0] -gt 0 } | ForEach-Object { [string]::Format($en, '{0:N0} {1}', $P.Parts[$_][0], $_) })
-    if ($P.Shaders -ne 'ready') { $what = @('shaders') + $what }
+    if ($P.Off) { return @{ Short = 'Nothing is made ahead (-Warm off).'; Long = 'Nothing is made ahead of the start (-Warm off, from More settings): every new pipeline is made in game, a stutter each.'; Level = 'warn' } }
+    # The parts as play.ps1 names them, in words.
+    $words = @{ drawn = 'met before'; heavy = 'slow ones'; near = $(if ($script:s.WarmPreset -eq 'all') { 'others' } else { 'likely next' }) }
+    $name = { param($k) if ($words.ContainsKey($k)) { $words[$k] } else { $k } }
+    $all = @($P.Parts.Keys | ForEach-Object { [string]::Format($en, '{0}: {1:N0} of {2:N0} still to make', (& $name $_), $P.Parts[$_][0], $P.Parts[$_][1]) }) -join '; '
+    if ($P.Ready) { return @{ Short = 'All made: nothing missing.'; Long = "Everything this preset makes is made: the shaders, and $all."; Level = 'ok' } }
+    $what = @($P.Parts.Keys | Where-Object { $P.Parts[$_][0] -gt 0 } | ForEach-Object { [string]::Format($en, '{0:N0} {1}', $P.Parts[$_][0], (& $name $_)) })
+    if ($P.Shaders -ne 'ready') { $what = @('the shaders') + $what }
     $time = $(if ($P.Estimate -ge 0) { "about $(Format-Seconds $P.Estimate)" } else { 'time not known' })
-    $lost = $(if ($P.Lost) { " The driver's cache was emptied: what it lost is made again." } else { '' })
-    @{ Short = "Missing $($what -join ', '); $time."; Long = "Missing: $($what -join ', ') ($time, estimated).$lost Update preload makes only those. Missing of all: $all."; Level = 'warn' }
+    $lost = $(if ($P.Lost) { " The driver's cache was emptied (a new driver?): what it lost is made again." } else { '' })
+    @{ Short = "Still to make: $($what -join ', '); $time."; Long = "Still to make: $($what -join ', ') ($time, estimated).$lost Preload now makes only those, without starting the game. In all: $all."; Level = 'warn' }
 }
 
 # ---------------------------------------------------------------------------
-# The window: dark, four pages chosen by the tabs at its top.
+# The page file (the Memory page). What the title commits on this PC at its peak is estimated before
+# any start from the card's memory (41-44 GB measured with a 24 GB card, 1.33-1.44 GB more for each
+# GB of the card it fills, 6 GB less on the smaller console model at the peak); with what the PC
+# commits without it and 6 GB kept free (the layer's memory pressure starts at 4 GB left and cuts
+# textures from 1.5 GB: crates\hle-gpu\src\residency.rs), less the RAM, that is the page file it
+# wants. Each start of this window that runs the title is measured too: the PC's commit every second,
+# and the layer's own lines in the start's output; the most a start needed holds over the estimate
+# when it is larger. Kept in %LOCALAPPDATA%\hle\memory.ini. Setting it is scripts\pagefile.ps1 -Set
+# with these sizes (Windows asks for administrator rights).
+$memoryFile = Join-Path $kept 'memory.ini'
+$memoryMargin = 6
+$pagefileScript = Join-Path $PSScriptRoot 'pagefile.ps1'
+
+# The PC's commit now, in bytes: in use, the limit (the RAM and the page files), the RAM. $null if
+# not known.
+function Get-Commit {
+    if ($null -eq $script:commitReady) {
+        try {
+            Add-Type -Namespace HleStart -Name Mem -MemberDefinition (
+                '[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public struct Info { public uint cb; ' +
+                'public System.UIntPtr CommitTotal, CommitLimit, CommitPeak, PhysicalTotal, PhysicalAvailable, SystemCache, KernelTotal, KernelPaged, KernelNonpaged, PageSize; ' +
+                'public uint HandleCount, ProcessCount, ThreadCount; }' +
+                '[System.Runtime.InteropServices.DllImport("psapi.dll")] public static extern bool GetPerformanceInfo(out Info info, uint size);')
+            $script:commitReady = $true
+        } catch { $script:commitReady = $false }
+    }
+    if (-not $script:commitReady) { return $null }
+    $i = New-Object HleStart.Mem+Info
+    if (-not [HleStart.Mem]::GetPerformanceInfo([ref]$i, [uint32][Runtime.InteropServices.Marshal]::SizeOf($i))) { return $null }
+    $page = [double]$i.PageSize.ToUInt64()
+    @{ Used = $i.CommitTotal.ToUInt64() * $page; Limit = $i.CommitLimit.ToUInt64() * $page; Ram = $i.PhysicalTotal.ToUInt64() * $page }
+}
+
+# The card's own memory in GB: the largest the display drivers write down (a 64-bit value;
+# Win32_VideoController's is at most 4 GB). 0 if not known.
+function Get-CardMemoryGB {
+    if ($null -ne $script:cardGB) { return $script:cardGB }
+    $most = 0.0
+    $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    foreach ($key in @(Get-ChildItem -LiteralPath $class -ErrorAction SilentlyContinue)) {
+        try {
+            $v = (Get-ItemProperty -LiteralPath $key.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction Stop).'HardwareInformation.qwMemorySize'
+            if ($v -is [byte[]]) { $v = [BitConverter]::ToUInt64($v, 0) }
+            if ($v) { $most = [math]::Max($most, [double]$v / 1GB) }
+        } catch { }
+    }
+    $script:cardGB = [int][math]::Round($most)
+    $script:cardGB
+}
+
+function Read-MemoryKept {
+    $k = @{}
+    if (Test-Path -LiteralPath $memoryFile -PathType Leaf) {
+        foreach ($line in [IO.File]::ReadAllLines($memoryFile)) { if ($line -match '^\s*([A-Za-z]+)\s*=(.*)$') { $k[$Matches[1]] = $Matches[2].Trim() } }
+    }
+    $k
+}
+
+function Save-MemoryKept($K) {
+    New-Item -ItemType Directory -Force $kept | Out-Null
+    $lines = @("# What the start window found of the memory its starts took (scripts\launcher.ps1, Memory page).")
+    foreach ($key in @($K.Keys | Sort-Object)) { $lines += "$key=$($K[$key])" }
+    [IO.File]::WriteAllText("$memoryFile.new", ($lines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $false))
+    Move-Item -LiteralPath "$memoryFile.new" -Destination $memoryFile -Force
+}
+
+function Get-KeptNumber($K, [string]$Key) {
+    $v = 0.0
+    if ($K[$Key] -and [double]::TryParse([string]$K[$Key], [Globalization.NumberStyles]::Float, $en, [ref]$v)) { $v } else { 0.0 }
+}
+
+# What the title commits at its peak on this PC, GB, estimated from the card's memory (taken as 16 GB
+# when not known, and as 8 to 24 GB: the cards measured or estimated).
+function Get-TitleCommitGB($S) {
+    $card = Get-CardMemoryGB
+    if (-not $card) { $card = 16 }
+    $gb = 9.4 + 1.44 * [math]::Min(24, [math]::Max(8, $card))
+    if ($S.Console -eq 'series-s') { $gb -= 6 }
+    [math]::Round($gb, 1)
+}
+
+# The page file this PC wants, GB: @{ RamGB; BaseGB; TitleGB; EstimateGB; MeasuredGB; PageGB; MaxGB;
+# From }. The PC's own commit is the one now when the title is not running, else the one kept.
+function Get-PageNeed($S) {
+    $now = Get-Commit
+    $saved = Read-MemoryKept
+    $ramGB = $(if ($now) { $now.Ram / 1GB } else { [double](Get-PcInfo).RamGB })
+    $running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+    $baseGB = $(if ($now -and -not $running) { $now.Used / 1GB } else { Get-KeptNumber $saved 'BaseGB' })
+    if (-not $baseGB) { $baseGB = 8.0 }
+    $title = Get-TitleCommitGB $S
+    $estimate = [int][math]::Max(0, [math]::Ceiling($baseGB + $title + $memoryMargin - $ramGB))
+    $measured = [int][math]::Ceiling((Get-KeptNumber $saved 'NeedGB'))
+    $page = [math]::Max($estimate, $measured)
+    $max = $(if ($page -gt 0) { [int][math]::Max($page, [math]::Min([math]::Ceiling($page * 1.5), [math]::Ceiling(3 * $ramGB))) } else { 0 })
+    @{ RamGB = $ramGB; BaseGB = $baseGB; TitleGB = $title; EstimateGB = $estimate; MeasuredGB = $measured; PageGB = $page; MaxGB = $max
+        From = $(if ($measured -gt $estimate) { 'measured' } else { 'estimated' })
+    }
+}
+
+# The memory of the start of this window under way, every second while the title runs (hle.exe at
+# 4 GB or more of its own: the caches made ahead are hle.exe too, much smaller); when it ended, what it
+# found (Complete-MemoryRun). Starts that only make the caches ahead are not measured.
+$memory = @{ Run = $null; Need = $null; Short = ''; Set = $null }
+function Update-Memory {
+    $mine = $null -ne $script:started -and -not $script:started.HasExited
+    if ($mine -and -not $bar.CachesOnly) {
+        $game = @(Get-Process -Name hle -ErrorAction SilentlyContinue)
+        $private = [double](($game | Measure-Object PrivateMemorySize64 -Sum).Sum)
+        $now = $(if ($game.Count) { Get-Commit } else { $null })
+        if ($now) {
+            if (-not $memory.Run) { $memory.Run = @{ Began = Get-Date; Last = Get-Date; PeakUsed = 0.0; LimitAtPeak = 0.0; LeastLeft = [double]::MaxValue; PeakGame = 0.0; Samples = 0 } }
+            $r = $memory.Run
+            if ($now.Used -gt $r.PeakUsed) { $r.PeakUsed = $now.Used; $r.LimitAtPeak = $now.Limit }
+            $r.LeastLeft = [math]::Min($r.LeastLeft, $now.Limit - $now.Used)
+            $r.PeakGame = [math]::Max($r.PeakGame, $private)
+            if ($private -ge 4GB) { $r.Samples++ }
+            $r.Last = Get-Date
+        }
+    } elseif ($memory.Run -and -not $mine) {
+        Complete-MemoryRun
+    }
+}
+
+# What a start found, kept: its peak, the least left, the page file it needed, the layer's words in
+# its output. A start with less than a minute of the title running says nothing.
+function Complete-MemoryRun {
+    $r = $memory.Run
+    $memory.Run = $null
+    if (-not $r -or $r.Samples -lt 60) { return }
+    $now = Get-Commit
+    $ramGB = $(if ($now) { $now.Ram / 1GB } else { [double](Get-PcInfo).RamGB })
+    $peakGB = $r.PeakUsed / 1GB
+    $leftGB = $r.LeastLeft / 1GB
+    $needGB = [int][math]::Max(0, [math]::Ceiling($peakGB + $memoryMargin - $ramGB))
+    $pressure = 0
+    $critical = -1
+    $ranOut = $false
+    $read = $false
+    if ($out.File -and (Test-Path -LiteralPath $out.File) -and (Get-Item -LiteralPath $out.File).Length -lt 400MB) {
+        try {
+            $read = $true
+            foreach ($m in @(Select-String -LiteralPath $out.File -SimpleMatch -Pattern 'host memory pressure: limiting', 'passes cut by a host-RAM cap', '0x8007000E')) {
+                $line = $m.Line -replace "$([char]27)\[[0-9;]*m", ''
+                if ($line -like '*host memory pressure: limiting*') { $pressure++ }
+                elseif ($line -match 'passes cut by a host-RAM cap (\d+) critical') { $critical = [int]$Matches[1] }
+                elseif ($line -notlike 'page file:*') { $ranOut = $true }
+            }
+        } catch { $read = $false }
+    }
+    $saved = Read-MemoryKept
+    $saved.LastWhen = $r.Began.ToString('yyyy-MM-dd HH:mm', $en)
+    $saved.LastMinutes = [string][int](($r.Last - $r.Began).TotalMinutes)
+    $saved.LastPeakGB = [string]::Format($en, '{0:0.0}', $peakGB)
+    $saved.LastLimitGB = [string]::Format($en, '{0:0.0}', $r.LimitAtPeak / 1GB)
+    $saved.LastLeftGB = [string]::Format($en, '{0:0.0}', $leftGB)
+    $saved.LastGameGB = [string]::Format($en, '{0:0.0}', $r.PeakGame / 1GB)
+    $saved.LastPressure = $(if ($read) { [string]$pressure } else { '' })
+    $saved.LastCritical = $(if ($read) { [string]$critical } else { '' })
+    $saved.LastOutOfMemory = $(if ($ranOut) { 'yes' } else { 'no' })
+    $saved.LastNeedGB = [string]$needGB
+    $saved.NeedGB = [string][int][math]::Max($needGB, (Get-KeptNumber $saved 'NeedGB'))
+    $saved.Runs = [string]([int](Get-KeptNumber $saved 'Runs') + 1)
+    try { Save-MemoryKept $saved } catch { }
+    if ($script:shown) { Update-MemoryPage }
+}
+
+# ---------------------------------------------------------------------------
+# The window: dark, five pages chosen by the tabs at its top.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# The page file's own functions (Get-PageState, Get-PageFiles, Get-PageVerdict, Format-PageFiles).
+. $pagefileScript
 [Windows.Forms.Application]::EnableVisualStyles()
 $c = @{
     Back = [Drawing.Color]::FromArgb(24, 25, 29); Card = [Drawing.Color]::FromArgb(34, 36, 42); Input = [Drawing.Color]::FromArgb(46, 48, 56)
@@ -901,10 +1117,10 @@ function Add-WarmTiles($Card, [int]$Y) {
         $Card.Controls.Add($tile)
         $mark = New-Object Windows.Forms.Panel -Property @{ Location = [Drawing.Point]::new(0, 0); Size = [Drawing.Size]::new(4, 38); BackColor = $c.Input }
         $tile.Controls.Add($mark)
-        $name = New-Label $tile 12 3 80 18 $w.Name $c.Text $fonts.Tab
-        # Recommended or experimental, beside the name.
-        $flag = New-Label $tile 92 5 84 16 $w.Mark $(switch ($w.Mark) { 'experimental' { $c.Warn } 'recommended' { $c.Good } default { $c.Muted } }) $fonts.Small
-        $time = New-Label $tile 176 4 ($tile.Width - 184) 18 $w.Time $c.Muted $fonts.Small
+        $name = New-Label $tile 12 3 96 18 $w.Name $c.Text $fonts.Tab
+        # Recommended, experimental or long, beside the name.
+        $flag = New-Label $tile 108 5 76 16 $w.Mark $(switch ($w.Mark) { 'experimental' { $c.Warn } 'recommended' { $c.Good } default { $c.Muted } }) $fonts.Small
+        $time = New-Label $tile 184 4 ($tile.Width - 192) 18 $w.Time $c.Muted $fonts.Small
         $time.TextAlign = 'TopRight'
         $text = New-Label $tile 12 20 ($tile.Width - 20) 16 $w.Text $c.Muted $fonts.Small
         foreach ($x in @($tile, $mark, $name, $flag, $time, $text)) {
@@ -1013,7 +1229,13 @@ function Update-View {
     $stop = Get-SmallerStop $S
     $hints['Console'].Text = $(if ($stop) { $stop.Hint } elseif ($smaller) { 'A 1080p picture from a 720p scene.' } else { 'Every number here was measured on it.' })
     $hints['Console'].ForeColor = $(if ($stop) { $c.Bad } else { $c.Muted })
-    $hints['Output'].Text = $(if ($smaller) { "The title's own here: 1920x1080, the most." } else { "This screen: $screen." })
+    $screenInfo = Get-Screen
+    $outSize = $(if ($S.Output -eq 'screen') { Get-ScreenMode } elseif ($S.Output -eq 'title') { '3840x2160' } else { $S.Output })
+    $otherShape = $screenInfo -and $outSize -match '^(\d+)x(\d+)$' -and [math]::Abs(([int]$Matches[1] / [int]$Matches[2]) / ($screenInfo.W / $screenInfo.H) - 1) -gt 0.005
+    $hints['Output'].Text = $(if ($smaller) { "The title's own here: 1920x1080, the most." }
+        elseif (-not $screenInfo) { 'This screen: not known.' }
+        elseif ($otherShape) { "This screen: $screen ($($screenInfo.Shape)); another shape: black bars beside it." }
+        else { "This screen: $screen ($($screenInfo.Shape))." })
     $hints['Fsr'].Text = $(if ($ffx.Path) { "AMD's DLLs: $($ffxCheck.Text)" } else { "AMD's DLLs not found: see Paths." })
     $hints['Fsr'].ForeColor = $(if ($S.Fsr -eq 'off' -and -not $smaller) { $c.Muted } elseif ($ffx.Path) { Get-LevelColor $ffxCheck.Level } else { $c.Warn })
     $hints['FrameGen'].Text = $(if ($S.Fsr -ne 'off') { 'Never together with AFMF in AMD Software.' } elseif ($smaller) { 'With FSR quality on the smaller model.' } else { 'Needs FSR: off without it.' })
@@ -1094,7 +1316,7 @@ function Update-Status {
     $prepareButton.Enabled = $startButton.Enabled
     $stopButton.Enabled = $mine
     $outputTab = $(if ($mine) { 'Output (live)' } else { 'Output' })
-    if ($tabs[3].Text -ne $outputTab) { $tabs[3].Text = $outputTab }
+    if ($tabs[4].Text -ne $outputTab) { $tabs[4].Text = $outputTab }
     $ended = $(if ($null -ne $script:endedAt) {
             "ended at $($script:endedAt.ToString('HH:mm:ss', $en)) after $(Format-Seconds ($script:endedAt - $script:startedAt).TotalSeconds)$(if ($null -ne $script:exitCode) { ", exit code $($script:exitCode)" })"
         } else { '' })
@@ -1107,7 +1329,7 @@ function Update-Status {
     if ($status.Text -ne $text) { $status.Text = $text }
     $outText = $(if ($mine) { "Running since $($script:startedAt.ToString('HH:mm:ss', $en))$(if ($out.File) { ': ' + $out.File })" }
         elseif ($ended) { "The start $ended$(if ($out.File -and -not $out.Temp) { '; kept in ' + $out.File })." }
-        else { 'Nothing started yet: Start or Update preload (Play) show their output here.' })
+        else { 'Nothing started yet: Start or Preload now (Play) show their output here.' })
     if ($outStatus.Text -ne $outText) { $outStatus.Text = $outText }
 }
 
@@ -1178,7 +1400,7 @@ function Update-Progress {
             $barFill.Left = ($bar.Tick * 8) % ($barTrack.Width + 90) - 90
         }
     } elseif ($bar.Seen -or $bar.Done) {
-        $made = $(if ($bar.Seen) { "Made in $(Format-Seconds ($bar.All + ($bar.Done - $bar.At).TotalSeconds))" } else { 'Nothing to make: they were ready' })
+        $made = $(if ($bar.Seen) { "Made in $(Format-Seconds ($bar.All + ($bar.Done - $bar.At).TotalSeconds))" } else { 'Nothing to make: all was ready' })
         Set-Text $barStep $(if ($bar.CachesOnly) { "$made." } else { "$made; the title starts." }) $c.Good
         Set-Text $barText '' $c.Muted
         Set-Text $barPercent $(if ($bar.Seen) { '100 %' } else { '' }) $c.Good
@@ -1331,6 +1553,124 @@ function Confirm-Dark([string]$Text, [string]$Yes, [string]$No) {
     $answer -eq [Windows.Forms.DialogResult]::Yes
 }
 
+# The Memory page as things stand: this PC, its page files, what it wants and why, what the last
+# start measured. Also what Get-Warnings says of it.
+function Update-MemoryPage {
+    $form.Cursor = [Windows.Forms.Cursors]::WaitCursor
+    try {
+        $S = $script:s
+        $need = Get-PageNeed $S
+        $memory.Need = $need
+        $state = $null
+        $files = @()
+        try { $state = Get-PageState; $files = @(Get-PageFiles $state) } catch { $state = $null }
+        $saved = Read-MemoryKept
+        $running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+        if (-not $running) {
+            $saved.BaseGB = [string]::Format($en, '{0:0.0}', $need.BaseGB)
+            try { Save-MemoryKept $saved } catch { }
+        }
+        $now = Get-Commit
+        $card = Get-CardMemoryGB
+        $f1 = { param($v) [string]::Format($en, '{0:0.0}', $v) }
+        Set-Fact 'MemRam' ([string]::Format($en, '{0:0} GB', $need.RamGB)) $c.Text
+        Set-Fact 'MemCard' $(if ($card) { "$card GB" } else { 'not known: taken as 16 GB' }) $c.Text
+        Set-Fact 'MemFiles' $(if ($state) { Format-PageFiles $files } else { 'not known' }) $c.Text
+        Set-Fact 'MemLimit' $(if ($now) { "$(& $f1 ($now.Limit / 1GB)) GB: the RAM and the page files" } else { 'not known' }) $c.Text
+        Set-Fact 'MemUsed' $(if ($now) { "$(& $f1 ($now.Used / 1GB)) GB$(if ($running) { ', hle.exe running' } else { ', the title not running' })" } else { 'not known' }) $c.Text
+        $why = $(if ($need.From -eq 'measured') { "Measured: a start made here needed $($need.MeasuredGB) GB (estimated: $($need.EstimateGB) GB)." }
+            else { "Estimated: the title commits about $(& $f1 $need.TitleGB) GB at its peak with a $(if ($card) { $card } else { 16 }) GB card, this PC $(& $f1 $need.BaseGB) GB without it, and $memoryMargin GB are kept free; less the $([math]::Round($need.RamGB)) GB of RAM. A start made here measures it." })
+        if ($need.PageGB -le 0) {
+            Set-Text $memAsk 'None needed' $c.Good
+            Set-Text $memWhy $why $c.Muted
+            Set-Text $memNow 'The RAM holds it all: the page file can stay as it is.' $c.Good
+            $memory.Short = ''
+            $memSetButton.Enabled = $false
+        } else {
+            Set-Text $memAsk "$($need.PageGB) GB, up to $($need.MaxGB) GB" $c.Text
+            Set-Text $memWhy $why $c.Muted
+            $verdict = $(if ($state) { Get-PageVerdict $state @([double]($need.PageGB * 1024), [double]($need.MaxGB * 1024)) } else { '' })
+            $reach = [double](($files | Measure-Object ReachMB -Sum).Sum) / 1024
+            switch ($verdict) {
+                'ok' { Set-Text $memNow 'Now: as recommended.' $c.Good; $memory.Short = '' }
+                'grows' {
+                    Set-Text $memNow "Now: Windows can grow it that far, but only from 90 % of the limit on, and a start's bursts (7 GB in 40 s) can outrun that: Set it makes it that size from the start." $c.Warn
+                    $memory.Short = "Page file: it reaches the $($need.PageGB) GB this PC wants only by growing during the game, and it can grow too late: Set it on the Memory page makes it that size now."
+                }
+                'short' {
+                    Set-Text $memNow ([string]::Format($en, 'Now: short. The page files reach {0:0} GB of the {1} GB: the title can slow down (memory held back) or end with 0x8007000E.', $reach, $need.PageGB)) $c.Bad
+                    $memory.Short = [string]::Format($en, 'Page file: short for this PC, {0:0} GB of the {1} GB it wants (Memory page).', $reach, $need.PageGB)
+                }
+                default { Set-Text $memNow 'Now: the page files could not be read.' $c.Warn; $memory.Short = '' }
+            }
+            $memSetButton.Enabled = $verdict -ne 'ok' -and $null -eq $memory.Set
+        }
+        # What the last start measured.
+        if ($saved.LastWhen) {
+            $left = Get-KeptNumber $saved 'LastLeftGB'
+            $level = $(if ($saved.LastOutOfMemory -eq 'yes' -or $left -lt 1.5) { 'bad' } elseif ($left -lt 5) { 'warn' } else { 'ok' })
+            Set-Fact 'RunWhen' "$($saved.LastWhen), $($saved.LastMinutes) min of the title" $c.Text
+            Set-Fact 'RunPeak' "$($saved.LastPeakGB) GB in use of $($saved.LastLimitGB) GB" $c.Text
+            Set-Fact 'RunLeft' "$($saved.LastLeftGB) GB at the worst moment" (Get-LevelColor $level)
+            Set-Fact 'RunGame' "$($saved.LastGameGB) GB of its own at its peak" $c.Text
+            $words = @()
+            if ($saved.LastPressure -eq '') { $words += 'not read (no output kept)' }
+            else {
+                if ([int]$saved.LastPressure -gt 0) { $words += "memory held back $($saved.LastPressure) times" }
+                if ([int]$saved.LastCritical -gt 0) { $words += "textures cut $($saved.LastCritical) times" }
+            }
+            if ($saved.LastOutOfMemory -eq 'yes') { $words += 'it ran out (0x8007000E)' }
+            if (-not $words.Count) { $words += 'no memory pressure' }
+            Set-Fact 'RunLayer' ($words -join ', ') $(if ($words.Count -eq 1 -and $words[0] -eq 'no memory pressure') { $c.Good } else { $c.Text })
+            Set-Text $memVerdict $(switch ($level) {
+                    'ok' { "Enough: at least $($saved.LastLeftGB) GB were left at the worst moment." }
+                    'warn' { "Tight: only $($saved.LastLeftGB) GB left at the worst moment; that start wanted a page file of $($saved.LastNeedGB) GB." }
+                    default { "Short: $($saved.LastLeftGB) GB left at the worst moment; that start wanted a page file of $($saved.LastNeedGB) GB." }
+                }) (Get-LevelColor $level)
+        } else {
+            foreach ($k in 'RunWhen', 'RunPeak', 'RunLeft', 'RunGame', 'RunLayer') { Set-Fact $k '-' $c.Muted }
+            Set-Text $memVerdict 'No start measured yet: Start one from Play, with at least a minute in the game.' $c.Muted
+        }
+        Set-Text $memRuns $(if ($saved.Runs) { "Starts measured: $($saved.Runs); the most one wanted: $($saved.NeedGB) GB of page file." } else { '' }) $c.Muted
+    } finally { $form.Cursor = [Windows.Forms.Cursors]::Default }
+    Update-View
+}
+
+# Set it: scripts\pagefile.ps1 -Set with the sizes recommended, asked first here, then by Windows for
+# administrator rights; its words shown when it ends (Update-PageSet).
+function Start-PageSet {
+    $need = $memory.Need
+    if (-not $need -or $need.PageGB -le 0 -or $memory.Set) { return }
+    $text = "Set the page file to $($need.PageGB) GB, up to $($need.MaxGB) GB? Windows asks for administrator rights next. A larger file is taken at once where Windows allows it, else at the next restart."
+    if (-not (Confirm-Dark $text 'Set it' 'Not now')) { return }
+    $file = Join-Path ([IO.Path]::GetTempPath()) "hle-launcher-pagefile-$PID.txt"
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$pagefileScript`"", '-Set', '-Yes',
+        '-InitialMB', "$([int]($need.PageGB * 1024))", '-MaximumMB', "$([int]($need.MaxGB * 1024))")
+    try {
+        $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -WindowStyle Hidden -PassThru -RedirectStandardOutput $file
+        $null = $proc.Handle
+        $memory.Set = @{ Proc = $proc; File = $file }
+        $memSetButton.Enabled = $false
+        Set-Text $memSetText 'Setting it: Windows asks for administrator rights...' $c.Muted
+    } catch { Set-Text $memSetText "Not started: $($_.Exception.Message)" $c.Bad }
+}
+
+function Update-PageSet {
+    $p = $memory.Set
+    if (-not $p -or -not $p.Proc.HasExited) { return }
+    $memory.Set = $null
+    $lines = @()
+    if (Test-Path -LiteralPath $p.File) {
+        $lines = @([IO.File]::ReadAllLines($p.File) | Where-Object { $_.Trim() })
+        Remove-Item -LiteralPath $p.File -ErrorAction SilentlyContinue
+    }
+    $code = $(try { $p.Proc.ExitCode } catch { -1 })
+    $said = (@($lines | Select-Object -Last 3) -join ' ')
+    Set-Text $memSetText $(if ($said) { $said } else { "Ended (exit code $code)." }) $(if ($code -eq 0) { $c.Good } else { $c.Warn })
+    $tips.SetToolTip($memSetText, ($lines -join "`r`n"))
+    Update-MemoryPage
+}
+
 function Show-Page([int]$N) {
     for ($i = 0; $i -lt $pages.Count; $i++) {
         $pages[$i].Visible = $i -eq $N
@@ -1338,13 +1678,14 @@ function Show-Page([int]$N) {
     }
     $underline.Left = $tabs[$N].Left
     $script:page = $N
+    if ($N -eq 2 -and $script:ready) { Update-MemoryPage }
 }
 
 try {
     # The top: the name and the tabs.
     $null = New-Label $form 22 12 300 32 'hle-d3d12-amd' $c.Text $fonts.Title
     $null = New-Label $form 24 44 600 18 'Start the title, its graphics and where its files are. Hover anything for what it does.' $c.Muted $fonts.Small
-    $names = @('Play', 'Graphics', 'Paths', 'Output')
+    $names = @('Play', 'Graphics', 'Memory', 'Paths', 'Output')
     for ($i = 0; $i -lt $names.Count; $i++) {
         $t = New-Object Windows.Forms.Label -Property @{ Text = $names[$i]; Font = $fonts.Tab; TextAlign = 'MiddleCenter'; Tag = $i
             Location = [Drawing.Point]::new(24 + 116 * $i, 68); Size = [Drawing.Size]::new(112, 32); BackColor = $c.Back; ForeColor = $c.Muted
@@ -1373,7 +1714,10 @@ try {
     Add-Fact $ready1 110 'Ffx' "AMD's DLLs"
     Add-Fact $ready1 132 'Amd' 'AMD Software'
     Add-Fact $ready1 154 'Pc' 'This PC'
-    $warm = New-Card $pages[0] 0 190 414 308 'Shaders and pipelines made ahead'
+    $warm = New-Card $pages[0] 0 190 414 308 'Preload: made ahead, so the game does not stop'
+    $tips.SetToolTip($warm.Controls[0], ('A pipeline the title meets for the first time is made in game: a frame of up to half a second, a slow one seconds. ' +
+            'Made ahead, before the title, it costs nothing in game. Pick how much: the more, the longer it takes once (it is kept for the next starts), ' +
+            'and the fewer stutters in places you have not been to yet. A new graphics driver or translator makes them all again once.'))
     Add-WarmTiles $warm 40
     $barStep = New-Label $warm 16 212 300 18 'Nothing is being made now.' $c.Muted $fonts.Body
     $barPercent = New-Label $warm 318 210 80 20 '' $c.Text $fonts.Head
@@ -1382,10 +1726,10 @@ try {
     $barFill = New-Object Windows.Forms.Panel -Property @{ BackColor = $c.Accent; Location = [Drawing.Point]::new(0, 0); Size = [Drawing.Size]::new(0, 12) }
     $barTrack.Controls.Add($barFill)
     $warm.Controls.Add($barTrack)
-    $barText = New-Label $warm 16 250 382 18 'The bars show here, live, while they are made.' $c.Muted $fonts.Small
-    $prepareButton = New-Button $warm 16 272 190 28 'Update preload'
-    $planLabel = New-Label $warm 216 270 182 34 'only what is missing; the title does not start' $c.Muted $fonts.Small
-    $tips.SetToolTip($prepareButton, 'Makes only what is missing of the caches made ahead, with the preset picked above (play.ps1 -Warm only), and stops without starting the title; its output on the Output page.')
+    $barText = New-Label $warm 16 250 382 18 'With Start or Preload now, how far it is shows here, live.' $c.Muted $fonts.Small
+    $prepareButton = New-Button $warm 16 272 190 28 'Preload now (no game)'
+    $planLabel = New-Label $warm 216 270 182 34 'makes what is missing, then stops: the game does not start' $c.Muted $fonts.Small
+    $tips.SetToolTip($prepareButton, 'Makes only what is still missing for the preset picked above (play.ps1 -Warm only) and stops, without starting the game: the next Start is then quick. Its output is on the Output page; Stop there ends it, and the next one goes on where it was.')
     $go = New-Card $pages[0] 438 0 414 498 'Start'
     Add-Choice $go 44 'PcControls' 'Mouse and keyboard' 'Off: the keyboard drives a stand-in pad.'
     Add-Choice $go 96 'SkipMovies' 'Opening movies' 'Skip all: the menu backgrounds stay dark.'
@@ -1420,8 +1764,44 @@ try {
     $null = New-Label $pages[1] 0 380 852 36 ('* also in game. The rest takes effect at the next start. Hover a choice for what it does and what it ' +
         'measured (docs/tuning.md).') $c.Muted $fonts.Small
 
+    # Memory: the page file this PC wants, estimated and measured, and setting it.
+    $pf = New-Card $pages[2] 0 0 414 498 'Page file'
+    $tips.SetToolTip($pf.Controls[0], ('Windows gives programs memory up to its commit limit: the RAM and the page files together. The title takes far more than it uses at ' +
+            'once (35-44 GB at its peak, in bursts of 7 GB in 40 s), so a PC of 32 GB of RAM or less needs a page file. Too small, the layer first holds memory ' +
+            'back (slower), then cuts textures, and at the limit the run ends with 0x8007000E.'))
+    Add-Fact $pf 44 'MemRam' 'RAM'
+    Add-Fact $pf 66 'MemCard' 'Card memory'
+    Add-Fact $pf 88 'MemFiles' 'Page files'
+    Add-Fact $pf 110 'MemLimit' 'Commit limit'
+    Add-Fact $pf 132 'MemUsed' 'In use now'
+    $null = New-Label $pf 16 164 382 22 'Recommended for this PC' $c.Text $fonts.Head
+    $memAsk = New-Label $pf 16 188 382 26 '' $c.Text $fonts.Start
+    $memWhy = New-Label $pf 16 216 382 50 '' $c.Muted $fonts.Small
+    $memNow = New-Label $pf 16 268 382 40 '' $c.Muted $fonts.Small
+    $memSetButton = New-Button $pf 16 312 190 32 'Set it'
+    $memLookButton = New-Button $pf 216 312 182 32 'Look again'
+    $memSetText = New-Label $pf 16 352 382 56 '' $c.Muted $fonts.Small
+    $null = New-Label $pf 16 414 382 70 ('Set it runs scripts\pagefile.ps1 -Set with these sizes: it asks first, then Windows asks for administrator rights. A larger file is ' +
+        'taken at once where Windows allows it, else at the next restart. To undo it: System > About > Advanced system settings > Performance > ' +
+        'Settings > Advanced > Virtual memory.') $c.Muted $fonts.Small
+    $tips.SetToolTip($memSetButton, 'Sets the page file to the size recommended here (scripts\pagefile.ps1 -Set -InitialMB -MaximumMB), on the disk with a page file and room; it asks first.')
+    $tips.SetToolTip($memLookButton, 'Reads the page files, the commit and the last start again.')
+    $runCard = New-Card $pages[2] 438 0 414 498 'Measured in the starts made here'
+    $null = New-Label $runCard 16 40 382 96 ("While a start of this window runs the title, the window reads the PC's commit every second: what all the programs took of the RAM and " +
+        "the page files together. Right is at least $memoryMargin GB left at the worst moment: from 4 GB left the layer holds memory back (slower), " +
+        'from 1.5 GB it cuts textures, at none the run ends (0x8007000E). The most a start wanted sets the recommendation when it is more than the estimate.') $c.Muted $fonts.Small
+    Add-Fact $runCard 144 'RunWhen' 'Last start'
+    Add-Fact $runCard 166 'RunPeak' 'PC at its peak'
+    Add-Fact $runCard 188 'RunLeft' 'Least left'
+    Add-Fact $runCard 210 'RunGame' 'The title'
+    Add-Fact $runCard 232 'RunLayer' "The layer's words"
+    $memVerdict = New-Label $runCard 16 264 382 54 '' $c.Muted $fonts.Body
+    $memRuns = New-Label $runCard 16 324 382 36 '' $c.Muted $fonts.Small
+    $memSetButton.Add_Click({ Start-PageSet })
+    $memLookButton.Add_Click({ Update-MemoryPage })
+
     # Output: what the start prints, as it prints it (it has no console window of its own).
-    $outCard = New-Card $pages[3] 0 0 852 498 'Output of the start'
+    $outCard = New-Card $pages[4] 0 0 852 498 'Output of the start'
     $outStatus = New-Label $outCard 16 36 820 18 '' $c.Muted $fonts.Small
     $outputBox = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; ReadOnly = $true; WordWrap = $true; ScrollBars = 'Vertical'
         Location = [Drawing.Point]::new(16, 58); Size = [Drawing.Size]::new(820, 384); Font = $fonts.Mono; BorderStyle = 'None'
@@ -1448,11 +1828,11 @@ try {
     $clearButton.Add_Click({ $outputBox.Clear() })
 
     # Paths: each found by itself unless one is picked.
-    $found = New-Card $pages[2] 0 0 852 240 'Found by itself'
+    $found = New-Card $pages[3] 0 0 852 240 'Found by itself'
     Add-Path $found 44 'Exe' "Your copy's executable" $false 'Programs (*.exe)|*.exe'
     Add-Path $found 108 'Config' 'Settings file (hle.toml)' $false 'Settings (*.toml)|*.toml'
     Add-Path $found 172 'FidelityFX' "AMD's FidelityFX DLLs" $true "The folder with AMD's FidelityFX DLLs for PC"
-    $made = New-Card $pages[2] 0 252 414 212 'Build and preset'
+    $made = New-Card $pages[3] 0 252 414 212 'Build and preset'
     Add-Choice $made 44 'Build' 'Build' ''
     Add-Choice $made 96 'Preset' 'Preset' ''
     # A desktop shortcut that opens this window with no console at all (minimized, then hidden).
@@ -1472,7 +1852,7 @@ try {
                 Set-Text $shortcutText 'made on the desktop' $c.Good
             } catch { Set-Text $shortcutText "not made: $($_.Exception.Message)" $c.Bad }
         })
-    $other = New-Card $pages[2] 438 252 414 212 'Other'
+    $other = New-Card $pages[3] 438 252 414 212 'Other'
     Add-Choice $other 44 'LogFile' 'Log file' "Kept in %LOCALAPPDATA%\hle\logs."
     $null = New-Label $other 16 100 136 20 'More settings' $c.Muted
     $more = New-Object Windows.Forms.TextBox -Property @{ Text = [string]$s.More; Location = [Drawing.Point]::new(156, 97); Size = [Drawing.Size]::new(242, 24)
@@ -1507,6 +1887,8 @@ try {
             } catch { }
             $script:shown = $true
             Start-Plan
+            # (The page file once, for the warnings: it reads Windows' settings, a moment.)
+            try { Update-MemoryPage } catch { }
         })
     $form.Add_FormClosing({
             try { Read-Form; Save-Choices $script:s $Settings } catch { }
@@ -1514,9 +1896,9 @@ try {
             if ($out.Temp -and $out.File) { Remove-Item -LiteralPath $out.File -ErrorAction SilentlyContinue }
         })
     $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 1000 }
-    $timer.Add_Tick({ Update-Status })
+    $timer.Add_Tick({ Update-Status; Update-Memory })
     $liveTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
-    $liveTimer.Add_Tick({ Update-Progress; Update-Output; Update-Plan })
+    $liveTimer.Add_Tick({ Update-Progress; Update-Output; Update-Plan; Update-PageSet })
     Show-Page 0
     $ready = $true
     Select-Warm $s.WarmPreset
@@ -1525,6 +1907,10 @@ try {
         $null = $form.Handle
         Write-Output ('window built: {0} controls' -f $form.Controls.Count)
         Write-Output "starts with: $($preview.Text)"
+        Update-MemoryPage
+        foreach ($k in 'MemRam', 'MemCard', 'MemFiles', 'MemLimit', 'MemUsed', 'RunWhen', 'RunLeft') { Write-Output "memory $($k): $($facts[$k].Text)" }
+        Write-Output "memory asked: $($memAsk.Text) | $($memWhy.Text) | $($memNow.Text)"
+        Write-Output "resolutions: $(@($options.Output | ForEach-Object { $_[0] }) -join ', ')"
         foreach ($w in @(Get-Warnings $s)) { Write-Output "warning: $w" }
         $form.Dispose()
         exit 0

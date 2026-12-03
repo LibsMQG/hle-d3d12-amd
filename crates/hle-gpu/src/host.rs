@@ -9879,6 +9879,7 @@ impl Meter {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
         let dropped = crate::draw::take_dropped() as f64 / frames;
+        let builder_off = crate::draw::take_builder_off() as f64 / frames;
         // Null views made per frame (`HLE_NULL_COPIED`): plain texture,
         // plain buffer, of those the copied, others.
         let (nulls, nulls_copied) = crate::descriptor::host::take_nulls(frames);
@@ -10074,7 +10075,9 @@ impl Meter {
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
-                 dropped {dropped:.0} without a host pipeline ({making} being made) and \
+                 dropped {dropped:.0} ({builder_off:.0} of them stages of the ray-tracing structure \
+                 builder, not run while ray tracing is off; the others without a host pipeline, \
+                 {making} being made) and \
                  {indirect:.0} indirect; heap buffers {picked:.1} passes {picked_ms:.1} ms;                  texture slots written so far: {placed} placed, {objects} of objects; \
                  textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
                  {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; \
@@ -10248,6 +10251,7 @@ impl Host {
                         p.composer = None;
                     }
                     (p.width, p.height, p.format) = (width, height, format);
+                    fullscreen::resized(p.hwnd, (width, height));
                     tracing::info!(
                         width,
                         height,
@@ -10545,7 +10549,7 @@ impl Host {
             if let Err(e) = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER) {
                 tracing::warn!(error = %e, "DXGI's Alt+Enter not turned off");
             }
-            fullscreen::attach(hwnd);
+            fullscreen::attach(hwnd, (width, height));
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");

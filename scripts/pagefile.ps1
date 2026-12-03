@@ -6,12 +6,15 @@
 #                                 next restart. Nothing else is changed.
 #   -Yes     answers this script's own question in advance (Windows still asks for the rights)
 #   -Brief   one line, only when there is something to say (play.ps1 uses it)
+#   -InitialMB N -MaximumMB N   these sizes in place of the asked ones (the start window's Memory
+#            page sets what it recommends for this PC: estimated from its card, measured in its starts)
 # Asked (docs/requirements.md): with 20 GB of RAM or less, three times the RAM, initial and maximum
 # (49152 MB with 16 GB); with 21-32 GB, 32 GB initial and three times the RAM, at most 88 GB, maximum;
 # with more, nothing. The process commits 35-40 GB while it plays, with bursts of 7 GB in 40 s. A page
 # file left to Windows grows by itself, but only once the commit reaches 90 % of the limit, and only up
 # to three times the RAM and an eighth of its disk: a burst can outrun it.
-param([switch]$Set, [switch]$Yes, [switch]$Brief, [switch]$Elevated)
+param([switch]$Set, [switch]$Yes, [switch]$Brief, [switch]$Elevated,
+    [ValidateRange(0, 1048576)][int]$InitialMB = 0, [ValidateRange(0, 1048576)][int]$MaximumMB = 0)
 
 # What is asked for `$ramMB` of RAM: initial and maximum MB (0, 0: nothing).
 function Get-PageAsk([double]$ramMB) {
@@ -70,9 +73,10 @@ function Get-PageFiles($state) {
 }
 
 # How this PC stands: 'none' (nothing asked), 'ok', 'grows' (it can reach what is asked, but only by
-# growing on the way: a burst can outrun it), 'short' (it cannot reach it, or there is none).
-function Get-PageVerdict($state) {
-    $ask = Get-PageAsk $state.RamMB
+# growing on the way: a burst can outrun it), 'short' (it cannot reach it, or there is none). $ask:
+# initial and maximum MB asked, the rule's for the RAM if not given.
+function Get-PageVerdict($state, $ask = $null) {
+    if (-not $ask) { $ask = Get-PageAsk $state.RamMB }
     if ($ask[1] -eq 0) { return 'none' }
     $files = @(Get-PageFiles $state)
     if ($files.Count -eq 0) { return 'short' }
@@ -123,9 +127,12 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 $state = Get-PageState
 $ask = Get-PageAsk $state.RamMB
+# The sizes given (the start window's), in place of the rule's.
+$given = $InitialMB -gt 0
+if ($given) { $ask = @($InitialMB, [math]::Max($InitialMB, $MaximumMB)) }
 $ramGB = [math]::Round($state.RamMB / 1024)
 $files = @(Get-PageFiles $state)
-$verdict = Get-PageVerdict $state
+$verdict = Get-PageVerdict $state $ask
 $have = Format-PageFiles $files
 $askText = $(if ($ask[0] -eq $ask[1]) { "$($ask[0]) MB, initial and maximum" } else { "$($ask[0]) MB initial, $($ask[1]) MB maximum" })
 
@@ -149,7 +156,7 @@ if (-not $Set) {
         Write-Host "asked          : nothing with more than 32 GB of RAM"
         exit 0
     }
-    Write-Host "asked          : $askText (docs/requirements.md): the process commits 35-40 GB while it plays, with bursts"
+    Write-Host "asked          : $askText ($(if ($given) { "the start window's recommendation for this PC" } else { 'docs/requirements.md' })): the process commits 35-44 GB while it plays, with bursts"
     switch ($verdict) {
         'ok' { Write-Host 'as asked       : yes' -ForegroundColor Green }
         'grows' {
@@ -190,7 +197,8 @@ if (-not $admin) {
     if ($Elevated) { Write-Host 'Still without administrator rights: nothing changed.' -ForegroundColor Yellow; exit 4 }
     $before = $state.LimitMB
     try {
-        $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Set', '-Yes', '-Elevated')
+        $more = $(if ($given) { @('-InitialMB', "$($ask[0])", '-MaximumMB', "$($ask[1])") } else { @() })
+        $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Set', '-Yes', '-Elevated') + $more)
     } catch {
         Write-Host 'Windows did not give administrator rights: nothing changed.' -ForegroundColor Yellow
         exit 4

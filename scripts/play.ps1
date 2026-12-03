@@ -41,7 +41,9 @@
 #               only (`hle warm --near`): those a first drive through a place meets. 0 (the
 #               default) makes none; 20 held 91-92 % of a drive's new ones in two lists
 #               read offline, for about 13,500 pipelines more: on a cold driver cache about
-#               40 minutes (estimated), once per translator or driver
+#               40 minutes (estimated), once per translator or driver. 100000 (more than the
+#               title ever made) makes every pipeline in the book, the nearest first (the start
+#               window's All, with -WarmMinutes 1440)
 # -WarmMinutes  at most this many minutes at a start on the heavy ones and those of
 #               -WarmNear (5 by default); the next start goes on from there. 0: none of
 #               them, only the pipelines earlier runs drew with
@@ -88,7 +90,7 @@ param(
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidatePattern('^(\d{1,4}|off)$')][string]$Fps = '60',
     [ValidateSet('auto', 'always', 'off', 'only')][string]$Warm = 'auto',
-    [ValidateRange(0, 1000)][int]$WarmNear = 0,
+    [ValidateRange(0, 1000000)][int]$WarmNear = 0,
     [ValidateRange(0, 1440)][int]$WarmMinutes = 5,
     [switch]$NoAheadWindow,
     [string]$AheadState = '',
@@ -504,16 +506,16 @@ function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
             if ($ahead.LimitAt -lt 0) { $ahead.LimitAt = $ahead.Clock.Elapsed.TotalSeconds }
         }
         if ($phase -eq 'heavy') {
-            $What = 'Pipelines known to take long, heaviest first'
+            $What = 'Slow pipelines known, the slowest first'
             if ($ahead.HeavyAt -lt 0) { $ahead.HeavyAt = $ahead.Clock.Elapsed.TotalSeconds }
         }
         if ($phase -eq 'near') {
-            $Step = 3; $What = 'Pipelines near those, in the order the title made them'
+            $Step = 3; $What = $(if ($WarmNear -ge 100000) { 'Every other pipeline the title made, likeliest first' } else { 'Likely next pipelines, the likeliest first' })
             if ($ahead.NearAt -lt 0) { $ahead.NearAt = $ahead.Clock.Elapsed.TotalSeconds }
         }
         $doing = switch ($phase) {
             'driver' { 'the graphics driver opens (it reads its own pipeline cache first)' }
-            'cached' { 'already made under this key' }
+            'cached' { 'already made for this translator and card' }
             'none' { 'nothing written down yet' }
             'translating' { 'translated' }
             'again' { 'made again, one process at a time' }
@@ -530,7 +532,7 @@ function Show-Ahead([int]$Step, [int]$Steps, [string]$What) {
                 # Stopped at the limit; the next start goes on from there.
                 $within = $limit - ($ahead.Clock.Elapsed.TotalSeconds - $ahead.LimitAt)
                 $bar.SecondsRemaining = [int][math]::Max(0, [math]::Min($(if ($bar.ContainsKey('SecondsRemaining')) { $bar.SecondsRemaining } else { $limit }), $within))
-                $bar.CurrentOperation += "; at most $WarmMinutes min at a start, the next one goes on"
+                $bar.CurrentOperation += $(if ($WarmMinutes -ge 1440) { '; no time limit: stopped, the next start goes on' } else { "; at most $WarmMinutes min at a start, the next one goes on" })
             }
         } elseif ($done -gt 0) {
             $bar.Status = '{0:N0} {1}' -f $done, $doing
@@ -580,11 +582,11 @@ try {
         $ahead.Clock.Restart()
         $steps = $(if ($WarmNear -gt 0) { 3 } else { 2 })
         $shaders = @('shaders', '--progress') + @(if ($Warm -ne 'always') { '--if-new' }) + @($folder)
-        & $hle @shaders | Show-Ahead 1 $steps 'Translating the shaders'
+        & $hle @shaders | Show-Ahead 1 $steps "Translating the title's shaders for this PC"
         $took = $ahead.Clock.Elapsed.TotalSeconds
         $pipelines = @('warm', '--used', '--progress', '--minutes', "$WarmMinutes") + $(if ($WarmNear -gt 0) { @('--near', "$WarmNear") } else { @() })
-        & $hle @pipelines | Show-Ahead 2 $steps 'Pipelines earlier runs drew with'
-        Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines earlier runs drew with' -Completed
+        & $hle @pipelines | Show-Ahead 2 $steps 'Pipelines your runs met before'
+        Write-Progress -Id 2 -ParentId 1 -Activity 'Pipelines your runs met before' -Completed
         Write-Progress -Id 1 -Activity 'Caches made ahead of the start' -Completed
         if ($ahead.Window -or $AheadState) {
             # The window closes itself on this; -AheadState's file is left done for its reader.

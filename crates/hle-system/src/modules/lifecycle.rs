@@ -170,6 +170,26 @@ fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32,
     (left, top, w, h)
 }
 
+/// The process sees the screens in their pixels (per monitor, version 2)
+/// instead of the size Windows' display scale makes of them: without it, on a
+/// desktop scaled to 150 % a 3840x2160 screen is 2560x1440 to this process,
+/// Windows scales the window up (a softer picture), and the window's fitting
+/// and the fullscreen bars measure that smaller size. `HLE_DPI_AWARE=0`: as
+/// before. Called before any window is made.
+pub fn dpi_aware() {
+    use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    if std::env::var_os("HLE_DPI_AWARE").is_some_and(|v| v == "0") {
+        return;
+    }
+    // SAFETY: a plain setting of this process, made before any window.
+    let done = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if done != 0 {
+        tracing::info!("the screens are seen in their pixels (per-monitor DPI aware; HLE_DPI_AWARE=0: off)");
+    } else {
+        tracing::info!("the display scale awareness was not changed (set already, or an older Windows)");
+    }
+}
+
 fn parse_window_limit(value: &str) -> Option<(i32, i32)> {
     let (width, height) = value.trim().split_once(['x', 'X'])?;
     let (width, height) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
