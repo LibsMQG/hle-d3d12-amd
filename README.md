@@ -244,9 +244,10 @@ It checks this PC (Windows x64, AVX2, the card, its VRAM and driver, RAM and the
 points to the page-file window but does not change it), offers to install what is missing of
 Rust and the MSVC build tools with winget, asks where your own copy of the program is and writes
 `hle.toml` (caches and saves next to this folder in `<this folder>-data`, or `-DataDir`),
-builds `target\release\hle.exe` and makes a desktop shortcut that starts `play.ps1` with the
+builds `target\release\hle.exe` and makes a desktop shortcut that opens the start window, with the
 preset for this PC (`-RX7900XTX` on the reference build, `-Tuned` elsewhere; `-Preset` picks
-another). `-Play` starts it at the end instead of leaving you the shortcut. `-Check` only looks
+another). `-Play` opens the start window at the end, whose Start starts the title. With
+`-NoLauncher` the shortcut starts `play.ps1` instead, and `-Play` starts the title at once. `-Check` only looks
 and changes nothing; `-Exe`, `-NoBuild`, `-NoShortcut`, `-Yes` and `-Build diag` are for
 scripted use. Nothing of the program is downloaded or copied.
 
