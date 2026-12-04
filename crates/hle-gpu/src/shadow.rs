@@ -4369,12 +4369,15 @@ impl Shadow {
     /// nothing, and knows it without asking anything
     /// (`crate::watch::nothing_new`). `false` if it would have to ask.
     pub(crate) fn nothing_new(&self, address: usize, len: usize) -> bool {
+        use crate::watch::{Short, nothing_new_short};
         if self.place.is_some() {
+            nothing_new_short(Short::InPlace);
             return true;
         }
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
         if from >= to {
+            nothing_new_short(Short::Empty);
             return true;
         }
         // (`HLE_INTENT=1`) As in [`Shadow::update`].
@@ -4382,12 +4385,14 @@ impl Shadow {
             return true;
         }
         if !matches!(self.watched.load(Ordering::Relaxed), 1 | GUARDED) {
+            nothing_new_short(Short::NotWatched);
             return false;
         }
         // Around ranges shaders are writing the refresh asks gap by gap.
         if (!pending_flag() || self.has_pending.load(Ordering::Acquire))
             && self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from)
         {
+            nothing_new_short(Short::Pending);
             return false;
         }
         let copied = self.copied.read().unwrap_or_else(|e| e.into_inner());

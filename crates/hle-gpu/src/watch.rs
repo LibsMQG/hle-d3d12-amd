@@ -56,7 +56,11 @@ fn parts_on() -> bool {
 
 impl Shard {
     const fn new() -> Shard {
-        Shard { written: BTreeMap::new(), parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()) }
+        Shard {
+            written: BTreeMap::new(),
+            parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
+            most: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
+        }
     }
 
     /// Page `page` was found written by asking `now`: the parts in `parts`
@@ -66,9 +70,14 @@ impl Shard {
     /// newest number there is, as it always was; noted under the shared lock
     /// (renderer port #7) another asking with a higher number may have
     /// noted it first.
+    ///
+    /// The one place a note is written: its piece's highest ([`Shard::most`])
+    /// goes up with it, so it is never below any note of the piece.
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
         let before = self.written.get(&page).copied().unwrap_or(0);
         self.written.insert(page, before.max(now));
+        let most = self.most.entry(page >> SHARD_SHIFT).or_insert(0);
+        *most = (*most).max(now);
         if parts == WHOLE || !parts_on() {
             if now >= before {
                 self.parts.remove(&page);
@@ -137,6 +146,10 @@ struct Shard {
     /// the parts are known ([`parts_on`]); a page that is not here was
     /// written whole, as far as anyone knows.
     parts: std::collections::HashMap<usize, [u64; PARTS], std::hash::BuildHasherDefault<PageHash>>,
+    /// Piece number (`page >> SHARD_SHIFT`, 4 MiB) → the highest of its
+    /// pages' notes; a piece that is not here has none. What lets
+    /// [`nothing_new`] leave a piece unwalked ([`notes_max`]).
+    most: std::collections::HashMap<usize, u64, std::hash::BuildHasherDefault<PageHash>>,
 }
 
 impl Notes {
@@ -187,6 +200,49 @@ impl Notes {
                 all.into_iter().all(|(p, w)| each(p, w))
             }
         }
+    }
+
+    /// [`Notes::each`], leaving out the pieces that need no walking
+    /// ([`notes_max`]): a piece with no notes, or one that `left(from, to,
+    /// most)` lets go, its pages `[from, to)` in the range and `most` its
+    /// highest note ([`Shard::most`]). The same answer as `each` as long as
+    /// `left` lets go only a piece where `each` would say yes to any note no
+    /// higher than `most` at any of those pages. Counted in `seen`.
+    fn each_after(
+        &self,
+        first: usize,
+        last: usize,
+        left: impl Fn(usize, usize, u64) -> bool,
+        mut each: impl FnMut(usize, u64) -> bool,
+        seen: &mut NotesSeen,
+    ) -> bool {
+        let Some(pieces) = pieces(first, last) else {
+            seen.wide += 1;
+            return self.each(first, last, |p, w| {
+                seen.notes += 1;
+                each(p, w)
+            });
+        };
+        pieces.into_iter().all(|(from, to)| {
+            let s = self.read(shard_of(from));
+            match s.most.get(&(from >> SHARD_SHIFT)) {
+                None => {
+                    seen.empty += 1;
+                    true
+                }
+                Some(&most) if left(from, to, most) => {
+                    seen.left += 1;
+                    true
+                }
+                Some(_) => {
+                    seen.walked += 1;
+                    s.written.range(from..to).all(|(&p, &w)| {
+                        seen.notes += 1;
+                        each(p, w)
+                    })
+                }
+            }
+        })
     }
 
     /// The notes of pages `[first, last)` in page order. A part at a time.
@@ -1301,7 +1357,22 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
 /// taken whole, or 0) does not hold, as [`writes`] would answer with nothing
 /// asked: the submission's asking covers the range, or its blocks are known
 /// by their bits. `false` if something would have to be asked.
+///
+/// With [`notes_max`] the pieces of the journal whose every note the copy
+/// holds are not walked, found so by their highest note: the same answer.
 pub(crate) fn nothing_new(start: usize, end: usize, base: usize, copied: &[u64], ranged: u64) -> bool {
+    let max = notes_max();
+    let mut seen = NotesSeen::default();
+    #[cfg(feature = "diagnostics")]
+    let began = notes_counts::timed().then(std::time::Instant::now);
+    let answer = answer_new(start, end, base, copied, ranged, max, &mut seen);
+    #[cfg(feature = "diagnostics")]
+    notes_counts::checked(max, answer, &seen, began);
+    answer == Answer::Same
+}
+
+/// [`nothing_new`] and why; `max`: [`notes_max`].
+fn answer_new(start: usize, end: usize, base: usize, copied: &[u64], ranged: u64, max: bool, seen: &mut NotesSeen) -> Answer {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     // The bits first, then the journal, as in `writes`.
     let known = published(start, end);
@@ -1311,13 +1382,270 @@ pub(crate) fn nothing_new(start: usize, end: usize, base: usize, copied: &[u64],
     }
     let j = journal();
     if !known && !j.ahead.holds(first, last) {
-        return false;
+        return Answer::NotAsked;
     }
     let Some(taken) = first.checked_sub(base).and_then(|from| copied.get(from..last - base)) else {
-        return false;
+        return Answer::Outside;
     };
-    (ranged != 0 || taken.iter().all(|&at| at != 0))
-        && j.notes.each(first, last, |page, write| write <= taken[page - first].max(ranged))
+    if ranged == 0 && taken.contains(&0) {
+        return Answer::NeverTaken;
+    }
+    if notes_held(&j.notes, first, last, taken, ranged, max, seen) { Answer::Same } else { Answer::Written }
+}
+
+/// Whether every note of pages `[first, last)` is held by a copy that took
+/// page `first + i` after the asking `taken[i]`, or the whole range after
+/// `ranged`; with `max` ([`notes_max`]) leaving out the pieces whose highest
+/// note is held at all their pages ([`Notes::each_after`]).
+fn notes_held(notes: &Notes, first: usize, last: usize, taken: &[u64], ranged: u64, max: bool, seen: &mut NotesSeen) -> bool {
+    let held = |page: usize, write: u64| write <= taken[page - first].max(ranged);
+    if max {
+        // Every note of the piece is at most `most`: held at each page if
+        // the range was taken whole after it, or each page was.
+        let left = |from: usize, to: usize, most: u64| most <= ranged || taken[from - first..to - first].iter().all(|&at| most <= at);
+        notes.each_after(first, last, left, held, seen)
+    } else {
+        notes.each(first, last, |page, write| {
+            seen.notes += 1;
+            held(page, write)
+        })
+    }
+}
+
+/// What [`nothing_new`] said.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Answer {
+    /// Nothing new: the copy holds every write there is.
+    Same,
+    /// Neither the submission's asking holds the range nor its bits know it.
+    NotAsked,
+    /// The range is not all among the pages the copy keeps notes of.
+    Outside,
+    /// A page of it the copy never took, and no range that holds it was
+    /// taken whole.
+    NeverTaken,
+    /// A page of it written after the copy took it.
+    Written,
+}
+
+/// What [`Notes::each_after`] went through (or [`Notes::each`], its notes):
+/// pieces with no notes, pieces left out, pieces walked, ranges of more
+/// pieces than are walked one by one, notes walked. Counted for the line
+/// only (diagnostics).
+#[derive(Default, Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+struct NotesSeen {
+    empty: u64,
+    left: u64,
+    walked: u64,
+    wide: u64,
+    notes: u64,
+}
+
+/// Whether [`nothing_new`] leaves out the pieces of the journal (64 pages,
+/// 4 MiB) whose every note the copy holds, found so by a look at the piece's
+/// highest note ([`Shard::most`], [`Notes::each_after`]) instead of a walk of
+/// its notes: `HLE_NOTES_MAX=1`, or its phases of `HLE_AB=<s>,HLE_NOTES_MAX`
+/// (diagnostics). The answers are the same either way (`notes_max_tests`).
+///
+/// Why: the check walks every
+/// note of the range, ~13,400 times a frame from the submitting thread
+/// alone, and 9.1 ms of processor a frame went to it in the heap passes
+/// (WPR of the cell, 2026-12-04).
+pub(crate) fn notes_max() -> bool {
+    #[cfg(feature = "diagnostics")]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("HLE_NOTES_MAX")) {
+            return crate::ab::on(bit);
+        }
+    }
+    #[cfg(test)]
+    if NOTES_MAX_IN_TEST.get() {
+        return true;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_NOTES_MAX").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`notes_max`], for what this thread does.
+    pub(crate) static NOTES_MAX_IN_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Why a copy's check that nothing is new left before the journal
+/// (`Shadow::nothing_new`), for [`notes_max_line`].
+#[derive(Clone, Copy)]
+pub(crate) enum Short {
+    /// The copy is read in place: nothing to refresh.
+    InPlace,
+    /// Nothing of the copy in the range.
+    Empty,
+    /// The memory is not watched: it would have to be asked.
+    NotWatched,
+    /// Shaders are writing in the range: it is asked gap by gap.
+    Pending,
+}
+
+/// Counts a check that left before the journal (diagnostics).
+pub(crate) fn nothing_new_short(why: Short) {
+    #[cfg(feature = "diagnostics")]
+    notes_counts::short(why);
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = why;
+}
+
+/// [`nothing_new`]'s line of the frame lines, per frame (diagnostics).
+pub(crate) fn notes_max_line(frames: f64) {
+    #[cfg(feature = "diagnostics")]
+    notes_counts::line(frames);
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = frames;
+}
+
+/// [`nothing_new`]'s counts (diagnostics). Each thread keeps its own and
+/// gives them every [`notes_counts::EVERY`] checks, so that the threads
+/// checking side by side do not fight over them; a line takes them once a
+/// second ([`notes_max_line`]).
+#[cfg(feature = "diagnostics")]
+mod notes_counts {
+    use super::{Answer, NotesSeen, Short};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// The places of a state's counts: checks; their answers, in the order
+    /// of [`Answer`]; [`NotesSeen`]'s; checks timed and their nanoseconds.
+    const CHECKS: usize = 0;
+    const ANSWERS: usize = 1;
+    const EMPTY: usize = 6;
+    const LEFT: usize = 7;
+    const WALKED: usize = 8;
+    const WIDE: usize = 9;
+    const NOTES: usize = 10;
+    const TIMED: usize = 11;
+    const TIMED_NS: usize = 12;
+    const N: usize = 13;
+    /// A thread gives its counts every so many counts.
+    pub(super) const EVERY: u32 = 64;
+    /// One check in so many is timed (a divisor of [`EVERY`]).
+    const TIME_EVERY: u32 = 16;
+
+    /// By the state of [`super::notes_max`] at the check: off, on.
+    static COUNTS: [[AtomicU64; N]; 2] = [const { [const { AtomicU64::new(0) }; N] }; 2];
+    /// The checks that left before the journal, by [`Short`].
+    static SHORT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    struct Here {
+        counts: [[Cell<u64>; N]; 2],
+        short: [Cell<u64>; 4],
+        calls: Cell<u32>,
+    }
+
+    thread_local! {
+        static HERE: Here = const {
+            Here { counts: [const { [const { Cell::new(0) }; N] }; 2], short: [const { Cell::new(0) }; 4], calls: Cell::new(0) }
+        };
+    }
+
+    fn add(c: &Cell<u64>, n: u64) {
+        c.set(c.get() + n);
+    }
+
+    /// Counts what `count` counts on this thread, and every [`EVERY`] times
+    /// gives all of this thread's counts.
+    fn here(count: impl FnOnce(&Here)) {
+        HERE.with(|h| {
+            count(h);
+            let calls = h.calls.get() + 1;
+            if calls < EVERY {
+                h.calls.set(calls);
+                return;
+            }
+            h.calls.set(0);
+            for (mine, all) in h.counts.iter().flatten().zip(COUNTS.iter().flatten()).chain(h.short.iter().zip(&SHORT)) {
+                let n = mine.replace(0);
+                if n != 0 {
+                    all.fetch_add(n, Relaxed);
+                }
+            }
+        });
+    }
+
+    /// Whether the check about to be made is timed.
+    pub(super) fn timed() -> bool {
+        HERE.with(|h| h.calls.get() % TIME_EVERY == 0)
+    }
+
+    /// A check made: with [`super::notes_max`] `max`, what it said, what it
+    /// went through, when it began if timed.
+    pub(super) fn checked(max: bool, answer: Answer, seen: &NotesSeen, began: Option<std::time::Instant>) {
+        let ns = began.map(|b| b.elapsed().as_nanos() as u64);
+        here(|h| {
+            let c = &h.counts[max as usize];
+            add(&c[CHECKS], 1);
+            add(&c[ANSWERS + answer as usize], 1);
+            add(&c[EMPTY], seen.empty);
+            add(&c[LEFT], seen.left);
+            add(&c[WALKED], seen.walked);
+            add(&c[WIDE], seen.wide);
+            add(&c[NOTES], seen.notes);
+            if let Some(ns) = ns {
+                add(&c[TIMED], 1);
+                add(&c[TIMED_NS], ns);
+            }
+        });
+    }
+
+    /// A check that left before the journal.
+    pub(super) fn short(why: Short) {
+        here(|h| add(&h.short[why as usize], 1));
+    }
+
+    /// The line, per frame; none while nothing was counted.
+    pub(super) fn line(frames: f64) {
+        let take = |c: &AtomicU64| c.swap(0, Relaxed) as f64 / frames;
+        let n: [[f64; N]; 2] = std::array::from_fn(|s| std::array::from_fn(|i| take(&COUNTS[s][i])));
+        let short: [f64; 4] = std::array::from_fn(|i| take(&SHORT[i]));
+        if n.iter().flatten().chain(&short).all(|&v| v == 0.0) {
+            return;
+        }
+        let state = |c: &[f64; N]| {
+            let us = if c[TIMED] > 0.0 { c[TIMED_NS] / c[TIMED] / 1e3 } else { 0.0 };
+            format!(
+                "{:.0} checks, {:.0} said nothing is new; not: neither asked nor known {:.0}, outside the copy's notes {:.0}, \
+                 a page never taken {:.0}, a page written after its take {:.0}; pieces of 4 MiB with no notes {:.0}, left out by \
+                 their highest note {:.0}, walked {:.0}; ranges too wide for pieces {:.1}; notes walked {:.0}; {:.2} us a check \
+                 ({:.0} timed, one in {}), ~{:.2} ms in all",
+                c[CHECKS],
+                c[ANSWERS + Answer::Same as usize],
+                c[ANSWERS + Answer::NotAsked as usize],
+                c[ANSWERS + Answer::Outside as usize],
+                c[ANSWERS + Answer::NeverTaken as usize],
+                c[ANSWERS + Answer::Written as usize],
+                c[EMPTY],
+                c[LEFT],
+                c[WALKED],
+                c[WIDE],
+                c[NOTES],
+                us,
+                c[TIMED],
+                TIME_EVERY,
+                us * c[CHECKS] / 1e3,
+            )
+        };
+        tracing::info!(
+            "copies' checks that nothing is new, per frame (HLE_NOTES_MAX, now {}): with it off {}; with it on {}; left before \
+             the journal: read in place {:.0}, nothing of the copy there {:.0}, memory not watched {:.0}, shaders writing there {:.0}",
+            if super::notes_max() { "on" } else { "off" },
+            state(&n[0]),
+            state(&n[1]),
+            short[Short::InPlace as usize],
+            short[Short::Empty as usize],
+            short[Short::NotWatched as usize],
+            short[Short::Pending as usize],
+        );
+    }
 }
 
 impl Tracked {
@@ -6309,6 +6637,111 @@ mod many_askers_tests {
         BITS.clear(511);
         assert!(!BITS.all(300, 700) && BITS.all(300, 511) && BITS.all(512, 700));
         assert!(!BITS.all(1 << 40, (1 << 40) + 1), "outside the address space");
+    }
+}
+
+/// [`notes_max`]: the pieces left out by their highest note.
+#[cfg(test)]
+mod notes_max_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn rng(seed: &mut u64, n: usize) -> usize {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (*seed >> 33) as usize % n.max(1)
+    }
+
+    /// A piece's highest note is the highest of its pages' notes, whatever
+    /// the order and the parts they were noted with.
+    fn highest_is_kept(notes: &mut Notes) {
+        for (shard, part) in notes.0.iter_mut().enumerate() {
+            let s = part.get_mut().unwrap();
+            let mut most: HashMap<usize, u64> = HashMap::new();
+            for (&page, &w) in &s.written {
+                assert_eq!(shard_of(page), shard);
+                let m = most.entry(page >> SHARD_SHIFT).or_insert(0);
+                *m = (*m).max(w);
+            }
+            assert_eq!(s.most.len(), most.len(), "part {shard}: pieces with notes");
+            for (piece, m) in most {
+                assert_eq!(s.most.get(&piece), Some(&m), "part {shard}, piece {piece}");
+            }
+        }
+    }
+
+    /// With the pieces left out, every answer is the walk's: random notes
+    /// (noted out of order too, as under the shared lock), random ranges
+    /// across pieces and ranges of more pieces than are walked one by one,
+    /// takes before, at and after the notes, and wholes.
+    #[test]
+    fn notes_max_answers_as_the_walk() {
+        let mut seed = 0x2026_1204_u64;
+        let (mut answers, mut seen_on) = ([0usize; 2], NotesSeen::default());
+        for round in 0..120 {
+            let mut notes = Notes::new();
+            let wide = round % 10 == 9;
+            let pieces = if wide { 300 } else { 1 + rng(&mut seed, 12) };
+            let base = rng(&mut seed, 1 << 22);
+            let span = pieces << SHARD_SHIFT;
+            let mut now = 1u64;
+            for _ in 0..rng(&mut seed, if wide { 900 } else { 400 }) {
+                now += 1 + rng(&mut seed, 3) as u64;
+                // Now and then an older number, noted after a newer one.
+                let at = if rng(&mut seed, 8) == 0 { now - rng(&mut seed, now as usize) as u64 } else { now };
+                let parts = if rng(&mut seed, 2) == 0 { WHOLE } else { 1 << rng(&mut seed, PARTS) };
+                notes.note(base + rng(&mut seed, span), parts, at);
+            }
+            highest_is_kept(&mut notes);
+            for k in 0..if wide { 6 } else { 60 } {
+                // (A wide round's first range is all of it: more pieces than
+                // are walked one by one.)
+                let (first, last) = if wide && k == 0 {
+                    (base, base + span)
+                } else {
+                    let first = base + rng(&mut seed, span);
+                    let most = if wide && rng(&mut seed, 2) == 0 { span } else { 4 << SHARD_SHIFT };
+                    (first, first + 1 + rng(&mut seed, most))
+                };
+                // Most pages taken lately, some long ago or never.
+                let fresh = rng(&mut seed, 4) != 0;
+                let taken: Vec<u64> = (first..last)
+                    .map(|_| match rng(&mut seed, 16) {
+                        0 => 0,
+                        1..=3 => rng(&mut seed, now as usize + 2) as u64,
+                        _ if fresh => now + rng(&mut seed, 2) as u64,
+                        _ => now - rng(&mut seed, 8).min(now as usize - 1) as u64,
+                    })
+                    .collect();
+                let ranged = match rng(&mut seed, 4) {
+                    0 => rng(&mut seed, now as usize + 2) as u64,
+                    1 => now,
+                    _ => 0,
+                };
+                let (mut off, mut on) = (NotesSeen::default(), NotesSeen::default());
+                let walk = notes_held(&notes, first, last, &taken, ranged, false, &mut off);
+                let max = notes_held(&notes, first, last, &taken, ranged, true, &mut on);
+                assert_eq!(walk, max, "round {round}: pages {first:#x}..{last:#x} ({} pieces), ranged {ranged}", (last - first) >> SHARD_SHIFT);
+                assert!(on.notes <= off.notes, "round {round}: walked more notes with the highest");
+                answers[walk as usize] += 1;
+                seen_on.empty += on.empty;
+                seen_on.left += on.left;
+                seen_on.walked += on.walked;
+                seen_on.wide += on.wide;
+            }
+        }
+        // Both answers, and every way through, were seen.
+        assert!(answers[0] > 300 && answers[1] > 300, "answers no/yes: {answers:?}");
+        assert!(seen_on.empty > 0 && seen_on.left > 100 && seen_on.walked > 100 && seen_on.wide > 0, "{seen_on:?}");
+    }
+
+    /// The switch of this thread ([`NOTES_MAX_IN_TEST`]).
+    #[test]
+    fn notes_max_by_thread() {
+        let before = notes_max();
+        NOTES_MAX_IN_TEST.set(true);
+        assert!(notes_max());
+        NOTES_MAX_IN_TEST.set(false);
+        assert_eq!(notes_max(), before);
     }
 }
 

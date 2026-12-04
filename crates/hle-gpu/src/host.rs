@@ -4263,6 +4263,7 @@ fn late_line(frames: f64) {
     crate::port::log(frames);
     crate::port_cbv::log(frames);
     crate::watch::port_guard_line(frames);
+    crate::watch::notes_max_line(frames);
     crate::port_journal::line(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -11772,7 +11773,9 @@ mod refresh_tests {
     /// is so no more once something wrote it.
     #[test]
     fn unchanged_ranges_are_known() {
-        for view in [false, true] {
+        // Both ways of looking at the journal (`crate::watch::notes_max`).
+        for (view, max) in [(false, false), (true, false), (false, true), (true, true)] {
+            crate::watch::NOTES_MAX_IN_TEST.set(max);
             let region = title(8 * PAGE, view);
             // (A page read for the first time counts as written.)
             // SAFETY: the test's own memory.
@@ -11792,7 +11795,7 @@ mod refresh_tests {
                         break;
                     }
                 }
-                assert_eq!(known, expected, "view {view}: {what}");
+                assert_eq!(known, expected, "view {view}, notes max {max}: {what}");
                 let copied = copy.update(at, len);
                 crate::watch::ask_once_end();
                 copied
@@ -11812,6 +11815,7 @@ mod refresh_tests {
             // A longer range was never taken whole.
             assert!(!copy.nothing_new(region, 6 * PAGE));
         }
+        crate::watch::NOTES_MAX_IN_TEST.set(false);
     }
 
     /// Of a copy in the card's memory only the dwords title memory changed go
