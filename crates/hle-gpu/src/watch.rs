@@ -832,6 +832,12 @@ pub(crate) fn slow_asks() -> [u64; 3] {
 /// written by an asking of its own number, as from any thread that asks, and
 /// the submission still asks for itself. A page the title writes again after
 /// such a round faults once more.
+///
+/// Diagnostics builds, with `HLE_ASK_EARLY` given: `HLE_AB=<s>,HLE_ASK_EARLY`
+/// stops the rounds, and the notes of what submissions found written, in the
+/// phases with the switch off (`early_paused`), so that one run measures
+/// the submissions with and without it (2026-12-04: on the frame's chain the
+/// submitting thread waited for a round of it under way).
 fn early() -> Option<std::time::Duration> {
     static EVERY: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *EVERY.get_or_init(|| {
@@ -862,11 +868,24 @@ pub(crate) fn early_asks() -> [u64; 2] {
     [0, 1].map(|i| EARLY[i].swap(0, std::sync::atomic::Ordering::Relaxed))
 }
 
+/// Whether the early asking is stopped now: the phases of
+/// `HLE_AB=<s>,HLE_ASK_EARLY` with the switch off. Asking nothing early is
+/// what the thread does when no submission asks, so it may stop and start
+/// again at any time: the submissions ask for themselves.
+#[cfg(feature = "diagnostics")]
+fn early_paused() -> bool {
+    crate::ab::pick("HLE_ASK_EARLY") == Some(false)
+}
+
 /// A submission's asking found `written` (pages).
 fn note_hot(written: &[(usize, u16)]) {
     let Some(every) = early() else {
         return;
     };
+    #[cfg(feature = "diagnostics")]
+    if early_paused() {
+        return;
+    }
     let mut hot = HOT.lock().unwrap_or_else(|e| e.into_inner());
     for (page, _) in written {
         let n = hot.entry(page / EARLY_PIECE).or_default();
@@ -889,6 +908,12 @@ fn ask_early(every: std::time::Duration) {
     let mut last = 0u64;
     loop {
         std::thread::sleep(every);
+        #[cfg(feature = "diagnostics")]
+        if early_paused() {
+            // No rounds in the phase; look again now and then.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
         let pieces: Vec<usize> = {
             let mut hot = HOT.lock().unwrap_or_else(|e| e.into_inner());
             let now = ASKED.load(Relaxed);
