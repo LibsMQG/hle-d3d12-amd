@@ -11775,7 +11775,7 @@ mod refresh_tests {
     fn unchanged_ranges_are_known() {
         // Both ways of looking at the journal (`crate::watch::notes_max`).
         for (view, max) in [(false, false), (true, false), (false, true), (true, true)] {
-            crate::watch::NOTES_MAX_IN_TEST.set(max);
+            crate::watch::NOTES_MAX_IN_TEST.set(Some(max));
             let region = title(8 * PAGE, view);
             // (A page read for the first time counts as written.)
             // SAFETY: the test's own memory.
@@ -11815,7 +11815,7 @@ mod refresh_tests {
             // A longer range was never taken whole.
             assert!(!copy.nothing_new(region, 6 * PAGE));
         }
-        crate::watch::NOTES_MAX_IN_TEST.set(false);
+        crate::watch::NOTES_MAX_IN_TEST.set(None);
     }
 
     /// Of a copy in the card's memory only the dwords title memory changed go

@@ -1445,13 +1445,20 @@ struct NotesSeen {
 /// Whether [`nothing_new`] leaves out the pieces of the journal (64 pages,
 /// 4 MiB) whose every note the copy holds, found so by a look at the piece's
 /// highest note ([`Shard::most`], [`Notes::each_after`]) instead of a walk of
-/// its notes: `HLE_NOTES_MAX=1`, or its phases of `HLE_AB=<s>,HLE_NOTES_MAX`
-/// (diagnostics). The answers are the same either way (`notes_max_tests`).
+/// its notes: on unless `HLE_NOTES_MAX=0`, and in its phases of
+/// `HLE_AB=<s>,HLE_NOTES_MAX` (diagnostics). The answers are the same either
+/// way (`notes_max_tests`).
 ///
 /// Why: the check walks every
 /// note of the range, ~13,400 times a frame from the submitting thread
 /// alone, and 9.1 ms of processor a frame went to it in the heap passes
 /// (WPR of the cell, 2026-12-04).
+///
+/// On by default since the in-run A/B in the cell (2026-12-04, 16 pairs of
+/// 20 s phases): notes walked 106,666 -> 35,144 a frame, the submitting
+/// thread's refreshes -0.48 ms a frame (16 of 16 pairs), the frame's median
+/// -0.50 ms (15 of 16), the card's idle -0.21 ms; the share of checks that
+/// found nothing new the same (94.68 %).
 pub(crate) fn notes_max() -> bool {
     #[cfg(feature = "diagnostics")]
     {
@@ -1461,17 +1468,17 @@ pub(crate) fn notes_max() -> bool {
         }
     }
     #[cfg(test)]
-    if NOTES_MAX_IN_TEST.get() {
-        return true;
+    if let Some(on) = NOTES_MAX_IN_TEST.get() {
+        return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("HLE_NOTES_MAX").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| !std::env::var("HLE_NOTES_MAX").is_ok_and(|v| v.trim() == "0"))
 }
 
 #[cfg(test)]
 thread_local! {
-    /// [`notes_max`], for what this thread does.
-    pub(crate) static NOTES_MAX_IN_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`notes_max`], for what this thread does (`None`: as the process).
+    pub(crate) static NOTES_MAX_IN_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Why a copy's check that nothing is new left before the journal
@@ -6734,14 +6741,20 @@ mod notes_max_tests {
         assert!(seen_on.empty > 0 && seen_on.left > 100 && seen_on.walked > 100 && seen_on.wide > 0, "{seen_on:?}");
     }
 
-    /// The switch of this thread ([`NOTES_MAX_IN_TEST`]).
+    /// The switch of this thread ([`NOTES_MAX_IN_TEST`]), and on by default.
     #[test]
     fn notes_max_by_thread() {
         let before = notes_max();
-        NOTES_MAX_IN_TEST.set(true);
+        NOTES_MAX_IN_TEST.set(Some(true));
         assert!(notes_max());
-        NOTES_MAX_IN_TEST.set(false);
+        NOTES_MAX_IN_TEST.set(Some(false));
+        assert!(!notes_max());
+        NOTES_MAX_IN_TEST.set(None);
         assert_eq!(notes_max(), before);
+        // (Tests run without the variable: the default.)
+        if std::env::var_os("HLE_NOTES_MAX").is_none() {
+            assert!(notes_max(), "on by default");
+        }
     }
 }
 
