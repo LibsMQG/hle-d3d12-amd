@@ -5,6 +5,52 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## Caches kept lighter, texture fixes, an Engine page (2026-12-05)
+
+None of this was run in game yet; the switches that change the picture or
+the timing are off until an A/B says what they are worth.
+
+Pipelines and shaders. The library earlier runs saved is kept read only, and
+the pipelines a run makes go to a second, small library beside it: a save no
+longer writes the whole library (up to 1,352 MB) again for a handful of new
+pipelines (`HLE_LIBRARY_DELTA=0`: one library). The shaders' translations go
+to one file a translation key, each record checked (`HLE_SHADER_PACK=0`: a
+file each). Pipelines with the same root signature share one, so the root
+arguments bound stay bound (`HLE_ROOT_SHARE=0`: one each). All three on.
+
+Packed textures. The BC7 dictionary's entries are read whole: read as before,
+every index of entries 1-254 landed one pixel early, and so did every block
+predicted from them (2,101,646 of the title's 2,866,176 BC7 blocks differed
+from the reference decoder, none now; `HLE_BC7_DICTIONARY=0`: as before). The
+lanes are decoded with AVX2 (2.5 to 3.8 times as fast on the title's
+streams); `HLE_BCPACK_FAST_BC7=1` (off, needs BMI2) makes BC7 blocks from
+indices kept packed, the same bytes.
+
+Textures. Tile modes with bank rotation, the 64 KiB undefined layout of tiled
+resources and three more of the console's formats are laid out as the
+console does (always). A copy uploaded ahead of the lists is made only from a
+staging buffer the read filled: one not filled, or whose copy failed, is
+given back and made at draw time, where before it showed what the buffer held
+(grey or broken blocks). A partly mapped texture read as all zeros is read
+again rather than kept (`HLE_ZERO_READ_AGAIN=0`: kept). A sampler's record met
+in a heap of views gets a null view instead of a call D3D12 does not allow
+there (AMD's driver was seen to fault in the copy after it). Off:
+`HLE_PARTLY_CLAMP=1` (a partly mapped texture shown from its first whole
+level, not black) and `HLE_TEXTURE_MIP_DROP=1..3` (fewer levels, for cards
+with 8-12 GB).
+
+Translated shaders, off: `HLE_F32_DENORM=ftz|preserve`, `HLE_HDR_CLAMP=1`
+(colour outputs held in the 16-bit float range), `HLE_LDS_BOUNDS=1` (shared
+memory read and written only within what the shader declares). Each changes
+the translations' key: the first start with it translates them again.
+
+The start window has a sixth page, Engine, with all of these and the caches
+(their sizes, and emptying what is made again by itself, after asking). It
+finds AMD's FidelityFX DLLs beside this folder, in Downloads or on the
+Desktop, and where there are none it offers to get them from AMD's own SDK
+(v2.4.0), keeping them only if their sizes, SHA-256 and AMD's signature are
+right; `play.ps1` uses that folder when no other is named.
+
 ## Black bars, a Memory page, a clearer preload (2026-12-03)
 
 The picture keeps its 16:9 shape on a monitor of another shape (21:9, 16:10):
