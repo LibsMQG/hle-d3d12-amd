@@ -1,4 +1,4 @@
-# hle-d3d12-amd start window: how the title starts, on five pages, kept for the next time, and
+# hle-d3d12-amd start window: how the title starts, on six pages, kept for the next time, and
 # the start itself.
 #   launcher.cmd             in the repository folder: double-click for the window
 #   scripts\launcher.ps1     the same, from a PowerShell window
@@ -17,8 +17,13 @@
 #                            shows it as it is written; the window starts it with no console)
 #   -Plan -Log <file>        what is missing of the caches made ahead, counted and not made
 #                            (play.ps1 -WarmPlan, when this play.ps1 has it), written to that file
+#   -GetFidelityFX -Log <file>  gets AMD's FidelityFX DLLs for PC from AMD's own SDK repository into
+#                            %LOCALAPPDATA%\hle\fidelityfx, each checked against the bytes AMD
+#                            published and AMD's signature (the window's Get AMD's DLLs; it asks first)
 # Pages: Play (what is ready, the shaders and pipelines made ahead by a preset with their bars live,
-# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing), Memory (the page
+# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing), Engine (how
+# pipelines and shaders are made and kept, textures, the shaders' float math, and the caches: their
+# size, emptying them), Memory (the page
 # file this PC wants, estimated and measured in the starts made here, and setting it), Paths (your
 # copy, hle.toml, AMD's DLLs, the build and the preset, each found by itself unless one is picked,
 # and each checked to be what it should: the title's executable, a valid hle.toml, AMD's DLLs
@@ -26,7 +31,8 @@
 # Every choice is a switch of scripts\play.ps1 (docs/tuning.md says what each one measured): the
 # window only keeps them and starts play.ps1 with them. They take effect at the start, as each
 # changes how the title starts, but for the window mode (Alt+Enter or F11 in game) and the numbers
-# panel (F3). Nothing is downloaded.
+# panel (F3). Nothing is downloaded but AMD's DLLs, and only when asked (Get AMD's DLLs: Paths, or
+# Start with FSR and none found).
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [string]$Settings = '',
@@ -40,7 +46,8 @@ param(
     [string]$Preset = '',
     [string]$Build = '',
     [string]$Log = '',
-    [switch]$Plan
+    [switch]$Plan,
+    [switch]$GetFidelityFX
 )
 $ErrorActionPreference = 'Stop'
 # Numbers and times in English, whatever the PC's language.
@@ -77,7 +84,22 @@ $options = [ordered]@{
     SkipMovies  = @(@('off', 'play them'), @('once', 'skip the opening ones'), @('all', 'skip all (menus stay dark)'))
     PcControls  = @(@('off', 'off (the keyboard as a pad)'), @('on', 'on'))
     LogFile     = @(@('on', 'on'), @('off', 'off'))
+    # Engine: each first value is the program's own default, which the start then does not name.
+    PipelineWait  = @(@('500', '500 ms (the default)'), @('50', '50 ms'), @('5', '5 ms'))
+    LibraryDelta  = @(@('on', 'on (the default)'), @('off', 'off: one library, as before'))
+    ShaderPack    = @(@('on', 'on (the default)'), @('off', 'off: a file a translation'))
+    RootShare     = @(@('on', 'on (the default)'), @('off', 'off: one for each pipeline'))
+    Bc7Dictionary = @(@('on', 'read whole (the default, the fix)'), @('off', 'as before the fix'))
+    FastBc7       = @(@('off', 'off (the default)'), @('on', 'on (where the CPU has BMI2)'))
+    PartlyClamp   = @(@('off', 'off (the default)'), @('on', 'on'))
+    MipDrop       = @(@('0', 'all levels (the default)'), @('1', 'one level less'), @('2', 'two levels less'), @('3', 'three levels less'))
+    F32Denorm     = @(@('title', 'as translated (the default)'), @('ftz', 'flushed to zero'), @('preserve', 'preserved'))
+    HdrClamp      = @(@('off', 'off (the default)'), @('on', 'on'))
+    LdsBounds     = @(@('off', 'off (the default)'), @('on', 'on'))
 }
+# The Engine page's switches that are part of the shaders' translations: changed, the shaders are
+# translated again at the next start (their key changes), and the pipelines made again.
+$translationKeys = @('F32Denorm', 'HdrClamp', 'LdsBounds')
 # What is made ahead of a start, so that the title does not stop to make it in game (a pipeline it
 # meets for the first time is a frame of up to half a second, a slow one seconds): the shaders when
 # their key changed, the pipelines earlier runs drew with, the slow ones known, and then as many
@@ -132,6 +154,17 @@ $help = @{
     PcControls  = 'Full mouse and keyboard play (HLE_PC_CONTROLS; README.md, PC controls, lists the keys). Off, the keyboard drives a stand-in pad.'
     LogFile     = "The start's output kept in $logs too, a file a start."
     More        = 'Any other setting, NAME=value;NAME=value (play.ps1 -More), over the ones the pages make.'
+    PipelineWait  = "How long a frame may wait in all for pipelines still being made (HLE_PIPELINE_WAIT_MS). Past it, a draw whose pipeline is not made yet is left out of that frame (it shows a frame or more late) instead of the frame waiting on. 500 ms: the program's default. Less: fewer long frames where the title meets new pipelines, more things that show late. Not measured here."
+    LibraryDelta  = 'The pipeline library earlier runs saved is kept as it is, and the pipelines a run makes go to a second, small library beside it (HLE_LIBRARY_DELTA): a save no longer writes the whole library (up to 1,352 MB) again for a handful of new pipelines. Off: one library, as before.'
+    ShaderPack    = "The shaders' translations in one file a translation key (HLE_SHADER_PACK), checked record by record, in place of a file each: fewer files to open and look for at a start. Off: a file a translation, as before."
+    RootShare     = "Pipelines with the same root signature share one (HLE_ROOT_SHARE), so that the root arguments bound stay bound from one pipeline to the next. Off: one for each pipeline, as before."
+    Bc7Dictionary = "How the BC7 dictionary entries of the title's packed textures are read (HLE_BC7_DICTIONARY). Read whole is the fix: read as before, every index of those entries landed one pixel early, and so did every block predicted from them (2,101,646 of the title's 2,866,176 BC7 blocks differed from the reference decoder). It changes what the textures look like, not the speed."
+    FastBc7       = 'BC7 blocks of packed textures made from indices kept packed in 64-bit fields (HLE_BCPACK_FAST_BC7): the same bytes as the usual way (checked over 4,096 varied records), on a CPU with BMI2 (Ryzen, and Intel Core from 2013 on); elsewhere the usual way runs. Not measured in game.'
+    PartlyClamp   = "A placed texture the title has mapped only in part is shown from its first whole level instead of black, and whole again when all of it is there (HLE_PARTLY_CLAMP). Our runs have 4,114 to 4,546 uploads of textures not all mapped. Its slots are made again at each change, which costs CPU time: off until an A/B says how much."
+    MipDrop       = "Host copies of the title's placed textures of at least 1024 texels start this many levels lower (HLE_TEXTURE_MIP_DROP; at least two levels are kept): less of the card's memory, blurrier textures. For cards with 8 to 12 GB. Not measured in game."
+    F32Denorm     = "How the translated shaders treat 32-bit floats too small for their normal form (HLE_F32_DENORM): as translated (nothing set, as before), flushed to zero, or preserved. Part of the translations: changed, the shaders are translated again at the next start (a few minutes) and the pipelines made again."
+    HdrClamp      = "A pixel shader's float colour outputs held in [-65024, 65024], and a NaN made 0 (HLE_HDR_CLAMP), after the NaN guard that is always on: against white or black dots from values past what a 16-bit float target holds. Part of the translations (see Float denormals). Not measured in game."
+    LdsBounds     = "A shader's reads of its shared memory past what its header declares read 0, and its writes there are skipped (HLE_LDS_BOUNDS): against a shader that strays and writes over its neighbours' data. Part of the translations (see Float denormals). Never tried in game."
 }
 
 # What this PC is, asked once: the cards, the processor, the RAM, the screen's size and the preset
@@ -220,23 +253,143 @@ function Resolve-Exe($S) {
     if ($found.Count) { @{ Path = $found[0].FullName; From = $from } } else { @{ Path = ''; From = '' } }
 }
 
+# Where this window gets AMD's DLLs into (Get AMD's DLLs), and the first place looked in.
+$ffxHome = Join-Path $kept 'fidelityfx'
+# AMD's DLLs as AMD publishes them in its own FidelityFX SDK repository (GPUOpen-LibrariesAndSDKs/
+# FidelityFX-SDK, tag v2.4.0, folder Kits/FidelityFX/signedbin, and AMD's license beside them): each
+# one got here must be these bytes (SHA-256), and each DLL signed by AMD as well.
+$ffxSource = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/v2.4.0/Kits/FidelityFX'
+$ffxFiles = @(
+    @{ From = 'signedbin/amd_fidelityfx_upscaler_dx12.dll'; Name = 'amd_fidelityfx_upscaler_dx12.dll'; Bytes = 57664272
+        Sha = 'AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE' }
+    @{ From = 'signedbin/amd_fidelityfx_framegeneration_dx12.dll'; Name = 'amd_fidelityfx_framegeneration_dx12.dll'; Bytes = 29679376
+        Sha = 'E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6' }
+    @{ From = 'signedbin/amd_fidelityfx_loader_dx12.dll'; Name = 'amd_fidelityfx_loader_dx12.dll'; Bytes = 39184
+        Sha = 'E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB' }
+    @{ From = 'docs/license.md'; Name = 'AMD-FidelityFX-SDK-license.md'; Bytes = 65770
+        Sha = '32357259B965D6A8001E9E508BA60EDA6034027C5923A7D226FFBAFF813C2BFB' }
+)
+$ffxMB = [int][math]::Round((($ffxFiles | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum) / 1MB)
+
+# The copy of the repository a folder lies in ('' if none): the program refuses AMD's DLLs there.
+function Get-RepoAbove([string]$Path) {
+    try { $at = [IO.Path]::GetFullPath($Path) } catch { return '' }
+    for (; $at; $at = Split-Path $at -Parent) {
+        if (Test-Path -LiteralPath (Join-Path $at '.hle-root') -PathType Leaf) { return $at }
+    }
+    ''
+}
+
+# AMD's DLLs on this PC, looked for once: where this window gets them, and the folders next to this
+# repository's folder, in Downloads and on the desktop (a
+# folder of them, or the SDK unpacked there: its Kits\FidelityFX\signedbin); none inside a copy of
+# the repository. '' if none.
+function Search-FidelityFX {
+    $places = @($ffxHome)
+    $parents = @((Split-Path $repo -Parent), (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('Desktop'))
+    foreach ($p in $parents) {
+        if ($p) { $places += @(Get-ChildItem -LiteralPath $p -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { $_.FullName }) }
+    }
+    foreach ($p in $places) {
+        foreach ($d in @($p, (Join-Path $p 'Kits\FidelityFX\signedbin'), (Join-Path $p 'signedbin'))) {
+            if ((Test-Path -LiteralPath (Join-Path $d 'amd_fidelityfx_upscaler_dx12.dll') -PathType Leaf) -and -not (Get-RepoAbove $d)) { return $d }
+        }
+    }
+    ''
+}
+
 # AMD's DLLs: the folder picked, or where the program finds them itself (HLE_FIDELITYFX_DIR,
-# fidelityfx_dir in hle.toml), or a folder of them next to this repository's folder or in
-# %LOCALAPPDATA%\hle\fidelityfx (looked for once). @{ Path; From }.
+# fidelityfx_dir in hle.toml), or one found on this PC (Search-FidelityFX). @{ Path; From }.
 function Find-FidelityFX($S) {
     if ($S.FidelityFX) { return @{ Path = $S.FidelityFX; From = 'picked' } }
     if ($env:HLE_FIDELITYFX_DIR) { return @{ Path = $env:HLE_FIDELITYFX_DIR; From = 'HLE_FIDELITYFX_DIR' } }
     $dir = Get-ConfigValue (Get-ConfigPath $S) 'fidelityfx_dir'
     if ($dir) { return @{ Path = $dir; From = 'hle.toml' } }
-    if ($null -eq $script:ffxFound) {
-        $script:ffxFound = ''
-        $places = @(Join-Path $kept 'fidelityfx') + @(Get-ChildItem -LiteralPath (Split-Path $repo -Parent) -Directory -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending | ForEach-Object { $_.FullName })
-        foreach ($p in $places) {
-            if (Test-Path -LiteralPath (Join-Path $p 'amd_fidelityfx_upscaler_dx12.dll')) { $script:ffxFound = $p; break }
+    if ($null -eq $script:ffxFound) { $script:ffxFound = Search-FidelityFX }
+    if (-not $script:ffxFound) { return @{ Path = ''; From = '' } }
+    $where = $(if ($script:ffxFound -eq $ffxHome) { 'where Get AMD''s DLLs puts them' } else { 'on this PC' })
+    @{ Path = $script:ffxFound; From = "found $where" }
+}
+
+# Gets AMD's DLLs from AMD's repository into $Into, saying each step with $Say: into a folder of
+# their own first, each file checked (its size, its SHA-256 against $ffxFiles, a DLL's signature
+# by AMD), and only all of them checked take the place of what $Into held. 0 if got, else 1.
+function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { & $Say 'Not now: hle.exe is running, and it may hold the DLLs open.'; return 1 }
+    $part = "$Into.part"
+    $web = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
+        New-Item -ItemType Directory -Force $part | Out-Null
+        $web = New-Object Net.WebClient
+        $web.Headers['User-Agent'] = 'hle-d3d12-amd start window'
+        $i = 0
+        foreach ($f in $ffxFiles) {
+            $i++
+            & $Say ([string]::Format($en, "{0}/{1}: {2} ({3:N1} MB) from AMD's FidelityFX SDK, v2.4.0...", $i, $ffxFiles.Count, $f.Name, ($f.Bytes / 1MB)))
+            $to = Join-Path $part $f.Name
+            $web.DownloadFile("$ffxSource/$($f.From)", $to)
+            $len = (Get-Item -LiteralPath $to).Length
+            if ($len -ne $f.Bytes) { throw "$($f.Name) came with $len bytes, not AMD's $($f.Bytes)" }
+            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $to).Hash
+            if ($sha -ne $f.Sha) { throw "$($f.Name) is not the file AMD published (its SHA-256 is $sha)" }
+            if ($f.Name -like '*.dll') {
+                $sig = Get-AuthenticodeSignature -LiteralPath $to
+                if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'Advanced Micro Devices') {
+                    throw "$($f.Name) does not carry AMD's signature (Windows says $($sig.Status))"
+                }
+            }
         }
+        if (Test-Path -LiteralPath $Into) { Remove-Item -LiteralPath $Into -Recurse -Force }
+        Move-Item -LiteralPath $part -Destination $Into
+        & $Say "Got: $($ffxFiles.Count) files in $Into, the same bytes AMD published, the DLLs signed by AMD. AMD's license is beside them."
+        0
+    } catch {
+        & $Say "Not got: $($_.Exception.Message). Nothing was kept."
+        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
+        1
+    } finally { if ($web) { $web.Dispose() } }
+}
+
+# The cache folder the program uses: HLE_CACHE_DIR, cache_dir in hle.toml (a relative one from the
+# repository's folder, where starts run), else %LOCALAPPDATA%\hle\cache, as crates\hle-core\src\config.rs.
+function Get-CacheDir($S) {
+    $dir = $env:HLE_CACHE_DIR
+    if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'cache_dir' }
+    if ($dir) { return $(if ([IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $repo $dir }) }
+    Join-Path $env:LOCALAPPDATA 'hle\cache'
+}
+
+# What emptying the caches removes, in $Dir: the shaders' translations (made again at the next
+# start), and the pipeline library with what was made ahead of it (made again by the next start's
+# preload). What the title made is kept: the list of its pipelines and shaders, which preload goes
+# by and only playing writes again. @(@{ Path; What }).
+function Get-CacheParts([string]$Dir) {
+    $pipes = Join-Path $Dir 'pipelines'
+    $list = @(@{ Path = (Join-Path $Dir 'shaders'); What = 'translations' }, @{ Path = (Join-Path $Dir 'shaders-done.txt'); What = 'translations' })
+    foreach ($n in 'host-pipelines.bin', 'host-pipelines.next', 'host-pipelines-delta.bin', 'host-pipelines-delta.next', 'warm-done.txt', 'warm-bad.txt') {
+        $list += @{ Path = (Join-Path $pipes $n); What = 'library' }
     }
-    if ($script:ffxFound) { @{ Path = $script:ffxFound; From = 'found next to the repository' } } else { @{ Path = ''; From = '' } }
+    @($list | Where-Object { Test-Path -LiteralPath $_.Path })
+}
+
+# The bytes and files under $Path (a file or a folder); counted up to 400,000 files.
+function Measure-Bytes([string]$Path) {
+    $r = @{ Bytes = 0L; Files = 0; More = $false }
+    try {
+        if (Test-Path -LiteralPath $Path -PathType Leaf) { $r.Bytes = (Get-Item -LiteralPath $Path).Length; $r.Files = 1; return $r }
+        foreach ($f in ([IO.DirectoryInfo]::new($Path)).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) {
+            $r.Bytes += $f.Length
+            $r.Files++
+            if ($r.Files -ge 400000) { $r.More = $true; break }
+        }
+    } catch { }
+    $r
+}
+
+function Format-Bytes([double]$Bytes) {
+    if ($Bytes -ge 1GB) { [string]::Format($en, '{0:0.0} GB', $Bytes / 1GB) } elseif ($Bytes -ge 1MB) { [string]::Format($en, '{0:0} MB', $Bytes / 1MB) } else { [string]::Format($en, '{0:0} KB', $Bytes / 1KB) }
 }
 
 function Resolve-Build($S) {
@@ -262,7 +415,7 @@ function Read-Choices([string]$Path) {
     $s = Get-Default
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $s }
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
-        if ($line -notmatch '^\s*([A-Za-z]+)\s*=(.*)$') { continue }
+        if ($line -notmatch '^\s*([A-Za-z][A-Za-z0-9]*)\s*=(.*)$') { continue }
         $k = $Matches[1]
         $v = $Matches[2].Trim()
         if (-not $s.Contains($k)) { continue }
@@ -276,6 +429,8 @@ function Read-Choices([string]$Path) {
 
 # Written whole (a new file renamed over the old one).
 function Save-Choices($S, [string]$Path) {
+    # The checks (-Smoke) only read.
+    if ($Smoke) { return }
     $dir = Split-Path $Path -Parent
     if ($dir) { New-Item -ItemType Directory -Force $dir | Out-Null }
     $lines = @("# The start window's choices (scripts\launcher.ps1), one NAME=value a line; an empty path is found by itself.")
@@ -328,6 +483,16 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.RenderScale -ne 'title') { $more.HLE_RENDER_SCALE = $S.RenderScale }
     if ($S.PcControls -eq 'on') { $more.HLE_PC_CONTROLS = '1' }
     if ($S.Panel -eq 'on') { $more.HLE_PANEL = '1' }
+    # The Engine page: each switch named only away from the program's own default.
+    if ($S.PipelineWait -ne '500') { $more.HLE_PIPELINE_WAIT_MS = $S.PipelineWait }
+    foreach ($e in @(@('LibraryDelta', 'HLE_LIBRARY_DELTA'), @('ShaderPack', 'HLE_SHADER_PACK'), @('RootShare', 'HLE_ROOT_SHARE'), @('Bc7Dictionary', 'HLE_BC7_DICTIONARY'))) {
+        if ($S[$e[0]] -eq 'off') { $more[$e[1]] = '0' }
+    }
+    foreach ($e in @(@('FastBc7', 'HLE_BCPACK_FAST_BC7'), @('PartlyClamp', 'HLE_PARTLY_CLAMP'), @('HdrClamp', 'HLE_HDR_CLAMP'), @('LdsBounds', 'HLE_LDS_BOUNDS'))) {
+        if ($S[$e[0]] -eq 'on') { $more[$e[1]] = '1' }
+    }
+    if ($S.MipDrop -ne '0') { $more.HLE_TEXTURE_MIP_DROP = $S.MipDrop }
+    if ($S.F32Denorm -ne 'title') { $more.HLE_F32_DENORM = $S.F32Denorm }
     foreach ($pair in ($S.More -split ';' | Where-Object { $_.Trim() })) {
         $k, $v = $pair -split '=', 2
         if ($null -ne $v -and $k.Trim()) { $more[$k.Trim()] = $v.Trim().Trim("'", '"') }
@@ -476,7 +641,7 @@ function Test-Config([string]$Path) {
 # the folder otherwise); the signatures looked at once a folder and its files' times.
 $signatures = @{}
 function Test-FidelityFX([string]$Path) {
-    if (-not $Path) { return New-Check 'warn' 'Not found: only FSR and frame generation need them (README.md, AMD FidelityFX).' }
+    if (-not $Path) { return New-Check 'warn' "Not found: only FSR and frame generation need them. Get AMD's DLLs (Paths) fetches them from AMD, or pick their folder." }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return New-Check 'bad' "No folder $Path." }
     if (-not (Test-Path -LiteralPath (Join-Path $Path 'amd_fidelityfx_upscaler_dx12.dll'))) { return New-Check 'bad' "No amd_fidelityfx_upscaler_dx12.dll in it: not AMD's FidelityFX DLLs for PC." }
     $dlls = @(Get-ChildItem -LiteralPath $Path -Filter *.dll -File -ErrorAction SilentlyContinue)
@@ -555,6 +720,9 @@ function Get-Warnings($S) {
         if ($smaller) { $w += 'Frame generation on the smaller console model: subtitles were seen broken in one run.' }
     }
     if ($S.RayTracing -eq 'on') { $w += 'Ray tracing: about a third slower.' }
+    $math = @($translationKeys | Where-Object { $S[$_] -ne $options[$_][0][0] })
+    if ($math.Count) { $w += "Engine, shader math changed: the shaders' key changes with it; the next start translates them again (a few minutes) and makes the pipelines again." }
+    if ($S.MipDrop -ne '0') { $w += "Engine, textures $($S.MipDrop) level(s) less: blurrier textures, less of the card's memory." }
     $asked = (Get-PlayArgs $S $false).More
     $size = $(if ($asked -and $asked.HLE_OUTPUT) { $asked.HLE_OUTPUT } else { '' })
     if ($size -and $wideSizes -notcontains $size) {
@@ -651,6 +819,15 @@ if ($Plan) {
     $lines = @(& $play @a *>&1 | ForEach-Object { "$_" })
     if ($Log) { [IO.File]::WriteAllLines($Log, [string[]]$lines, (New-Object Text.UTF8Encoding $false)) } else { $lines }
     exit 0
+}
+if ($GetFidelityFX) {
+    # Each step said as it happens, in the -Log file the window reads (and here).
+    $sayStep = {
+        param([string]$Text)
+        Write-Host $Text
+        if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
+    }
+    exit (Get-FidelityFXFromAmd $ffxHome $sayStep)
 }
 if ($Run) {
     $code = @(Invoke-Start $s $WarmOnly.IsPresent)[-1]
@@ -800,6 +977,8 @@ function Get-PageNeed($S) {
 # 4 GB or more of its own: the caches made ahead are hle.exe too, much smaller); when it ended, what it
 # found (Complete-MemoryRun). Starts that only make the caches ahead are not measured.
 $memory = @{ Run = $null; Need = $null; Short = ''; Set = $null }
+# The Engine page's caches as last looked at (Update-CachePage): the folder, what emptying removes.
+$cache = @{ Dir = ''; Parts = @() }
 function Update-Memory {
     $mine = $null -ne $script:started -and -not $script:started.HasExited
     if ($mine -and -not $bar.CachesOnly) {
@@ -864,7 +1043,7 @@ function Complete-MemoryRun {
 }
 
 # ---------------------------------------------------------------------------
-# The window: dark, five pages chosen by the tabs at its top.
+# The window: dark, six pages chosen by the tabs at its top.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 # The page file's own functions (Get-PageState, Get-PageFiles, Get-PageVerdict, Format-PageFiles).
 . $pagefileScript
@@ -917,6 +1096,9 @@ $blocked = ''
 $planState = @{}
 $planSupported = [IO.File]::ReadAllText($play) -match '\[switch\]\$WarmPlan'
 $shown = $false
+# Getting AMD's DLLs (Start-FidelityFXGet): its process and the file it tells its steps in; whether
+# Start asked for it (Start then says it may be pressed again).
+$ffxGet = @{ Proc = $null; File = ''; FromStart = $false }
 # The phases the programs tell (apps\hle: the callers of progress.rs); another is shown by its name.
 $knownPhases = @('start', 'driver', 'cached', 'none', 'translating', 'used', 'all', 'again', 'heavy', 'near')
 
@@ -1236,7 +1418,7 @@ function Update-View {
         elseif (-not $screenInfo) { 'This screen: not known.' }
         elseif ($otherShape) { "This screen: $screen ($($screenInfo.Shape)); another shape: black bars beside it." }
         else { "This screen: $screen ($($screenInfo.Shape))." })
-    $hints['Fsr'].Text = $(if ($ffx.Path) { "AMD's DLLs: $($ffxCheck.Text)" } else { "AMD's DLLs not found: see Paths." })
+    $hints['Fsr'].Text = $(if ($ffx.Path) { "AMD's DLLs: $($ffxCheck.Text)" } else { "AMD's DLLs not found: Get AMD's DLLs (Paths)." })
     $hints['Fsr'].ForeColor = $(if ($S.Fsr -eq 'off' -and -not $smaller) { $c.Muted } elseif ($ffx.Path) { Get-LevelColor $ffxCheck.Level } else { $c.Warn })
     $hints['FrameGen'].Text = $(if ($S.Fsr -ne 'off') { 'Never together with AFMF in AMD Software.' } elseif ($smaller) { 'With FSR quality on the smaller model.' } else { 'Needs FSR: off without it.' })
     $hints['FrameGen'].ForeColor = $(if ($S.FrameGen -eq 'on' -and $S.Fsr -eq 'off' -and -not $smaller) { $c.Warn } else { $c.Muted })
@@ -1312,15 +1494,19 @@ function Update-Status {
     }
     $counting = $null -ne $planState.Proc -and -not $planState.Proc.HasExited
     $other = -not $mine -and -not $counting -and [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
-    $startButton.Enabled = -not ($mine -or $other -or $counting -or $script:blocked)
+    $getting = $null -ne $ffxGet.Proc -and -not $ffxGet.Proc.HasExited
+    $startButton.Enabled = -not ($mine -or $other -or $counting -or $getting -or $script:blocked)
+    $ffxGetButton.Enabled = -not ($mine -or $other -or $getting)
+    $clearButton2.Enabled = -not ($mine -or $other) -and $cache.Parts.Count -gt 0
     $prepareButton.Enabled = $startButton.Enabled
     $stopButton.Enabled = $mine
     $outputTab = $(if ($mine) { 'Output (live)' } else { 'Output' })
-    if ($tabs[4].Text -ne $outputTab) { $tabs[4].Text = $outputTab }
+    if ($tabs[5].Text -ne $outputTab) { $tabs[5].Text = $outputTab }
     $ended = $(if ($null -ne $script:endedAt) {
             "ended at $($script:endedAt.ToString('HH:mm:ss', $en)) after $(Format-Seconds ($script:endedAt - $script:startedAt).TotalSeconds)$(if ($null -ne $script:exitCode) { ", exit code $($script:exitCode)" })"
         } else { '' })
     $text = $(if ($mine) { "Started at $($script:startedAt.ToString('HH:mm:ss', $en)): what applies at a start is locked until it ends; its output is on the Output page." }
+        elseif ($getting) { "Getting AMD's DLLs (Paths)..." }
         elseif ($counting) { 'Counting what is missing of the caches made ahead (after a restart the driver reads its cache first)...' }
         elseif ($other) { 'hle.exe is running (another start): one start at a time.' }
         elseif ($script:blocked) { "Start waits for $($script:blocked)." }
@@ -1424,6 +1610,15 @@ function Set-Text($Label, [string]$Text, $Color) {
 function Start-FromWindow([bool]$CachesOnly) {
     Read-Form
     Save-Choices $script:s $Settings
+    # FSR or frame generation asked for and AMD's DLLs nowhere: offered once, before the start (the
+    # title keeps its own upscaler without them).
+    if (-not $CachesOnly -and $script:s.Fsr -ne 'off' -and -not (Find-FidelityFX $script:s).Path) {
+        $text = "FSR needs AMD's FidelityFX DLLs for PC, and none were found on this PC. Get them now from AMD's own FidelityFX SDK repository on GitHub (v2.4.0, about $ffxMB MB)? Each file is checked against the bytes AMD published and AMD's signature; AMD's license comes with them. Not now: the title starts with its own upscaler."
+        if (Confirm-Dark $text "Get them" 'Not now') {
+            Start-FidelityFXGet $true
+            return
+        }
+    }
     # The bars of this start, in a file of its own.
     if ($bar.File) { Remove-Item -LiteralPath $bar.File -ErrorAction SilentlyContinue }
     foreach ($k in @($bar.Keys)) { $bar.Remove($k) }
@@ -1454,6 +1649,96 @@ function Start-FromWindow([bool]$CachesOnly) {
     $script:exitCode = $null
     Update-Status
     Update-Progress
+}
+
+# Gets AMD's DLLs in the background (launcher.ps1 -GetFidelityFX), its steps shown on the Paths
+# page as they come; it asks first unless Start just asked ($Asked).
+function Start-FidelityFXGet([bool]$Asked) {
+    if ($null -ne $ffxGet.Proc -and -not $ffxGet.Proc.HasExited) { return }
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) {
+        Set-Text $ffxGetText 'Not while hle.exe runs: it may hold the DLLs open.' $c.Warn
+        return
+    }
+    if (-not $Asked) {
+        $text = "Get AMD's FidelityFX DLLs for PC from AMD's own FidelityFX SDK repository on GitHub (GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, v2.4.0): the upscaler, frame generation, AMD's loader and AMD's license, about $ffxMB MB, into $ffxHome? Each file is checked against the bytes AMD published and AMD's signature, and kept only if all are right. AMD's license applies to them."
+        if (-not (Confirm-Dark $text 'Get them' 'Not now')) { return }
+    }
+    $ffxGet.FromStart = $Asked
+    $ffxGet.File = Join-Path ([IO.Path]::GetTempPath()) "hle-launcher-fidelityfx-$PID.txt"
+    Remove-Item -LiteralPath $ffxGet.File -ErrorAction SilentlyContinue
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$self`"", '-GetFidelityFX', '-Settings', "`"$Settings`"", '-Log', "`"$($ffxGet.File)`"")
+    try {
+        $ffxGet.Proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -WorkingDirectory $repo -WindowStyle Hidden -PassThru
+        $null = $ffxGet.Proc.Handle
+        Set-Text $ffxGetText "Getting them from AMD ($ffxMB MB)..." $c.Muted
+    } catch { Set-Text $ffxGetText "Not started: $($_.Exception.Message)" $c.Bad }
+    Update-Status
+}
+
+function Update-FidelityFXGet {
+    $p = $ffxGet.Proc
+    if ($null -eq $p) { return }
+    $lines = @()
+    if ($ffxGet.File -and (Test-Path -LiteralPath $ffxGet.File)) {
+        try { $lines = @([IO.File]::ReadAllLines($ffxGet.File) | Where-Object { $_.Trim() }) } catch { }
+    }
+    if (-not $p.HasExited) {
+        if ($lines.Count) { Set-Text $ffxGetText $lines[-1] $c.Muted }
+        return
+    }
+    $ffxGet.Proc = $null
+    Remove-Item -LiteralPath $ffxGet.File -ErrorAction SilentlyContinue
+    $code = $(try { $p.ExitCode } catch { 1 })
+    $last = $(if ($lines.Count) { $lines[-1] } else { "Ended (exit code $code)." })
+    if ($code -eq 0 -and $ffxGet.FromStart) { $last += ' Press Start.' }
+    Set-Text $ffxGetText $last $(if ($code -eq 0) { $c.Good } else { $c.Bad })
+    $tips.SetToolTip($ffxGetText, ($lines -join "`r`n"))
+    # Looked for again: the folder they went to is the first place.
+    $script:ffxFound = $null
+    Update-View
+}
+
+# The Engine page's caches as they are now: the folder, the translations, the library, what is kept.
+function Update-CachePage {
+    $form.Cursor = [Windows.Forms.Cursors]::WaitCursor
+    try {
+        $dir = Get-CacheDir $script:s
+        $cache.Dir = $dir
+        Set-Fact 'CacheDir' $dir $(if (Test-Path -LiteralPath $dir) { $c.Text } else { $c.Muted })
+        $parts = @(Get-CacheParts $dir)
+        $sum = @{ translations = @{ Bytes = 0L; Files = 0; More = $false }; library = @{ Bytes = 0L; Files = 0; More = $false } }
+        foreach ($part in $parts) {
+            $m = Measure-Bytes $part.Path
+            $sum[$part.What].Bytes += $m.Bytes; $sum[$part.What].Files += $m.Files; $sum[$part.What].More = $sum[$part.What].More -or $m.More
+        }
+        $say = { param($x) if ($x.Files) { [string]::Format($en, '{0}, {1:N0}{2} files', (Format-Bytes $x.Bytes), $x.Files, $(if ($x.More) { '+' } else { '' })) } else { 'none' } }
+        Set-Fact 'CacheShaders' (& $say $sum.translations) $c.Text
+        Set-Fact 'CachePipes' (& $say $sum.library) $c.Text
+        $book = @('known-pipelines.bin', 'known-shaders.bin' | ForEach-Object { Join-Path $dir "pipelines\$_" } | Where-Object { Test-Path -LiteralPath $_ })
+        $bookBytes = 0L
+        foreach ($b in $book) { $bookBytes += (Get-Item -LiteralPath $b).Length }
+        Set-Fact 'CacheBook' $(if ($book.Count) { "$(Format-Bytes $bookBytes): kept when the caches are emptied" } else { 'none yet: written as the title plays' }) $c.Muted
+        $cache.Parts = $parts
+        $clearButton2.Enabled = $parts.Count -gt 0
+    } finally { $form.Cursor = [Windows.Forms.Cursors]::Default }
+}
+
+# Empties the caches that are made again by themselves (Get-CacheParts), after asking; not while
+# a start runs.
+function Clear-Caches {
+    $running = ($null -ne $script:started -and -not $script:started.HasExited) -or [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+    if ($running) { Set-Text $cacheText 'Not while a start or hle.exe runs.' $c.Warn; return }
+    Update-CachePage
+    if (-not $cache.Parts.Count) { Set-Text $cacheText 'Nothing to empty.' $c.Muted; return }
+    $text = "Empty the caches in $($cache.Dir)? The shaders' translations ($($facts['CacheShaders'].Text)) and the pipeline library ($($facts['CachePipes'].Text)) go. The next start translates the shaders again (a few minutes) and its preload makes the pipelines again from the list of those the title made, which is kept. AMD's driver keeps its own cache. For a cache that went bad, or after trying settings of the shaders."
+    if (-not (Confirm-Dark $text 'Empty them' 'Keep them')) { return }
+    $failed = @()
+    foreach ($part in $cache.Parts) {
+        try { Remove-Item -LiteralPath $part.Path -Recurse -Force -ErrorAction Stop } catch { $failed += (Split-Path $part.Path -Leaf) }
+    }
+    Set-Text $cacheText $(if ($failed.Count) { "Not all emptied (in use?): $($failed -join ', ')." } else { 'Emptied: the next start makes them again.' }) $(if ($failed.Count) { $c.Warn } else { $c.Good })
+    Update-CachePage
+    Start-Plan
 }
 
 # The count of what is missing for the preset picked (launcher.ps1 -Plan: play.ps1 -WarmPlan),
@@ -1536,13 +1821,15 @@ function Show-AllSettings {
 
 # A question in the window's own colours and words (Windows' own box would answer in its language).
 function Confirm-Dark([string]$Text, [string]$Yes, [string]$No) {
+    # As tall as the text needs (at least the three lines it always had).
+    $high = [math]::Max(60, [Windows.Forms.TextRenderer]::MeasureText($Text, $fonts.Body, [Drawing.Size]::new(400, 0), [Windows.Forms.TextFormatFlags]'WordBreak').Height + 6)
     $ask = New-Object Windows.Forms.Form -Property @{ Text = 'hle-d3d12-amd'; StartPosition = 'CenterParent'; FormBorderStyle = 'FixedDialog'
-        MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; ClientSize = [Drawing.Size]::new(440, 150)
+        MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; ClientSize = [Drawing.Size]::new(440, 90 + $high)
         BackColor = $c.Card; ForeColor = $c.Text; Font = $fonts.Body
     }
-    $null = New-Label $ask 20 20 400 60 $Text $c.Text $fonts.Body
-    $yesButton = New-Button $ask 20 96 190 36 $Yes
-    $noButton = New-Button $ask 230 96 190 36 $No $true
+    $null = New-Label $ask 20 20 400 $high $Text $c.Text $fonts.Body
+    $yesButton = New-Button $ask 20 (36 + $high) 190 36 $Yes
+    $noButton = New-Button $ask 230 (36 + $high) 190 36 $No $true
     $yesButton.DialogResult = [Windows.Forms.DialogResult]::Yes
     $noButton.DialogResult = [Windows.Forms.DialogResult]::No
     $ask.AcceptButton = $noButton
@@ -1678,14 +1965,15 @@ function Show-Page([int]$N) {
     }
     $underline.Left = $tabs[$N].Left
     $script:page = $N
-    if ($N -eq 2 -and $script:ready) { Update-MemoryPage }
+    if ($N -eq 2 -and $script:ready) { Update-CachePage }
+    if ($N -eq 3 -and $script:ready) { Update-MemoryPage }
 }
 
 try {
     # The top: the name and the tabs.
     $null = New-Label $form 22 12 300 32 'hle-d3d12-amd' $c.Text $fonts.Title
     $null = New-Label $form 24 44 600 18 'Start the title, its graphics and where its files are. Hover anything for what it does.' $c.Muted $fonts.Small
-    $names = @('Play', 'Graphics', 'Memory', 'Paths', 'Output')
+    $names = @('Play', 'Graphics', 'Engine', 'Memory', 'Paths', 'Output')
     for ($i = 0; $i -lt $names.Count; $i++) {
         $t = New-Object Windows.Forms.Label -Property @{ Text = $names[$i]; Font = $fonts.Tab; TextAlign = 'MiddleCenter'; Tag = $i
             Location = [Drawing.Point]::new(24 + 116 * $i, 68); Size = [Drawing.Size]::new(112, 32); BackColor = $c.Back; ForeColor = $c.Muted
@@ -1764,8 +2052,39 @@ try {
     $null = New-Label $pages[1] 0 380 852 36 ('* also in game. The rest takes effect at the next start. Hover a choice for what it does and what it ' +
         'measured (docs/tuning.md).') $c.Muted $fonts.Small
 
+    # Engine: how pipelines and shaders are made and kept, textures, the shaders' float math, and
+    # the caches.
+    $shaderCard = New-Card $pages[2] 0 0 414 498 'Pipelines and shaders'
+    Add-Choice $shaderCard 44 'PipelineWait' 'Pipeline wait' 'Less: fewer long frames, more things late.'
+    Add-Choice $shaderCard 96 'LibraryDelta' 'Second library' 'A save writes only the new pipelines.'
+    Add-Choice $shaderCard 148 'ShaderPack' 'One file' "The translations in one file a key."
+    Add-Choice $shaderCard 200 'RootShare' 'Shared roots' 'Root arguments stay bound across pipelines.'
+    $null = New-Label $shaderCard 16 262 382 22 'Caches' $c.Text $fonts.Head
+    Add-Fact $shaderCard 288 'CacheDir' 'Folder'
+    Add-Fact $shaderCard 310 'CacheShaders' 'Translations'
+    Add-Fact $shaderCard 332 'CachePipes' 'Pipelines'
+    Add-Fact $shaderCard 354 'CacheBook' "The title's list"
+    $clearButton2 = New-Button $shaderCard 16 384 190 30 'Empty the caches'
+    $cacheOpenButton = New-Button $shaderCard 216 384 182 30 'Open the folder'
+    $cacheText = New-Label $shaderCard 16 422 382 62 ('Emptied, the shaders are translated again and the pipelines made again by themselves; ' +
+        "the list of what the title made is kept. AMD's driver keeps its own cache.") $c.Muted $fonts.Small
+    $tips.SetToolTip($clearButton2, "Removes the shaders' translations and the pipeline library from the cache folder (it asks first); the list of the pipelines and shaders the title made, which preload goes by, is kept. Not while a start runs.")
+    $tips.SetToolTip($cacheOpenButton, 'Opens the cache folder the program uses (HLE_CACHE_DIR, cache_dir in hle.toml, or %LOCALAPPDATA%\hle\cache).')
+    $clearButton2.Add_Click({ Clear-Caches })
+    $cacheOpenButton.Add_Click({ if ($cache.Dir -and (Test-Path -LiteralPath $cache.Dir)) { Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$($cache.Dir)`"" } })
+    $texCard = New-Card $pages[2] 438 0 414 262 'Textures'
+    Add-Choice $texCard 44 'Bc7Dictionary' 'BC7 dictionary' 'Read whole: the fix (textures, not speed).'
+    Add-Choice $texCard 96 'FastBc7' 'Packed BC7' 'Same bytes, another way; needs BMI2.'
+    Add-Choice $texCard 148 'PartlyClamp' 'Partly mapped' 'Shown from the first whole level, not black.'
+    Add-Choice $texCard 200 'MipDrop' 'Fewer levels' 'Less card memory, blurrier: 8-12 GB cards.'
+    $mathCard = New-Card $pages[2] 438 274 414 224 'Shader math'
+    Add-Choice $mathCard 44 'F32Denorm' 'Float denormals' "Changed: the shaders are translated again."
+    Add-Choice $mathCard 96 'HdrClamp' 'Colour clamp' 'Against white or black dots.'
+    Add-Choice $mathCard 148 'LdsBounds' 'Shared memory' 'Reads past its end read 0. Never tried.'
+    $null = New-Label $mathCard 16 200 382 18 'Hover a choice for what it does and what it measured.' $c.Muted $fonts.Small
+
     # Memory: the page file this PC wants, estimated and measured, and setting it.
-    $pf = New-Card $pages[2] 0 0 414 498 'Page file'
+    $pf = New-Card $pages[3] 0 0 414 498 'Page file'
     $tips.SetToolTip($pf.Controls[0], ('Windows gives programs memory up to its commit limit: the RAM and the page files together. The title takes far more than it uses at ' +
             'once (35-44 GB at its peak, in bursts of 7 GB in 40 s), so a PC of 32 GB of RAM or less needs a page file. Too small, the layer first holds memory ' +
             'back (slower), then cuts textures, and at the limit the run ends with 0x8007000E.'))
@@ -1786,7 +2105,7 @@ try {
         'Settings > Advanced > Virtual memory.') $c.Muted $fonts.Small
     $tips.SetToolTip($memSetButton, 'Sets the page file to the size recommended here (scripts\pagefile.ps1 -Set -InitialMB -MaximumMB), on the disk with a page file and room; it asks first.')
     $tips.SetToolTip($memLookButton, 'Reads the page files, the commit and the last start again.')
-    $runCard = New-Card $pages[2] 438 0 414 498 'Measured in the starts made here'
+    $runCard = New-Card $pages[3] 438 0 414 498 'Measured in the starts made here'
     $null = New-Label $runCard 16 40 382 96 ("While a start of this window runs the title, the window reads the PC's commit every second: what all the programs took of the RAM and " +
         "the page files together. Right is at least $memoryMargin GB left at the worst moment: from 4 GB left the layer holds memory back (slower), " +
         'from 1.5 GB it cuts textures, at none the run ends (0x8007000E). The most a start wanted sets the recommendation when it is more than the estimate.') $c.Muted $fonts.Small
@@ -1801,7 +2120,7 @@ try {
     $memLookButton.Add_Click({ Update-MemoryPage })
 
     # Output: what the start prints, as it prints it (it has no console window of its own).
-    $outCard = New-Card $pages[4] 0 0 852 498 'Output of the start'
+    $outCard = New-Card $pages[5] 0 0 852 498 'Output of the start'
     $outStatus = New-Label $outCard 16 36 820 18 '' $c.Muted $fonts.Small
     $outputBox = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; ReadOnly = $true; WordWrap = $true; ScrollBars = 'Vertical'
         Location = [Drawing.Point]::new(16, 58); Size = [Drawing.Size]::new(820, 384); Font = $fonts.Mono; BorderStyle = 'None'
@@ -1828,11 +2147,11 @@ try {
     $clearButton.Add_Click({ $outputBox.Clear() })
 
     # Paths: each found by itself unless one is picked.
-    $found = New-Card $pages[3] 0 0 852 240 'Found by itself'
+    $found = New-Card $pages[4] 0 0 852 240 'Found by itself'
     Add-Path $found 44 'Exe' "Your copy's executable" $false 'Programs (*.exe)|*.exe'
     Add-Path $found 108 'Config' 'Settings file (hle.toml)' $false 'Settings (*.toml)|*.toml'
     Add-Path $found 172 'FidelityFX' "AMD's FidelityFX DLLs" $true "The folder with AMD's FidelityFX DLLs for PC"
-    $made = New-Card $pages[3] 0 252 414 212 'Build and preset'
+    $made = New-Card $pages[4] 0 252 414 212 'Build and preset'
     Add-Choice $made 44 'Build' 'Build' ''
     Add-Choice $made 96 'Preset' 'Preset' ''
     # A desktop shortcut that opens this window with no console at all (minimized, then hidden).
@@ -1852,7 +2171,7 @@ try {
                 Set-Text $shortcutText 'made on the desktop' $c.Good
             } catch { Set-Text $shortcutText "not made: $($_.Exception.Message)" $c.Bad }
         })
-    $other = New-Card $pages[3] 438 252 414 212 'Other'
+    $other = New-Card $pages[4] 438 252 414 212 'Other'
     Add-Choice $other 44 'LogFile' 'Log file' "Kept in %LOCALAPPDATA%\hle\logs."
     $null = New-Label $other 16 100 136 20 'More settings' $c.Muted
     $more = New-Object Windows.Forms.TextBox -Property @{ Text = [string]$s.More; Location = [Drawing.Point]::new(156, 97); Size = [Drawing.Size]::new(242, 24)
@@ -1864,6 +2183,10 @@ try {
     $boxes['More'] = $more
     $null = New-Label $other 156 125 242 18 'NAME=value;NAME=value (play.ps1 -More)' $c.Muted $fonts.Small
     Add-Choice $other 148 'Translate' 'Shaders translated' 'A new translator or driver changes their key.'
+    $ffxGetButton = New-Button $pages[4] 0 470 190 28 "Get AMD's DLLs"
+    $ffxGetText = New-Label $pages[4] 200 474 652 20 "From AMD's own FidelityFX SDK (v2.4.0, about $ffxMB MB), checked against AMD's bytes and signature; it asks first." $c.Muted $fonts.Small
+    $tips.SetToolTip($ffxGetButton, "Gets AMD's FidelityFX DLLs for PC (the upscaler, frame generation, AMD's loader, and AMD's license) from GPUOpen-LibrariesAndSDKs/FidelityFX-SDK on GitHub, tag v2.4.0, into $ffxHome, where this window and play.ps1 find them. Each file must be the bytes AMD published (SHA-256) and each DLL signed by AMD, or nothing is kept.")
+    $ffxGetButton.Add_Click({ Start-FidelityFXGet $false })
 
     $status = New-Label $form 24 624 852 20 '' $c.Muted $fonts.Small
     $prepareButton.Add_Click({ Start-FromWindow $true })
@@ -1898,7 +2221,7 @@ try {
     $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 1000 }
     $timer.Add_Tick({ Update-Status; Update-Memory })
     $liveTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
-    $liveTimer.Add_Tick({ Update-Progress; Update-Output; Update-Plan; Update-PageSet })
+    $liveTimer.Add_Tick({ Update-Progress; Update-Output; Update-Plan; Update-PageSet; Update-FidelityFXGet })
     Show-Page 0
     $ready = $true
     Select-Warm $s.WarmPreset
@@ -1911,6 +2234,10 @@ try {
         foreach ($k in 'MemRam', 'MemCard', 'MemFiles', 'MemLimit', 'MemUsed', 'RunWhen', 'RunLeft') { Write-Output "memory $($k): $($facts[$k].Text)" }
         Write-Output "memory asked: $($memAsk.Text) | $($memWhy.Text) | $($memNow.Text)"
         Write-Output "resolutions: $(@($options.Output | ForEach-Object { $_[0] }) -join ', ')"
+        Update-CachePage
+        foreach ($k in 'CacheDir', 'CacheShaders', 'CachePipes', 'CacheBook') { Write-Output "cache $($k): $($facts[$k].Text)" }
+        $ffx = Find-FidelityFX $s
+        Write-Output "AMD's DLLs: $(if ($ffx.Path) { "$($ffx.Path) ($($ffx.From))" } else { 'not found' })"
         foreach ($w in @(Get-Warnings $s)) { Write-Output "warning: $w" }
         $form.Dispose()
         exit 0

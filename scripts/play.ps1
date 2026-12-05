@@ -116,6 +116,19 @@ if ($More -is [string]) {
 } elseif ($More -isnot [hashtable]) {
     Write-Host "play.ps1: -More takes @{K='V'} or ""K=V;K=V"", not a $($More.GetType().Name)"; return
 }
+# fidelityfx_dir in the config file the start reads (HLE_CONFIG, else hle.toml, or the old
+# victory.toml), '' if none: AMD's DLLs for PC, as the start finds them after -FidelityFX and
+# HLE_FIDELITYFX_DIR.
+function Get-ConfigFidelityFX {
+    $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $config = $(if ($env:HLE_CONFIG) { $env:HLE_CONFIG } elseif (Test-Path (Join-Path $root 'hle.toml')) { 'hle.toml' } else { 'victory.toml' })
+    if (-not [IO.Path]::IsPathRooted($config)) { $config = Join-Path $root $config }
+    $entry = $(if (Test-Path -LiteralPath $config) { Select-String -LiteralPath $config -Pattern '^\s*fidelityfx_dir\s*=\s*(["''])(?<dir>.*?)\1' | Select-Object -First 1 })
+    if (-not $entry) { return '' }
+    $dir = $entry.Matches[0].Groups['dir'].Value
+    if ($entry.Matches[0].Groups[1].Value -eq '"') { $dir = $dir -replace '\\\\', '\' }
+    $dir
+}
 # Settings of earlier releases (VICTORY_<name>, before 2026-12-02) are carried over as
 # HLE_<name> when that is not set, then dropped from this window.
 Get-ChildItem Env:VICTORY_* | ForEach-Object {
@@ -162,6 +175,16 @@ if ($FsrVersion) { $settings.HLE_FIDELITYFX_UPSCALER = $FsrVersion }
 if ($FrameGen -and -not $Fsr) { Write-Host 'play.ps1: -FrameGen needs -Fsr (the title''s upscalings feed it): left off' }
 elseif ($FrameGen) { $settings.HLE_FIDELITYFX_FRAMEGEN = '1' }
 if ($FidelityFX) { $settings.HLE_FIDELITYFX_DIR = (Resolve-Path $FidelityFX).Path }
+# Upscaling with FidelityFX, or the smaller console model, with no folder named anywhere: the one the
+# start window gets AMD's DLLs into (%LOCALAPPDATA%\hle\fidelityfx, scripts\launcher.ps1), when
+# they are there (the start checks them as any other).
+elseif (($Fsr -or $smaller) -and -not $env:HLE_FIDELITYFX_DIR -and -not (Get-ConfigFidelityFX)) {
+    $got = Join-Path $env:LOCALAPPDATA 'hle\fidelityfx'
+    if (Test-Path -LiteralPath (Join-Path $got 'amd_fidelityfx_upscaler_dx12.dll') -PathType Leaf) {
+        $settings.HLE_FIDELITYFX_DIR = $got
+        Write-Host "play.ps1: AMD's DLLs from $got (no other folder named)"
+    }
+}
 if ($RX7900XTX) { $Tuned = $true }
 $machine = ''
 if ($Tuned) {
@@ -406,15 +429,7 @@ if ($smaller) {
     # upscaler signed by AMD, in a folder outside any repository (hle-core's policy).
     $ffx = $settings.HLE_FIDELITYFX_DIR
     if (-not $ffx) { $ffx = $env:HLE_FIDELITYFX_DIR }
-    if (-not $ffx) {
-        $config = $(if ($env:HLE_CONFIG) { $env:HLE_CONFIG } elseif (Test-Path (Join-Path $repo 'hle.toml')) { 'hle.toml' } else { 'victory.toml' })
-        if (-not [IO.Path]::IsPathRooted($config)) { $config = Join-Path $repo $config }
-        $entry = $(if (Test-Path -LiteralPath $config) { Select-String -LiteralPath $config -Pattern '^\s*fidelityfx_dir\s*=\s*(["''])(?<dir>.*?)\1' | Select-Object -First 1 })
-        if ($entry) {
-            $ffx = $entry.Matches[0].Groups['dir'].Value
-            if ($entry.Matches[0].Groups[1].Value -eq '"') { $ffx = $ffx -replace '\\\\', '\' }
-        }
-    }
+    if (-not $ffx) { $ffx = Get-ConfigFidelityFX }
     $missing = ''
     if (-not $ffx) {
         $missing = 'no folder is named (-FidelityFX, HLE_FIDELITYFX_DIR or fidelityfx_dir in hle.toml)'
