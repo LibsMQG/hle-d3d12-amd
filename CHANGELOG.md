@@ -5,6 +5,33 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## A resource counter in game, a Tuning page (2026-12-05)
+
+None of this was run in game yet.
+
+A resource counter in a corner of the picture, in both builds: frames a
+second, the frame time and the 1 % low, a graph of the last frames, the card
+busy, its memory used of its budget, the processor (the whole PC and the
+game's share), the RAM and the pipelines being made; with frame generation,
+the frames shown and the game's own. F3 shows and hides it, and the next start
+remembers it (shown the first time). `HLE_HUD=1|hidden|0`,
+`HLE_HUD_CORNER`, `HLE_HUD_SIZE`, `HLE_HUD_CARD=0` (text with a thin rim, no
+card) and `HLE_HUD_GRAPH=0`. Its numbers come from the program's own clocks
+and Windows' counters, every half second; the picture is drawn on the CPU,
+copied up only when it changed and blended over the frame in one draw. In
+the diagnostics build F3 shows the numbers panel with it.
+
+The start window has a seventh page, Tuning: the presets' measured switches
+named by what they do ("Threads on two-CCD Ryzens", "Constants read in
+place", "Page pool in sections"...), in three groups, each at the preset's
+value until set by hand, its box showing that value. The setting's name and
+what it measured are in its tooltip and in docs/tuning.md. The Graphics page
+has the counter's choices.
+
+With ray tracing on, the structure builder's look for instances in a list's
+upload memory stops at the end of that list's request instead of reading the
+other lists' uploads side by side (`HLE_UPLOAD_SCAN_ONE=0`: as before).
+
 ## Caches kept lighter, texture fixes, an Engine page (2026-12-05)
 
 None of this was run in game yet; the switches that change the picture or

@@ -212,7 +212,7 @@ window open so you can read what it did. What you write after it is passed on, s
 
 **The start window: [launcher.cmd](launcher.cmd)**, which `start.cmd` and the desktop shortcut
 open with no console window (`launcher.cmd` shows its own for an instant, the shortcut none; the
-window's Paths page makes the shortcut too). It has six pages:
+window's Paths page makes the shortcut too). It has seven pages:
 
 - Play: what is ready; how much is made ahead of the start (the preload), a preset with what it
   makes and how long it takes: Played (what earlier runs met and the slow pipelines known), the
@@ -221,8 +221,8 @@ window's Paths page makes the shortcut too). It has six pages:
   stopped in the middle goes on at the next); its bars shown live, and Preload now, which makes
   only what is missing of it and does not start the title; and Start;
 - Graphics: the console model (full-size or smaller, "The console model" below), the output size
-  ("Picture size and shape" below), FSR and frame generation, ray tracing, light frames and the
-  window mode;
+  ("Picture size and shape" below), FSR and frame generation, ray tracing, light frames, the
+  window mode and the resource counter ("The resource counter" below);
 - Engine: how pipelines and shaders are made and kept (the pipeline wait, the second library, the
   translations in one file, shared root signatures), textures (the BC7 dictionary read whole,
   packed BC7, partly mapped textures, fewer texture levels for cards with less memory) and the
@@ -241,14 +241,20 @@ window's Paths page makes the shortcut too). It has six pages:
   (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a console title's;
   `hle.toml` has a `[paths]` table, an existing `game_dir` and nothing inside this folder; every
   DLL in AMD's folder is signed by AMD; and Get AMD's DLLs ("AMD FidelityFX" below);
-- Output: what the start prints, as it prints it, with Stop; the start opens no console window.
+- Output: what the start prints, as it prints it, with Stop; the start opens no console window;
+- Tuning: the presets' measured switches (below and [docs/tuning.md](docs/tuning.md)), named by
+  what they do and in three groups (the thread that submits to the card; RAM and the card's
+  memory; textures and the picture), each at the preset's value until set by hand, which shows in
+  its box ("the preset's: near"); one set by hand goes over the preset (`play.ps1 -More`), and
+  the Paths page's More over both. Hover a switch for its setting's name and what it measured.
 
 Every choice is a switch of `scripts\play.ps1` (below), with a tooltip of what it does and what it
 measured. The window saves them at every change (`%LOCALAPPDATA%\hle\launcher.ini`) and shows them
 again the next time, a path you picked included (one left to itself is found again), and shows the
 `play.ps1` line they make. Start runs that line, its output on the Output page and, with Log file on,
 in `%LOCALAPPDATA%\hle\logs`; it waits while a check fails. The choices take effect at the start,
-except the window mode (Alt+Enter or F11 in game) and the numbers panel (F3): while a start runs,
+except the window mode (Alt+Enter or F11 in game) and the resource counter with the numbers panel
+(F3): while a start runs,
 the window locks them until it ends, then stays open. `hle.exe` has to be built first (`start.cmd`
 once, or the steps below).
 
@@ -326,6 +332,22 @@ its interface out too large (menus overlap, seen at 2560x1440): its own 3840x216
 screen, keeps the interface right, and the GPU time is rarely the limit (the CPU is). The program
 is DPI-aware per monitor, so a desktop scaled to 125 % or 150 % does not blur the picture or change
 the window's size (`HLE_DPI_AWARE=0`: as before).
+
+**The resource counter.** A small counter in a corner of the picture: frames a second (big, green
+from 30, amber from 20, red under it), the frame time and the 1 % low, a graph of the last frames
+(amber and red bars for the long ones), the card busy, its memory used of its budget, the
+processor (the whole PC and the game's share), the RAM (the game's and the PC's load) and how many
+pipelines are being made; with frame generation, the frames shown and the game's own. F3 shows and
+hides it in game, in both builds, and the next start remembers it (`%LOCALAPPDATA%\hle\hud.txt`);
+the first start shows it. `HLE_HUD=1` always shows it at the start, `hidden` starts it hidden, `0`
+turns it off (F3 then does nothing); `HLE_HUD_CORNER=top-left|top-right|bottom-left|bottom-right`,
+`HLE_HUD_SIZE=0.5..3` (on top of its own scaling with the picture's height), `HLE_HUD_CARD=0` (the
+numbers with a thin dark rim, no card behind them) and `HLE_HUD_GRAPH=0` (no graph). The start
+window's Graphics page has all of them. It is drawn as text into a small picture on the CPU every
+half second, copied up when it changed and blended over the frame in one draw; the frame graph and
+the numbers come from the program's own clocks and Windows' counters (the card's memory budget,
+the processor's and the process's times), not from the title. In the diagnostics build F3 shows the
+numbers panel too (`HLE_PANEL=1`), and a counter at the top left goes below it. Not run in game yet.
 
 Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6 and mesh shaders,
 Rust (the toolchain is pinned) and the MSVC build tools.
@@ -464,8 +486,8 @@ scripts\play.ps1 -Tuned -Exe <your copy's executable> -FidelityFX D:\amd-fidelit
   It raises the frames shown, not the title's frame rate, and holds a frame back, so input
   latency grows by about one of the title's frames. The interface is interpolated with the scene.
   While frames are generated the window's caption adds "N FPS shown (R real + G generated)" (the
-  "FPS" field before it stays the title's own frames) and the panel (`HLE_PANEL=1`, F3, diagnostics
-  builds) shows the same split.
+  "FPS" field before it stays the title's own frames), and the resource counter (F3) and the panel
+  (`HLE_PANEL=1`, diagnostics builds) show the same split.
 
 The frame here is limited by the CPU thread that submits the title's work, not by the card (see
 [Results](#results-at-a-glance)): a smaller render size frees card time but is not expected to

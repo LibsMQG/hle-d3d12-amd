@@ -167,6 +167,49 @@ made at draw time); and a partly mapped texture read as all zeros is read again 
 in a list's upload memory stops at the end of that list's request instead of reading the other lists' uploads
 side by side (`HLE_UPLOAD_SCAN_ONE=0`: as before; reported elsewhere at 34 -> 44 fps in a crowded place).
 
+## The start window's Tuning page
+
+The page lists the presets' switches above by what they do, each at the preset's value until set by
+hand (its box shows that value: "the preset's: near"). One set by hand goes over the preset as
+`play.ps1 -More` does, and the Paths page's More goes over both. On is `1`, off is `0`; the
+numbers are passed as they are. For an assistant: when someone names a switch by its name on the
+page, this is the setting.
+
+| On the page | Setting | Values offered |
+|---|---|---|
+| Skip reading back CPU-only buffers | `HLE_SKIP_WC_BACK` | on, off |
+| Threads on two-CCD Ryzens | `HLE_CCD` | near, far ("all on the other CCD"), off |
+| Constants read in place | `HLE_PORT_CONSTANTS` + `HLE_PORT_CBV` | on, off (changes the translations' key) |
+| Heap records at submit time | `HLE_PORT_JOURNAL` | on, off |
+| Heap pass shared and early | `HLE_HEAP_PASS_WIDE` + `HLE_HEAP_PASS_EARLY` | on, off |
+| Shared lock of the guards | `HLE_PORT_GUARD` | on, off |
+| Descriptor writes told | `HLE_PORT_DESCRIPTORS` | on, off |
+| Buffers above 4 GiB in place | `HLE_PORT_BUFFERS` | on, off |
+| Records compared in place | `HLE_SYNC_IN_PLACE` | on, off |
+| Threads translating lists | `HLE_THIN_THREADS` | 2, 4, 6, 8, 12 |
+| The game's idle threads | `HLE_TITLE_PRIORITIES` | below normal (`1`), as the game sets them (`0`) |
+| Submissions joined into one | `HLE_JOIN_PARTS` | 1, 4, 8, 16, 32 |
+| Card copies relayed back | `HLE_RELAY` | two stages (`2`), one stage (`1`), off (`0`) |
+| Even frame pacing | `HLE_PRESENT_PACE` | off (the default), on |
+| Page-mapping views on demand | `HLE_SOFT_VIEWS` | on (`copies`), checked (`verify`), off |
+| Page pool in sections | `HLE_SECTION_MB` | 128, 256, 512, off |
+| RAM locked for in-place memory | `HLE_INPLACE_MB` | 768, 1536, 3072, 4096 |
+| Buffer copies in card memory | `HLE_CARD_BUFFERS_MB` | 512, 1024, 1536, 2048, 4096 |
+| Windows in card memory (BAR) | `HLE_WINDOWS_BAR_MB` | off, 2048, 4096, 6144 |
+| One pool of list preludes | `HLE_PRELUDE_POOL` | on, off |
+| Keep list memory in use | `HLE_CHUNK_TRIM_IDLE` | on, off |
+| Host lists only while recording | `HLE_LIST_LAZY` | on, off |
+| Reuse window buffers | `HLE_WINDOW_POOL_MB` | off (the default), 256, 1024, 4096 |
+| Idle textures checked | `HLE_TEXTURE_TURN` | every 8th, 16th, 32nd, 64th, 128th frame |
+| While a new texture loads, show | `HLE_KEEP_SHOWN` | the old one of any kind (`2`), of the same kind (`1`), nothing (`0`) |
+| Textures being paged shown later | `HLE_SHOW_AFTER` | on, off |
+| Terrain mesh fix | `HLE_MESH_ONE_DIM` | on, off |
+| Empty views copied, not made | `HLE_NULL_COPIED` | off (the default), on |
+
+The page does not show the resource counter's switches; the Graphics page has them: `HLE_HUD`
+(unset: as F3 last left it; `1` shown; `hidden`; `0` off), `HLE_HUD_CORNER`, `HLE_HUD_SIZE`,
+`HLE_HUD_CARD=0` and `HLE_HUD_GRAPH=0` (README.md, "The resource counter").
+
 ## When something is wrong
 
 | Symptom | Try |
