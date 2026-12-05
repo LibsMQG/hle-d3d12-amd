@@ -260,11 +260,12 @@ if ($Tuned) {
     # changes the translation: the first run after it starts from a cold
     # shader cache (`hle shaders`, then `hle warm --used --jobs 4`).
     $settings.HLE_PORT_CONSTANTS = '1'; $settings.HLE_PORT_CBV = '1'
-    # Port 1 also for title buffers above 4 GiB that lie in one stretch of a
-    # section (about 80 small ones, 15 MB): the submitting thread's snapshots
-    # 4.5 -> 2.6 ms a frame and 10 MB a frame less compared on the CPU (test spot,
-    # standing, four runs: two with, two without).
-    $settings.HLE_PORT_BUFFERS = '1'
+    # Port 1 for title buffers above 4 GiB (HLE_PORT_BUFFERS) stays off: the
+    # title shows the same pages inside bigger buffers that get a copy, and the
+    # card's writes into the placed ones leave those copies with old bytes (a
+    # verifier drive, 2026-12-05: 143 misses with it, 0 without). Placing only
+    # the buffers no bigger one shows kept it correct but placed about 1 % of
+    # their bytes (docs/tuning.md).
     # Renderer port 2: the title's six descriptor record stores tell which slots
     # of its view heap they wrote, in place of asking the write watch for the
     # whole heap every round (a fallback looks at 16 of its written pages a frame).

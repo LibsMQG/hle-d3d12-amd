@@ -144,7 +144,7 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
   are now opt-in; port 2 can be flipped inside a run. Changes were measured with the in-run A/B
   (`HLE_AB`), since the same build varies ~15 ms from run to run.
 - **Measured defaults in `play.ps1 -Tuned`**: card clocks no longer kept up
-  (`HLE_CARD_AWAKE` off); ports 1, 2, 5, 6 and 7, `HLE_PORT_BUFFERS`, `HLE_SYNC_IN_PLACE`,
+  (`HLE_CARD_AWAKE` off); ports 1, 2, 5, 6 and 7 (`HLE_PORT_BUFFERS` off), `HLE_SYNC_IN_PLACE`,
   `HLE_SOFT_VIEWS=copies`, `HLE_TEXTURE_TURN=32`, `HLE_WINDOWS_BAR_MB=6144`, `HLE_WINDOWS_BAR_PCT=28`, `HLE_LIST_LAZY=1`,
   `HLE_POOL_DISCARD_FRESH=1`, `HLE_SHRINK_KEPT=1`, `HLE_POOL_DISCARD_BELOW_MB=0`,
   `HLE_CHUNK_TRIM_IDLE=1`, `HLE_HEAP_PASS_WIDE=1`, `HLE_HEAP_PASS_EARLY=1`, `HLE_KEEP_SHOWN=2`, `HLE_SKIP_WC_BACK`
