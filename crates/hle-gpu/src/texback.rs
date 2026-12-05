@@ -55,6 +55,9 @@ pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
     !kinds.is_empty()
         && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+        // (`HLE_INTENT=1`) Memory the CPU never reads needs no copy back.
+        && !crate::resource::texture_memory(resource)
+            .is_some_and(|(at, _)| crate::intent::texture_back_skipped(at as u64))
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource

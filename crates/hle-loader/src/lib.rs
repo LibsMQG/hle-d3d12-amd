@@ -28,6 +28,8 @@ mod console_insn;
 mod crash;
 #[cfg(windows)]
 pub mod descriptor_sites;
+#[cfg(windows)]
+pub mod intent_sites;
 pub mod frame_rate;
 pub mod prepare;
 pub(crate) mod publish;

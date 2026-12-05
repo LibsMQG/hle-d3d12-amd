@@ -277,8 +277,14 @@ pub(crate) fn declare(runs: &[&HostList]) -> Ranges {
         return Ranges::default();
     };
     let frame = crate::frame::current();
-    let written: Vec<(u64, u64, u64)> =
-        state.found.iter().filter_map(|id| state.shown.get(id).map(|s| (*id, s.from, s.to - s.from))).collect();
+    let written: Vec<(u64, u64, u64)> = state
+        .found
+        .iter()
+        .filter_map(|id| state.shown.get(id).map(|s| (*id, s.from, s.to - s.from)))
+        // (`HLE_INTENT=1`) Card-only memory alone on its pages: nobody
+        // reads back what the shaders write there.
+        .filter(|&(_, at, len)| !crate::intent::picked_skipped(at, len))
+        .collect();
     let mut looked = Vec::new();
     if state.frame != frame {
         state.frame = frame;

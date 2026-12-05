@@ -220,6 +220,28 @@ pub fn run(
         println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
         hle_system::port_descriptors::hooked(image.base(), size, patched);
     }
+    // Memory by the title's intent (HLE_INTENT_COUNT=1 counts, HLE_INTENT=1
+    // also skips; off without them): the title's allocator of resource
+    // memory tells the layer what each allocation is for.
+    #[cfg(windows)]
+    if execute && hle_system::intent::wanted() {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped, nothing of it has run yet, and the
+        // two functions told are the layer's, for the whole run.
+        let result = unsafe {
+            hle_loader::intent_sites::apply(
+                image.base(),
+                size,
+                hle_system::intent::noted_alloc,
+                hle_system::intent::noted_free,
+            )
+        };
+        match &result {
+            Ok(()) => println!("memory by intent: the title's allocator of resource memory and its freeing hooked"),
+            Err(why) => println!("memory by intent: not hooked ({why}); the layer keeps the full method"),
+        }
+        hle_system::intent::hooked(result);
+    }
     // The title's frame rate (hle_loader's frame_rate; off without the
     // switches): HLE_TITLE_FPS gives
     // the whole title another rate, and the shortest step of its simulation

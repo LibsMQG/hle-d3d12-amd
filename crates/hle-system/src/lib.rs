@@ -38,6 +38,9 @@ pub use hle_gpu::pipeline::known as known_pipelines;
 /// Renderer port #2's switch and marks, for the launcher.
 #[cfg(windows)]
 pub use hle_gpu::port_descriptors;
+/// Memory by the title's declared CPU access (`HLE_INTENT_COUNT`, `HLE_INTENT`).
+#[cfg(windows)]
+pub use hle_gpu::intent;
 
 use hle_loader::{ImportResolver, Provenance, Resolution};
 use hle_pe::ImportSymbol;

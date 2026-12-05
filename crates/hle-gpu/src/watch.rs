@@ -1061,6 +1061,7 @@ pub(crate) fn ask_once_end() {
 /// stands (the title's buffer copies, done at submission): its pages count
 /// as written after that asking, so the refreshes that follow copy them.
 pub(crate) fn wrote(at: usize, len: usize) {
+    crate::intent::written(at as u64, len as u64);
     // Renderer port #7: with no asking standing there is nothing to note,
     // which is seen shared. (Standing, its number moves: alone, as before.)
     if port_journal() && (len == 0 || !journal().kept) {
@@ -3460,6 +3461,7 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
     if len == 0 {
         return;
     }
+    crate::intent::written(at as u64, len as u64);
     let mode = page_writes();
     let end = at.saturating_add(len);
     if pages {
@@ -3764,6 +3766,7 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 pub fn title_memory_remapped(at: usize, len: usize) {
     let _timed = crate::framelog::Timed::new(crate::framelog::T::RemapNotesNs);
     crate::texback::remapped(at, len);
+    crate::intent::written(at as u64, len as u64);
     open(&title_memory_changed(at, len), at, at.saturating_add(len));
 }
 
@@ -3775,6 +3778,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 pub fn title_memory_unmapping(at: usize, len: usize) {
     let _timed = crate::framelog::Timed::new(crate::framelog::T::RemapNotesNs);
     crate::texback::remapped(at, len);
+    crate::intent::written(at as u64, len as u64);
     forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     let mut g = title_memory_changed(at, len);
     if CHANGING.get().0 && len != 0 {
@@ -3799,6 +3803,11 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    if len != 0 {
+        crate::intent::written(at as u64, len as u64);
+    } else if crate::intent::told() {
+        crate::intent::written(at as u64, (allocation_end(at, at).max(at + 1) - at) as u64);
+    }
     if len != 0 {
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     } else if VIEWS.any(at / BLOCK, at / BLOCK + 1) {

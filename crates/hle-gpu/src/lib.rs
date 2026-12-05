@@ -58,6 +58,8 @@ mod indirect;
 #[cfg(windows)]
 mod inplace;
 #[cfg(windows)]
+pub mod intent; // HLE_INTENT_COUNT / HLE_INTENT (off): memory by the title's declared CPU access
+#[cfg(windows)]
 mod kept; // HLE_SHRINK_KEPT=1 (off): room only a burst needed, given back
 #[cfg(windows)]
 mod port;

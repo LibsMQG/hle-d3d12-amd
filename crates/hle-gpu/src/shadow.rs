@@ -3537,6 +3537,13 @@ impl Shadow {
     /// and keeps the copy alive until the list is reset.
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let len = len.min(self.start + self.len - address);
+        // (`HLE_INTENT=1`) Card-only memory brought up whole already: there
+        // is nothing to bring up; the copy is only kept alive with the list,
+        // as the step would keep it.
+        if self.place.is_none() && crate::intent::refresh_skipped(address, len) {
+            list.keep_copy(self);
+            return;
+        }
         list.defer_refresh(self, address as usize, len as usize);
     }
 
@@ -3615,7 +3622,16 @@ impl Shadow {
         }
         self.written.store(true, Ordering::Relaxed);
         let len = len.min(self.left(address));
-        list.defer_gpu_write(self, address as usize, len as usize);
+        // (`HLE_INTENT=1`) What shaders write in card-only memory alone on
+        // its pages, synced, stays on the card: nobody reads it back.
+        match crate::intent::gpu_writes_cut(address, len) {
+            None => list.defer_gpu_write(self, address as usize, len as usize),
+            Some(pieces) => {
+                for (at, bytes) in pieces {
+                    list.defer_gpu_write(self, at as usize, bytes as usize);
+                }
+            }
+        }
     }
 
     /// At submission, after the range's refresh: a submitted list's shaders
@@ -4295,6 +4311,18 @@ impl Shadow {
         if from >= to {
             return 0;
         }
+        // (`HLE_INTENT=1`) Card-only memory brought up whole already: the
+        // title does not write it.
+        if crate::intent::copy_skipped(from as u64, (to - from) as u64) {
+            return 0;
+        }
+        let copied = self.update_range(from, to);
+        crate::intent::updated(from as u64, to as u64, copied as u64);
+        copied
+    }
+
+    /// [`Shadow::update`] of `[from, to)`, inside the copy.
+    fn update_range(&self, from: usize, to: usize) -> usize {
         if !pending_flag() || self.has_pending.load(Ordering::Acquire) {
             let mut busy: Vec<(usize, usize)> = self
                 .pending
@@ -4335,6 +4363,10 @@ impl Shadow {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
         if from >= to {
+            return true;
+        }
+        // (`HLE_INTENT=1`) As in [`Shadow::update`].
+        if crate::intent::unchanged(from as u64, (to - from) as u64) {
             return true;
         }
         if !matches!(self.watched.load(Ordering::Relaxed), 1 | GUARDED) {

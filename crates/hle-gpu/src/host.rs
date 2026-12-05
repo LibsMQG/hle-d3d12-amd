@@ -482,6 +482,8 @@ fn sweep() {
     crate::shadow::let_go_idle();
     // (`HLE_WINDOW_POOL_MB`) Kept window buffers no window took, or that memory wants back.
     crate::windowpool::sweep();
+    // (`HLE_INTENT_COUNT`, `HLE_INTENT`) Its line, every 5 s.
+    crate::intent::sweep();
     #[cfg(feature = "diagnostics")]
     timed.part(5);
     crate::texture::let_go_idle();
@@ -2825,6 +2827,9 @@ struct Deferred {
     /// memory (host copy, address, bytes): declaring them again would
     /// change nothing.
     gpu_written: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    /// Host copies whose refresh `crate::intent` skipped, by address: kept
+    /// alive until the list is reset, as their refresh steps would have been.
+    copies_kept: std::collections::HashMap<usize, std::sync::Arc<crate::shadow::Shadow>, std::hash::BuildHasherDefault<AddressHash>>,
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
@@ -7512,6 +7517,7 @@ impl HostList {
             if !(deferred.copies.is_empty()
                 && deferred.uploads.is_empty()
                 && deferred.kept.is_empty()
+                && deferred.copies_kept.is_empty()
                 && deferred.textures.is_empty()
                 && deferred.writes.is_empty()
                 && deferred.backs.is_empty()
@@ -7646,6 +7652,15 @@ impl HostList {
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len));
         }
+    }
+
+    /// Keeps `shadow` alive until the list is reset, as a refresh step of it
+    /// would, where no step is needed (`crate::intent`).
+    pub(crate) fn keep_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) {
+        self.deferred()
+            .copies_kept
+            .entry(std::sync::Arc::as_ptr(shadow) as usize)
+            .or_insert_with(|| shadow.clone());
     }
 
     /// Shaders of the list write `[address, address + len)` of a buffer's
@@ -8076,6 +8091,7 @@ impl HostList {
                     if crate::descriptor::in_shader_heap(dst, len) {
                         crate::port_journal::prep_wrote();
                     }
+                    crate::intent::copy_read(src as u64, len as u64);
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
                     // With the submission's one asking: the journal learns it.
                     crate::watch::wrote(dst, len);

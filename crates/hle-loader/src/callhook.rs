@@ -178,6 +178,35 @@ pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Resul
     unsafe { write_code(entry, &jump) }
 }
 
+/// Turns the function entry at `entry`, whose first bytes must be
+/// `expected` (at least 5), into a jump to `with`, a function of ours that
+/// takes its place: the title's calls run ours, which returns to their
+/// callers. Nothing of the title's function runs any more unless ours calls
+/// on to code of the title. Refuses (and changes nothing) if the bytes
+/// differ.
+///
+/// # Safety
+/// `entry` is mapped title code that no thread runs yet, no code jumps into
+/// its first 5 bytes, and `with` has the function's calling convention.
+pub unsafe fn replace_entry(entry: usize, expected: &[u8], with: usize) -> Result<()> {
+    if expected.len() < 5 {
+        bail!("{} bytes have no room for a jump", expected.len());
+    }
+    // SAFETY: the caller's mapped code.
+    let found = unsafe { std::slice::from_raw_parts(entry as *const u8, expected.len()) };
+    if found != expected {
+        bail!("bytes at {entry:#x} are {found:02x?}, expected {expected:02x?}");
+    }
+    // jmp [rip]; with
+    let mut far = vec![0xFF, 0x25, 0, 0, 0, 0];
+    far.extend((with as u64).to_le_bytes());
+    let thunk = place(entry, &far)?;
+    let mut jump = vec![0xE9];
+    jump.extend(rel32(entry + 5, thunk)?);
+    // SAFETY: the caller's promise.
+    unsafe { write_code(entry, &jump) }
+}
+
 /// Writes `new` over the code at `at` if the bytes there are `expected`
 /// (refuses, changing nothing, otherwise; the error names what is there).
 ///
@@ -306,6 +335,27 @@ mod tests {
         assert_eq!((seen[0].rcx, seen[0].rdx, seen[0].r8, seen[0].r9), (1, 2, 3, 4));
         assert_eq!(seen[0].ret as usize, site + 5);
         assert_eq!((seen[1].rcx, seen[1].r9), (5, 8));
+    }
+
+    extern "C" fn replacement(a: u64, b: u64) -> u64 {
+        a * 10 + b
+    }
+
+    #[test]
+    fn a_replaced_entry_runs_our_function() {
+        // lea rax,[rcx+rdx]; ret; padding
+        let code = [0x48, 0x8D, 0x04, 0x11, 0xC3, 0xCC, 0xCC, 0xCC];
+        let entry = code_page(replacement as *const () as usize, &code);
+        let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(entry) };
+        assert_eq!(f(4, 2), 6);
+        // Other bytes: refused, nothing changed.
+        // SAFETY: our page, not running.
+        assert!(unsafe { replace_entry(entry, &[0x48, 0x8D, 0x04, 0x11, 0xC2], replacement as *const () as usize) }.is_err());
+        assert_eq!(f(4, 2), 6);
+        // SAFETY: our page, not running.
+        unsafe { replace_entry(entry, &code[..5], replacement as *const () as usize) }.unwrap();
+        assert_eq!(f(4, 2), 42);
+        assert_eq!(f(7, 1), 71);
     }
 
     #[test]
