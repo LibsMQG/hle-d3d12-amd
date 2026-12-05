@@ -1,21 +1,19 @@
 //! Diagnostics: the run's numbers on the picture (`HLE_PANEL=1`; off by
-//! default; F3 shows and hides it while our window has the focus): white
-//! text on a black box in the upper left corner of what is shown, so that a
-//! screenshot carries them, with what it costs itself on the submitting
-//! thread. Made again twice a second from the counters of
+//! default; F3 shows and hides it together with the resource counter,
+//! `hud.rs`, while our window has the focus): white text on a black box in
+//! the upper left corner of what is shown, so that a screenshot carries
+//! them, with what it costs itself on the submitting thread. Made again twice a second from the counters of
 //! the frame-rate line, memory and textures; a frame itself only copies the
 //! box out of a buffer in the card's memory. Copied onto the swap chain's
 //! buffer, behind the title's picture: saved frames and the frame recorder
 //! see the title's own.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::{Host, HostList, transition};
 
@@ -34,29 +32,16 @@ const RIM: u32 = 3;
 /// at most half a second old.
 const UPLOADS: usize = 4;
 
-fn asked() -> bool {
+/// It was asked for (`HLE_PANEL`).
+pub(super) fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("HLE_PANEL"))
 }
 
-/// Whether it is shown now.
-fn shown() -> &'static AtomicBool {
-    static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
-    SHOWN.get_or_init(|| AtomicBool::new(asked()))
-}
-
-/// F3 was pressed since the last call, with one of our windows in front.
-fn pressed() -> bool {
-    static DOWN: AtomicBool = AtomicBool::new(false);
-    // SAFETY: a plain query.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
-    if DOWN.swap(down, Ordering::Relaxed) || !down {
-        return false;
-    }
-    let mut process = 0;
-    // SAFETY: plain queries; room for the answer.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
-    process == std::process::id()
+/// Whether it is shown now: asked for, and F3 has the counter shown (it
+/// starts shown when asked for).
+fn shown() -> bool {
+    asked() && super::hud::shown()
 }
 
 /// Seven rows of five dots, the leftmost the highest bit.
@@ -336,10 +321,7 @@ impl Panel {
     /// A frame was presented; `line`: the counters go back to 0 right behind
     /// this call. (Not shown it asks for the key's state and no more.)
     pub(super) fn frame(&mut self, line: bool) {
-        if pressed() {
-            shown().fetch_xor(true, Ordering::Relaxed);
-        }
-        if !shown().load(Ordering::Relaxed) {
+        if !shown() {
             self.frames = 0;
             return;
         }
@@ -372,6 +354,15 @@ impl Panel {
         self.cost = now.elapsed();
     }
 
+    /// The rows of a picture `height` high the box takes at its top now (0:
+    /// none), for the resource counter to go below it.
+    pub(super) fn rows_taken(&self, height: u32) -> u32 {
+        if !shown() || self.lines.is_empty() || self.failed {
+            return 0;
+        }
+        size(scale(height)).1.min(height)
+    }
+
     /// Records the copy of the box onto `back`, a buffer of the swap chain of
     /// that size and format in the state to be copied into.
     pub(super) fn draw(
@@ -382,7 +373,7 @@ impl Panel {
         (width, height): (u32, u32),
         format: DXGI_FORMAT,
     ) {
-        if !shown().load(Ordering::Relaxed) || self.lines.is_empty() || self.failed {
+        if !shown() || self.lines.is_empty() || self.failed {
             return;
         }
         let began = Instant::now();

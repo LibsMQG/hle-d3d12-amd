@@ -698,6 +698,15 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// newer sent; the next send ends that idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// The first of [`CARD_CLOCK_US`] (the card with nothing of ours queued)
+/// since the start, never taken back to 0: for the resource counter.
+static CARD_IDLE_TOTAL_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`CARD_IDLE_TOTAL_US`] now.
+fn card_idle_total_us() -> u64 {
+    CARD_IDLE_TOTAL_US.load(Ordering::Relaxed)
+}
+
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
 /// since when it works now ([`now_us`] plus one; 0: it does not).
@@ -811,6 +820,9 @@ fn copy_back(i: usize, n: u64) {
 /// [`CARD_CLOCK_US`] and the frame log's card idle times.
 fn card_clock_us(i: usize, us: u64) {
     CARD_CLOCK_US[i].fetch_add(us, Ordering::Relaxed);
+    if i == 0 {
+        CARD_IDLE_TOTAL_US.fetch_add(us, Ordering::Relaxed);
+    }
     crate::framelog::add([crate::framelog::T::CardIdleUs, crate::framelog::T::CardIdleBehindUs][i], us);
 }
 
@@ -4189,6 +4201,7 @@ mod card_steps;
 pub(crate) mod indirects;
 mod fullscreen;
 mod pace;
+mod hud;
 #[cfg(feature = "diagnostics")]
 mod panel;
 mod place;
@@ -9802,6 +9815,8 @@ struct Presenter {
     composer: Option<crate::compose::Composer>,
     #[cfg(feature = "diagnostics")]
     panel: panel::Panel,
+    /// The resource counter (F3).
+    hud: hud::Hud,
     /// AMD frame generation, when on: `swap_chain` is then its proxy
     /// (`crate::framegen`).
     framegen: Option<crate::framegen::Presentation>,
@@ -10419,6 +10434,11 @@ impl Host {
             };
             #[cfg(feature = "diagnostics")]
             p.panel.draw(self, copy, &back, (width, height), format);
+            #[cfg(feature = "diagnostics")]
+            let below = p.panel.rows_taken(height);
+            #[cfg(not(feature = "diagnostics"))]
+            let below = 0;
+            p.hud.draw(self, copy, &back, (width, height), format, below);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -10491,6 +10511,7 @@ impl Host {
                 });
             }
             showing.next("the frame meter");
+            p.hud.frame(self);
             #[cfg(feature = "diagnostics")]
             p.panel.frame(p.meter.line_due());
             p.meter.frame(p.hwnd);
@@ -10566,6 +10587,7 @@ impl Host {
                 composer: None,
                 #[cfg(feature = "diagnostics")]
                 panel: panel::Panel::new(),
+                hud: hud::Hud::new(),
                 framegen,
             })
         }
