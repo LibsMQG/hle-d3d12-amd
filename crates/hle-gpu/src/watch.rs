@@ -746,8 +746,8 @@ pub(crate) const AHEAD_MAX: usize = (1 << 30) / PAGE;
 
 /// Whether a submission's ranges are asked about together only across gaps
 /// of `HLE_ASK_NARROW_KB` (1024 if not given) instead of [`AHEAD_GAP`]'s
-/// 8 MiB: `HLE_ASK_NARROW=1`, or its phases of `HLE_AB=<s>,HLE_ASK_NARROW`
-/// (diagnostics); off by default.
+/// 8 MiB: on unless `HLE_ASK_NARROW=0`, and in its phases of
+/// `HLE_AB=<s>,HLE_ASK_NARROW` (diagnostics).
 ///
 /// Why: the submissions' one
 /// askings walk ~1,586 MB a frame in the cell (160 calls, 4.6 ms, 1,630
@@ -759,6 +759,13 @@ pub(crate) const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// us. How much of the 1,586 MB are gaps was not known (the line of
 /// [`levers_line`] says it). Nothing is seen later than before: every range
 /// is still asked, together or alone ([`ask_rest`]).
+///
+/// On by default since the in-run A/Bs (20 s phases): in the cell
+/// (2026-12-04, 23 comparisons) MB asked -231 a frame (23 of 23), the
+/// frame's median -0.15 ms (15 of 23); driving (2026-12-05, 24
+/// comparisons) MB asked -284 a frame (24 of 24), kernel calls +75, the
+/// frame's median -1.82 ms (-2.3 %, 13 of 24). The copies' verifier of
+/// the line it was measured on found no miss in its phases, driving.
 fn ask_narrow() -> bool {
     #[cfg(feature = "diagnostics")]
     {
@@ -772,7 +779,7 @@ fn ask_narrow() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("HLE_ASK_NARROW").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| !std::env::var("HLE_ASK_NARROW").is_ok_and(|v| v.trim() == "0"))
 }
 
 #[cfg(test)]
@@ -5377,6 +5384,22 @@ mod tests {
         ASK_NARROW_IN_TEST.set(None);
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// The switch of this thread ([`ASK_NARROW_IN_TEST`]), and on by default.
+    #[test]
+    fn a_narrow_asking_by_default() {
+        let before = ask_narrow();
+        ASK_NARROW_IN_TEST.set(Some(true));
+        assert!(ask_narrow());
+        ASK_NARROW_IN_TEST.set(Some(false));
+        assert!(!ask_narrow());
+        ASK_NARROW_IN_TEST.set(None);
+        assert_eq!(ask_narrow(), before);
+        // (Tests run without the variable: the default.)
+        if std::env::var_os("HLE_ASK_NARROW").is_none() {
+            assert!(ask_narrow(), "on by default");
+        }
     }
 
     /// The runtime maps a view and then tells us; a copy's refresh on another
