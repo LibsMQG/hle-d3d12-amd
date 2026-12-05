@@ -227,6 +227,7 @@ impl Memory {
         let entries = crate::upload::reserve(bytes as usize)?;
         let directory = crate::shadow::by_address(entries as u64, bytes)?;
         crate::host::name(&directory.buffer, || "title memory by address: directory".into());
+        crate::residency::keep_first(&host.device, &directory.buffer);
         let (faults, data) = host.shared_buffer(u64::from(MEMORY_FAULTS) * 4)?;
         crate::host::name(&faults, || "title memory by address: faults".into());
         // SAFETY: a fresh mapping of at least that many bytes.
@@ -393,7 +394,13 @@ impl Memory {
         let Some(at) = crate::upload::reserve(ARENA as usize) else {
             return false;
         };
-        let Some(n) = crate::shadow::by_address(at as u64, ARENA).and_then(|s| self.number(s)) else {
+        let Some(shadow) = crate::shadow::by_address(at as u64, ARENA) else {
+            return false;
+        };
+        if let Some(h) = host() {
+            crate::residency::keep_first(&h.device, &shadow.buffer);
+        }
+        let Some(n) = self.number(shadow) else {
             return false;
         };
         self.arenas.push((n, at));

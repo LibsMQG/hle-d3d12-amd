@@ -2392,6 +2392,85 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     drop(freed);
 }
 
+/// `HLE_SHARED_TIGHT_SETTLE=1` (off by default; never run in game here):
+/// while the PC's memory shared with the card is near its budget
+/// ([`crate::residency::shared_tight`]: from 90 % until under 85 %, looked
+/// at once a second), a submission sent ahead settles what is in the air
+/// ([`Host::settle`]), at most once every [`TIGHT_SETTLE_MS`] and never twice
+/// for one submission. Flights in the air hold command memory and copies
+/// that the title's next allocations want there, and past the budget the
+/// system refuses memory for the card and the run ends. Each settle costs
+/// the overlap of the card's work with our next submission, so not every
+/// submission settles. Ported from a community change, which looks at the
+/// budget itself with a percent of its own; here the layer's own look is
+/// used, and the textures and staging it already holds back stay as they
+/// are.
+fn shared_tight_settle() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_SHARED_TIGHT_SETTLE").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// While the shared memory is tight, flights are settled at most once in so
+/// many milliseconds ([`shared_tight_settle`]).
+const TIGHT_SETTLE_MS: u64 = 250;
+
+/// With [`shared_tight_settle`]: whether the submission numbered `number`,
+/// just sent ahead, settles what is in the air now. A line at the first
+/// settle and at every power of two.
+fn shared_tight_settles(number: u64) -> bool {
+    /// The last submission settled for, and when.
+    static LAST: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+    static SETTLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !shared_tight_settle() || !crate::residency::shared_tight() {
+        return false;
+    }
+    let settles = tight_settles(&mut LAST.lock().unwrap_or_else(|e| e.into_inner()), now_ms(), number);
+    if settles {
+        let n = SETTLED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::info!(
+                settles = n,
+                frame = crate::frame::current(),
+                "shared tight settle (HLE_SHARED_TIGHT_SETTLE): the PC's memory shared with the card is near its budget; what is in the air was settled"
+            );
+        }
+    }
+    settles
+}
+
+/// [`shared_tight_settles`]'s rule, with `last` the submission settled for
+/// last and when: not twice for one submission, not again within
+/// [`TIGHT_SETTLE_MS`]. Notes this one when it says yes.
+fn tight_settles(last: &mut Option<(u64, u64)>, now: u64, number: u64) -> bool {
+    if let Some((settled, at)) = *last
+        && (settled == number || now < at.saturating_add(TIGHT_SETTLE_MS))
+    {
+        return false;
+    }
+    *last = Some((number, now));
+    true
+}
+
+#[cfg(test)]
+mod tight_settle_tests {
+    use super::tight_settles;
+
+    /// At most once in 250 ms, never twice for one submission; ten
+    /// submissions in one window settle once.
+    #[test]
+    fn a_tight_settle_is_rate_limited() {
+        let mut last = None;
+        assert!(tight_settles(&mut last, 1_000, 7));
+        assert!(!tight_settles(&mut last, 1_001, 8));
+        assert!(!tight_settles(&mut last, 1_249, 8));
+        assert!(tight_settles(&mut last, 1_250, 8));
+        assert!(!tight_settles(&mut last, 2_000, 8));
+        assert!(tight_settles(&mut last, 2_000, 9));
+        let mut last = None;
+        assert_eq!((0..10).filter(|i| tight_settles(&mut last, 3_000 + i * 10, 100 + i)).count(), 1);
+    }
+}
+
 /// Whether the sweep, with host memory pressured, lets go only of the spare
 /// scratch chunks no list took since the sweep before
 /// (`HLE_CHUNK_TRIM_IDLE=1`; off by default: of every one kept, as
@@ -5714,6 +5793,7 @@ impl Host {
             crate::list::recycle(lists, &order);
             return;
         };
+        let number = sent.number;
         let told = !sent.writes.is_empty();
         let sizes = crate::memory::asked_sizes(order.iter().map(|&i| lists[i].host()));
         let most = {
@@ -5750,7 +5830,10 @@ impl Host {
         } else if most && relay_exact() {
             // Until there are fewer, not until there are none.
             relay_wait(WHY_MOST, |line| line.lists < late_most());
-        } else if most {
+        } else if most || shared_tight_settles(number) {
+            // (With `HLE_SHARED_TIGHT_SETTLE=1` while the PC's memory shared
+            // with the card is near its budget: what is in the air is
+            // settled, at most every 250 ms. Counted as `WHY_MOST`.)
             self.settle(&mut submitted, WHY_MOST);
         } else {
             LINE_MOVED.notify_one();

@@ -1825,7 +1825,150 @@ pub(crate) fn targets_room_kept() -> u64 {
     });
     // Every host texture's bytes less those of the copies the title fills.
     let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
-    most.saturating_sub(targets)
+    if !targets_settle() {
+        return most.saturating_sub(targets);
+    }
+    static ROOM: std::sync::Mutex<TargetsRoom> = std::sync::Mutex::new(TargetsRoom::new());
+    let mut room = ROOM.lock().unwrap_or_else(|e| e.into_inner());
+    room.kept(most, targets, crate::frame::current(), crate::draw::drawn(), crate::host::now_ms())
+}
+
+/// `HLE_TARGETS_ROOM_SETTLE=1` (off by default; never run in game here): the
+/// room [`targets_room_kept`] keeps for render targets not made yet shrinks
+/// to what they still grow by once the world is up, instead of staying
+/// whole for the session. Ported from a community change (two of its steps),
+/// whose numbers these are: the targets go from 476 to 2,169 MB in the five
+/// seconds of the world's first frame, then grow by at most 249 MB in any
+/// five seconds after. Kept whole, the 761 to 903 MB left of the 3,072
+/// counted as used for minutes, and with a budget cut new textures were made
+/// small. With it, ten seconds after the targets reach the floor
+/// ([`settle_floor`]) 256 MB at most is kept; under the floor (a new world)
+/// all of what is left again. Smaller outputs gain most: at 1280x720 the
+/// world's targets settle at about 1.0-1.25 GiB, so about 1.8 GiB of room was
+/// kept for nothing; at 3840x2160 they reach 2.8-3.1 GB, and little is left
+/// to keep anyway.
+#[cfg(windows)]
+fn targets_settle() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_TARGETS_ROOM_SETTLE").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Draws a frame on average that tell the world from a menu, a pause screen
+/// or a load (the community change's counts: about 7-85 a frame in menus,
+/// 250-420 on pause and reload screens, 1,050-7,500 and more in play).
+#[cfg(any(windows, test))]
+const WORLD_DRAWS_PER_FRAME: u64 = 1_000;
+/// Frames between draw-rate samples: one frame is too uneven to tell.
+#[cfg(any(windows, test))]
+const WORLD_SAMPLE_FRAMES: u64 = 10;
+/// How long the rate stays at [`WORLD_DRAWS_PER_FRAME`] or more before the
+/// title counts as in the world, and how long below it before it counts as
+/// having left.
+#[cfg(any(windows, test))]
+const WORLD_SETTLE_MS: u64 = 20_000;
+#[cfg(any(windows, test))]
+const WORLD_LEAVE_MS: u64 = 5_000;
+/// The floor while the world is drawn: above the ~652 MB the targets hold
+/// before the world, below what they hold in it at 1280x720 and 1920x1080
+/// (about 1.0-1.25 and 1.45-1.53 GiB), neither of which reaches half of the
+/// 3,072 MB kept.
+#[cfg(any(windows, test))]
+const TARGETS_WORLD_FLOOR: u64 = 768 << 20;
+
+/// The draw rate, sampled every [`WORLD_SAMPLE_FRAMES`] frames, that tells
+/// whether the title is in the world or in a menu, a pause screen or a load.
+#[cfg(any(windows, test))]
+struct WorldRate {
+    /// The frame and the draws at the last sample.
+    frames: u64,
+    drawn: u64,
+    /// Since when the rate has been at [`WORLD_DRAWS_PER_FRAME`] or more, and
+    /// since when below it.
+    world_since: Option<u64>,
+    non_world_since: Option<u64>,
+    in_world: bool,
+}
+
+#[cfg(any(windows, test))]
+impl WorldRate {
+    const fn new() -> Self {
+        Self { frames: 0, drawn: 0, world_since: None, non_world_since: None, in_world: false }
+    }
+
+    /// Notes `drawn` draws by frame `frames` at `now` (ms), samples the rate
+    /// every [`WORLD_SAMPLE_FRAMES`] frames, and answers whether the title is
+    /// in the world.
+    fn world(&mut self, frames: u64, drawn: u64, now: u64) -> bool {
+        let ran = frames.saturating_sub(self.frames);
+        if ran >= WORLD_SAMPLE_FRAMES {
+            let per_frame = drawn.saturating_sub(self.drawn) / ran;
+            self.frames = frames;
+            self.drawn = drawn;
+            if per_frame >= WORLD_DRAWS_PER_FRAME {
+                self.non_world_since = None;
+                let since = *self.world_since.get_or_insert(now);
+                if now.saturating_sub(since) >= WORLD_SETTLE_MS {
+                    self.in_world = true;
+                }
+            } else {
+                self.world_since = None;
+                let since = *self.non_world_since.get_or_insert(now);
+                if now.saturating_sub(since) >= WORLD_LEAVE_MS {
+                    self.in_world = false;
+                }
+            }
+        }
+        self.in_world
+    }
+}
+
+/// The targets' bytes from which [`targets_kept`] counts them as settled:
+/// half of `most`, or [`TARGETS_WORLD_FLOOR`] while the world is drawn
+/// (never more than half).
+#[cfg(any(windows, test))]
+fn settle_floor(most: u64, in_world: bool) -> u64 {
+    if in_world { TARGETS_WORLD_FLOOR.min(most / 2) } else { most / 2 }
+}
+
+/// [`targets_room_kept`]'s state with `HLE_TARGETS_ROOM_SETTLE=1`: since
+/// when the targets have been at [`settle_floor`] or more, and the draw rate
+/// that sets the floor.
+#[cfg(any(windows, test))]
+struct TargetsRoom {
+    since: Option<u64>,
+    world: WorldRate,
+}
+
+#[cfg(any(windows, test))]
+impl TargetsRoom {
+    const fn new() -> Self {
+        Self { since: None, world: WorldRate::new() }
+    }
+
+    fn kept(&mut self, most: u64, targets: u64, frames: u64, drawn: u64, now: u64) -> u64 {
+        let floor = settle_floor(most, self.world.world(frames, drawn, now));
+        if targets >= floor {
+            let since = *self.since.get_or_insert(now);
+            targets_kept(most, targets, Some(since), now)
+        } else {
+            self.since = None;
+            targets_kept(most, targets, None, now)
+        }
+    }
+}
+
+/// With `most` kept for the targets, `targets` bytes of them made, since
+/// `settled` (ms) at [`settle_floor`] or more, at `now`: what is left of
+/// `most`, or 256 MB at most from ten seconds after they settled.
+#[cfg(any(windows, test))]
+fn targets_kept(most: u64, targets: u64, settled: Option<u64>, now: u64) -> u64 {
+    const SETTLE_MS: u64 = 10_000;
+    const SETTLED: u64 = 256 << 20;
+    let left = most.saturating_sub(targets);
+    match settled {
+        Some(at) if now >= at + SETTLE_MS => left.min(SETTLED),
+        _ => left,
+    }
 }
 
 /// [`room`] as it was at most a tenth of a second ago, for a question
@@ -3519,6 +3662,11 @@ fn host_texture_as(
         crate::host::name(t, || {
             format!("texture {}x{} f{} flags {:#x}", d.width, d.height, d.format, d.flags)
         });
+        // Targets, depth and what shaders write: the last the system moves
+        // out of the card's memory (`HLE_VRAM_PRIORITY`).
+        if !reserved && d.flags & (TARGET | DEPTH | UNORDERED) != 0 {
+            crate::residency::keep_first(&host.device, t);
+        }
     }
     texture
 }
@@ -4288,6 +4436,61 @@ pub(crate) fn test_buffer(width: u64) -> This {
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// `HLE_TARGETS_ROOM_SETTLE`: what is left until ten seconds after the
+    /// targets settle, then at most 256 MB.
+    #[test]
+    fn the_targets_room_settles_once_the_world_is_up() {
+        const MB: u64 = 1 << 20;
+        let most = 3_072 * MB;
+        assert_eq!(targets_kept(most, 476 * MB, None, 60_000), most - 476 * MB);
+        assert_eq!(targets_kept(most, 2_169 * MB, Some(26_000), 30_000), most - 2_169 * MB);
+        assert_eq!(targets_kept(most, 2_311 * MB, Some(26_000), 36_000), 256 * MB);
+        assert_eq!(targets_kept(most, 2_905 * MB, Some(26_000), 120_000), 167 * MB);
+        assert_eq!(targets_kept(most, 3_209 * MB, Some(26_000), 240_000), 0);
+    }
+
+    #[test]
+    fn a_draw_rate_tells_the_world_from_a_menu() {
+        // 80 draws a frame in a menu, 3,500 in the world.
+        let mut rate = WorldRate::new();
+        assert!(!rate.world(100, 100 * 80, 1_000));
+        assert!(!rate.world(200, 200 * 80, 6_000));
+        // The world's rate for 19.999 s is not yet the world; at 20 s it is.
+        assert!(!rate.world(300, 300 * 80 + 100 * 3_500, 12_000));
+        assert!(!rate.world(400, 300 * 80 + 200 * 3_500, 31_999));
+        assert!(rate.world(500, 300 * 80 + 300 * 3_500, 32_000));
+        // One menu sample does not leave it, 5 s of them do.
+        assert!(rate.world(510, 300 * 80 + 300 * 3_500 + 10 * 80, 33_000));
+        assert!(!rate.world(520, 300 * 80 + 300 * 3_500 + 20 * 80, 38_000));
+        // Fewer than ten frames since the last sample: not sampled.
+        assert!(!rate.world(525, 300 * 80 + 300 * 3_500 + 25 * 80, 39_000));
+    }
+
+    #[test]
+    fn the_targets_room_settles_at_720p_but_not_before_the_world() {
+        const MB: u64 = 1 << 20;
+        let most = 3_072 * MB;
+        assert_eq!(settle_floor(most, false), most / 2);
+        assert_eq!(settle_floor(most, true), 768 * MB);
+        assert_eq!(settle_floor(1_024 * MB, true), 512 * MB);
+        let mut room = TargetsRoom::new();
+        // Before the world and in a menu: what is left.
+        assert_eq!(room.kept(most, 652 * MB, 100, 8_000, 1_000), most - 652 * MB);
+        assert_eq!(room.kept(most, 1_100 * MB, 200, 16_000, 6_000), most - 1_100 * MB);
+        // 20 s of the world's rate: the 1,260 MB targets reach the floor.
+        assert_eq!(room.kept(most, 1_260 * MB, 300, 366_000, 12_000), most - 1_260 * MB);
+        assert_eq!(room.kept(most, 1_260 * MB, 400, 716_000, 31_999), most - 1_260 * MB);
+        assert_eq!(room.kept(most, 1_260 * MB, 500, 1_066_000, 32_000), most - 1_260 * MB);
+        assert_eq!(room.kept(most, 1_260 * MB, 600, 1_416_000, 42_000), 256 * MB);
+        // Back in a menu for 5 s: all of what is left again.
+        assert_eq!(room.kept(most, 1_260 * MB, 700, 1_424_000, 47_000), 256 * MB);
+        assert_eq!(room.kept(most, 1_260 * MB, 800, 1_432_000, 52_000), most - 1_260 * MB);
+        // Targets over half settle without the world having been seen.
+        let mut high = TargetsRoom::new();
+        assert_eq!(high.kept(most, 2_350 * MB, 0, 0, 1_000), most - 2_350 * MB);
+        assert_eq!(high.kept(most, 2_350 * MB, 0, 0, 11_000), 256 * MB);
+    }
 
     #[cfg(windows)]
     #[test]

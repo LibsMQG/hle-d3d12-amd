@@ -326,9 +326,69 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
     }
 }
 
+/// `HLE_VRAM_PRIORITY=1` (off by default; never run in game here): what the
+/// card loses most by being read over the bus is the last Windows moves out
+/// of the card's memory when the card is over its budget
+/// (`ID3D12Device1::SetResidencyPriority`, high): render targets, depth,
+/// textures shaders write, and the card memory title memory by address keeps
+/// (its directory and arenas, which the ray-tracing builder reads). Textures
+/// the title fills stay at the normal priority: they can be read over the
+/// bus a while, and the room rule lets them go first. Without it every
+/// object has the same priority, as before. Ported from a community change;
+/// it matters on cards whose memory runs out (16 GB and less), not on one
+/// that never reaches its budget.
+fn priority_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+fn priority_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| priority_asked(std::env::var("HLE_VRAM_PRIORITY").ok().as_deref()))
+}
+
+/// Objects given the high priority ([`keep_first`]), and those the device
+/// refused.
+static KEPT_FIRST: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// With `HLE_VRAM_PRIORITY=1`: `object` (a committed resource or a heap, never
+/// a placed or reserved resource) is made one of the last the system moves
+/// out of the card's memory. A line at the first, and at every power of two.
+pub(crate) fn keep_first(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, object: &impl windows::core::Interface) {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_RESIDENCY_PRIORITY_HIGH, ID3D12Device1, ID3D12Pageable};
+    use windows::core::Interface;
+    if !priority_on() {
+        return;
+    }
+    let (Ok(device), Ok(pageable)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        return;
+    };
+    let objects = [Some(pageable)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY_HIGH];
+    // SAFETY: one live object and one priority.
+    let refused = unsafe { device.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) }.is_err();
+    let n = KEPT_FIRST[usize::from(refused)].fetch_add(1, Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        tracing::info!(
+            kept_first = KEPT_FIRST[0].load(Ordering::Relaxed),
+            refused = KEPT_FIRST[1].load(Ordering::Relaxed),
+            "vram priority (HLE_VRAM_PRIORITY): render targets, depth, textures shaders write and title memory by address are the last moved out of the card"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `HLE_VRAM_PRIORITY` is on only with `1`.
+    #[test]
+    fn the_priority_is_asked_for_with_one() {
+        assert!(priority_asked(Some("1")));
+        assert!(priority_asked(Some(" 1 ")));
+        assert!(!priority_asked(None));
+        assert!(!priority_asked(Some("0")));
+        assert!(!priority_asked(Some("on")));
+    }
 
     #[test]
     fn bake_and_lookahead_leave_room_for_live_game_allocations() {
