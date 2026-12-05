@@ -3270,6 +3270,9 @@ impl State {
             }
             let mut partly = None;
             let mut there = None;
+            // (`HLE_PARTLY_CLAMP`) the placed texture's address and the level it is
+            // shown from, for its host copy below
+            let mut placed_clamp: Option<(u64, u32)> = None;
             if let Some(View::Placed(false, resource, desc)) = heap.handle(index).and_then(crate::descriptor::view) {
                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let first = crate::resource::first_mip(&desc);
@@ -3294,6 +3297,25 @@ impl State {
                         HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
                     }
                     partly = Some(mapped);
+                    if crate::resource::partly_clamp() {
+                        // Shown from the first level whose memory is all there: the
+                        // rest reads as black until it arrives.
+                        let whole = crate::resource::first_whole_level(&resource, first, mapped);
+                        placed_clamp = Some((address, whole));
+                        if let Some(texture) = crate::resource::placed_known(address, &resource)
+                            && crate::resource::show_whole_from(texture, whole)
+                        {
+                            crate::descriptor::host::levels_changed(address);
+                        }
+                    }
+                } else if crate::resource::partly_clamp() {
+                    placed_clamp = Some((address, 0));
+                    if let Some(texture) = crate::resource::placed_known(address, &resource)
+                        && crate::resource::show_whole_from(texture, 0)
+                    {
+                        // Whole again: its slots are made again to show all levels.
+                        crate::descriptor::host::levels_changed(address);
+                    }
                 }
             }
             // A texture object the host renders to or writes holds the
@@ -3398,6 +3420,12 @@ impl State {
                     continue;
                 }
             };
+            if placed.is_some()
+                && let Some((address, level)) = placed_clamp
+                && crate::resource::show_whole_from(resource, level)
+            {
+                crate::descriptor::host::levels_changed(address);
+            }
             let texture = crate::resource::host_resource(resource);
             if crate::residency::upload_refused() {
                 served = false;
