@@ -24,6 +24,8 @@ struct Arena {
     at: usize,
     /// Per block whether it is handed out.
     taken: Vec<bool>,
+    /// Per block whether a request's memory starts there.
+    starts: Vec<bool>,
 }
 
 static ARENAS: Mutex<Vec<Arena>> = Mutex::new(Vec::new());
@@ -102,12 +104,13 @@ impl Upload {
                 let at = reserve(blocks * BLOCK)?;
                 crate::shadow::register(at, at as u64, (blocks * BLOCK) as u64);
                 tracing::info!(at = format_args!("{at:#x}"), bytes = blocks * BLOCK, "memory for lists' uploads, where shaders reach it by address");
-                arenas.push(Arena { at, taken: vec![false; blocks] });
+                arenas.push(Arena { at, taken: vec![false; blocks], starts: vec![false; blocks] });
                 (arenas.len() - 1, 0)
             }
         };
         let arena = &mut arenas[a];
         arena.taken[first..first + n].fill(true);
+        arena.starts[first] = true;
         let at = arena.at + first * BLOCK;
         // SAFETY: the blocks are the arena's and nobody else's now.
         unsafe { std::ptr::write_bytes(at as *mut u8, 0, len) };
@@ -129,17 +132,39 @@ impl Drop for Upload {
         if let Some(arena) = arenas.iter_mut().find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&at)) {
             let first = (at - arena.at) / BLOCK;
             arena.taken[first..first + len.max(1).div_ceil(BLOCK)].fill(false);
+            arena.starts[first] = false;
         }
     }
 }
 
+/// Whether [`block`] stops at the end of the request `address` is in
+/// (`HLE_UPLOAD_SCAN_ONE=0`: at the end of every request handed out side by
+/// side, as before).
+fn scan_one() -> bool {
+    static ONE: OnceLock<bool> = OnceLock::new();
+    *ONE.get_or_init(|| std::env::var_os("HLE_UPLOAD_SCAN_ONE").is_none_or(|v| v != "0"))
+}
+
 /// The block handed out that holds `address`: its start and bytes (whole
-/// [`BLOCK`]s).
+/// [`BLOCK`]s), to the end of the request's memory it is in.
+///
+/// Read whole by `crate::memory`'s `named_in_upload` for each dispatch of the
+/// structure builder that names instances there, under the memory's lock.
+/// Taken to the end of every request side by side, it read the other lists'
+/// uploads again and again: reported at some 1.8 MB a scan, about 90 a frame
+/// in a crowded place with ray tracing on (125 us each), against 65 KB (6 us)
+/// for the request alone.
 pub(crate) fn block(address: usize) -> Option<(usize, usize)> {
+    let one = scan_one();
     let arenas = ARENAS.lock().unwrap_or_else(|e| e.into_inner());
     let arena = arenas.iter().find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&address))?;
     let first = (address - arena.at) / BLOCK;
-    let n = arena.taken[first..].iter().take_while(|t| **t).count();
+    let n = arena.taken[first..]
+        .iter()
+        .zip(&arena.starts[first..])
+        .enumerate()
+        .take_while(|&(i, (taken, start))| *taken && (i == 0 || !one || !*start))
+        .count();
     (n > 0).then_some((arena.at + first * BLOCK, n * BLOCK))
 }
 
@@ -166,6 +191,21 @@ mod tests {
         let mut d = Upload::new(ARENA + 1).unwrap();
         // SAFETY: the bytes were handed out.
         unsafe { d.start().add(ARENA).write(1) };
+        drop(b);
+    }
+
+    #[test]
+    fn a_block_is_looked_at_to_the_end_of_its_own_request() {
+        let mut a = Upload::new(2 * BLOCK).unwrap();
+        let mut b = Upload::new(BLOCK).unwrap();
+        let (pa, pb) = (a.start() as usize, b.start() as usize);
+        // Whatever lies next to it (b, another test's request, or nothing),
+        // the request's own blocks only.
+        assert_eq!(block(pa), Some((pa, 2 * BLOCK)));
+        assert_eq!(block(pa + BLOCK + 5), Some((pa + BLOCK, BLOCK)));
+        assert_eq!(block(pb + 1), Some((pb, BLOCK)));
+        // (Not looked at once given back: another test may take the blocks.)
+        drop(a);
         drop(b);
     }
 

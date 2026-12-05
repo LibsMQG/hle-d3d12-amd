@@ -163,7 +163,9 @@ Fixes always on (switch to go back where there is one): the texture layout's ban
 sampler's record met in a heap of views gets a null view instead of an invalid call (logged);
 uploads made ahead of the lists only for staging buffers already filled (the others handed back and
 made at draw time); and a partly mapped texture read as all zeros is read again instead of kept
-(`HLE_ZERO_READ_AGAIN=0`: kept, as before).
+(`HLE_ZERO_READ_AGAIN=0`: kept, as before). With ray tracing on, the structure builder's look for instances
+in a list's upload memory stops at the end of that list's request instead of reading the other lists' uploads
+side by side (`HLE_UPLOAD_SCAN_ONE=0`: as before; reported elsewhere at 34 -> 44 fps in a crowded place).
 
 ## When something is wrong
 
