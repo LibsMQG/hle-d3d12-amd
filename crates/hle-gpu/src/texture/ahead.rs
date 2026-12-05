@@ -56,14 +56,17 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    /// Calls `f` when the copy has run: now if it has.
+    /// Calls `f` when the copy has run: now if it has, never if it was
+    /// given back ([`give_back`]: nothing of it is on the card).
     pub(crate) fn then(&self, f: impl FnOnce() + Send + 'static) {
         let mut then = self.then.lock().unwrap_or_else(|e| e.into_inner());
         match then.as_mut() {
             Some(then) => then.push(Box::new(f)),
             None => {
                 drop(then);
-                f();
+                if self.copy.ahead.load(std::sync::atomic::Ordering::Acquire) == DONE {
+                    f();
+                }
             }
         }
     }
@@ -252,18 +255,30 @@ impl Worker {
                     jobs.push(job);
                 }
             }
-            value += 1;
-            if let Err(e) = self.copy(&jobs, value) {
-                tracing::warn!(error = %e, "uploads ahead did not run");
+            // Read first: a staging buffer the read did not fill (its pages
+            // not there, or being remapped) holds what it held before, and
+            // copied it would show as the texture (grey or broken blocks)
+            // until the texture changes. Those go back to the lists' way.
+            for job in &jobs {
+                job.staging.refresh();
             }
-            finish(jobs);
+            let (filled, not): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|job| job.staging.filled());
+            give_back(not, "its staging buffer not filled");
+            if filled.is_empty() {
+                continue;
+            }
+            value += 1;
+            match self.copy(&filled, value) {
+                Ok(()) => finish(filled),
+                Err(e) => {
+                    tracing::warn!(error = %e, "uploads ahead did not run");
+                    give_back(filled, "the copy did not run");
+                }
+            }
         }
     }
 
     fn copy(&self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
-        for job in jobs {
-            job.staging.refresh();
-        }
         // SAFETY: this worker's allocator and list, whose last submission has
         // run; the jobs hold what the list names until after the wait.
         unsafe {
@@ -314,7 +329,7 @@ fn finish(jobs: Vec<Arc<Job>>) {
         job.staging.uploaded.store(true, Relaxed);
         job.staging.dirty.store(false, Relaxed);
         job.staging.note_held();
-        job.copy.ahead.store(DONE, Relaxed);
+        job.copy.ahead.store(DONE, std::sync::atomic::Ordering::Release);
         BYTES.fetch_sub(job.staging.read as u64, Relaxed);
     }
     for job in &jobs {
@@ -347,6 +362,30 @@ fn finish(jobs: Vec<Arc<Job>>) {
         LANDED.notify_all();
     }
     crate::descriptor::host::flip_now();
+}
+
+/// Jobs that did not reach the card (`why`): nothing of them is marked
+/// uploaded or shown, what waited for them is dropped, and their textures'
+/// slots are looked at again, to be filled by the lists' way.
+fn give_back(jobs: Vec<Arc<Job>>, why: &'static str) {
+    if jobs.is_empty() {
+        return;
+    }
+    static GIVEN: AtomicU64 = AtomicU64::new(0);
+    let n = GIVEN.fetch_add(jobs.len() as u64, Relaxed) + jobs.len() as u64;
+    if n == jobs.len() as u64 || n.is_power_of_two() {
+        tracing::info!(given_back = n, why, "textures not uploaded ahead after all, since the start");
+    }
+    for job in &jobs {
+        job.copy.ahead.store(NONE, std::sync::atomic::Ordering::Release);
+        BYTES.fetch_sub(job.staging.read as u64, Relaxed);
+        drop(job.then.lock().unwrap_or_else(|e| e.into_inner()).take());
+        crate::descriptor::host::read_short(job.staging.memory as u64);
+    }
+    let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    way.retain(|(serial, _)| !jobs.iter().any(|job| job.copy.serial == *serial));
+    IN_FLIGHT.store(way.len(), std::sync::atomic::Ordering::Release);
+    LANDED.notify_all();
 }
 
 /// Whether `resource`'s host copy was filled here: no list still brings what

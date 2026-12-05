@@ -475,6 +475,15 @@ fn no_wait() -> bool {
     *ON.get_or_init(|| std::env::var_os("HLE_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
 }
 
+/// Whether a partly mapped texture read as all zeros leaves what is known
+/// of its contents as it was, and, never filled yet, is asked for again
+/// (`HLE_ZERO_READ_AGAIN=0`: the zeros were taken as its contents, and a
+/// later image of all zeros was never uploaded).
+fn zero_read_again() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HLE_ZERO_READ_AGAIN").is_none_or(|v| v != "0"))
+}
+
 /// Whether a refresh that does not wait ([`no_wait`]) and finds a page
 /// missing fills a staging buffer that was never filled from the pages that
 /// are there (`HLE_TEXTURE_FILL=0`: it was left as it was made).
@@ -1371,6 +1380,14 @@ impl Staging {
 
     /// Detiles the texture memory into the staging buffer if it changed
     /// since the last time (and is mapped at all).
+    /// Whether a refresh has filled the staging buffer from title memory at
+    /// least once (what it holds is the texture's, not what the buffer held
+    /// before). For a texture read once (`once`), which is what is uploaded
+    /// ahead ([`ahead`]), the contents' hash is kept only with a fill.
+    pub(crate) fn filled(&self) -> bool {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).hash.is_some()
+    }
+
     pub(crate) fn refresh(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         let started = std::time::Instant::now();
@@ -1535,10 +1552,21 @@ impl Staging {
                 if last.hash == Some(hash) {
                     return false;
                 }
-                last.hash = Some(hash);
                 if read.iter().all(|&b| b == 0) {
+                    // Nothing of it there yet: not taken as what the
+                    // texture holds (an image that is all zeros once it is
+                    // all mapped is then still uploaded), and one never
+                    // filled is asked for again, its slots made due
+                    // (`HLE_ZERO_READ_AGAIN=0`: as before).
+                    if !zero_read_again() {
+                        last.hash = Some(hash);
+                    } else if last.hash.is_none() {
+                        last.asked = 0;
+                        crate::descriptor::host::read_short(self.memory as u64);
+                    }
                     return false;
                 }
+                last.hash = Some(hash);
                 self.detile(read);
                 true
             });
