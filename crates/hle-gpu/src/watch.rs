@@ -2443,6 +2443,9 @@ impl std::hash::Hasher for PageHash {
 
 /// What shaders wrote is about to go into title memory at `[at, at + len)`.
 pub(crate) fn landing(at: usize, len: usize) {
+    // What shaders wrote, which the card holds already: card-only memory
+    // there is synced no longer, so its copy is not taken for the title's.
+    crate::intent::echoed(at as u64, len as u64);
     {
         let frame = crate::frame::current();
         let (first, last) = (at / KERNEL_PAGE, (at + len.max(1) - 1) / KERNEL_PAGE);
@@ -2477,6 +2480,10 @@ pub(crate) fn landing(at: usize, len: usize) {
 /// Returns the note's number, and for each 64 KiB block noted the number of
 /// the block's last write before (0: none is known).
 pub(crate) fn landed_beside(pages: &[usize], spans: &[(usize, usize)]) -> (u64, Vec<(usize, u64)>) {
+    // As in `landing`: synced card-only memory there is synced no longer.
+    for &(at, len) in spans {
+        crate::intent::echoed(at as u64, len as u64);
+    }
     let mut before = Vec::with_capacity(spans.len());
     let noted;
     // The same pages at other addresses: copies of the memory there have not
@@ -3342,10 +3349,20 @@ fn unguard(g: &Guards, blocks: &[usize]) {
     tally(8, started.elapsed().as_nanos() as u64);
 }
 
+/// The runtime's streaming writes title memory `[at, at + len)` (a file
+/// read of DirectStorage, pages a mapping call filled), mostly with the
+/// bytes there already: as [`writing`], and card-only memory there that was
+/// brought up is synced no longer (`crate::intent::streamed`), so that the
+/// new bytes go up to the card.
+pub fn kernel_will_write(at: usize, len: usize) {
+    crate::intent::streamed(at as u64, len as u64);
+    writing(at, len);
+}
+
 /// Before our own write into title memory `[at, at + len)` through the
 /// kernel (which does not fault into our handler): opens its guarded blocks.
-/// The runtime calls it (as `kernel_will_write`) before the title's kernel
-/// reads into its own memory.
+/// The runtime calls it (through [`kernel_will_write`]) before the title's
+/// kernel reads into its own memory.
 pub fn writing(at: usize, len: usize) {
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);

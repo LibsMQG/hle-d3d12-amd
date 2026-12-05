@@ -415,15 +415,52 @@ pub(crate) fn told() -> bool {
 /// Something wrote title memory `[at, at + len)` (our copies into it, a
 /// remapping, an unmapping, a freeing): whatever was synced there is not.
 pub(crate) fn written(at: u64, len: u64) {
+    let_go(at, len);
+}
+
+/// Synced allocations let go, and their bytes, since the last line: by the
+/// runtime's streaming ([`streamed`]), by what shaders wrote put into title
+/// memory ([`echoed`]).
+static LET_GO: [[AtomicU64; 2]; 2] = [const { [const { AtomicU64::new(0) }; 2] }; 2];
+
+/// The runtime's streaming wrote title memory `[at, at + len)` (a file read
+/// of DirectStorage, pages the title's mapping calls filled: the runtime's
+/// `kernel_will_write`, `crate::watch::writing`): as [`written`], counted.
+/// Not told, the bytes it brings to card-only memory brought up already
+/// would be counted as the intent not kept, and with `HLE_INTENT=1` never
+/// go up to the card.
+pub(crate) fn streamed(at: u64, len: u64) {
+    count_let_go(0, let_go(at, len));
+}
+
+/// What shaders wrote was put into title memory `[at, at + len)` by us (a
+/// texture copied back, `crate::texback::land`; a landing,
+/// `crate::watch::landed_beside`): as [`written`], counted. With
+/// `HLE_INTENT=1` neither is done in synced card-only memory; told, the
+/// echo of the counting mode is not taken for the title's own writes.
+pub(crate) fn echoed(at: u64, len: u64) {
+    count_let_go(1, let_go(at, len));
+}
+
+fn count_let_go(who: usize, (allocations, bytes): (u64, u64)) {
+    if allocations != 0 && counting() {
+        LET_GO[who][0].fetch_add(allocations, Relaxed);
+        LET_GO[who][1].fetch_add(bytes, Relaxed);
+    }
+}
+
+/// Whatever was synced over `[at, at + len)` is not: the allocations let go
+/// and their bytes.
+fn let_go(at: u64, len: u64) -> (u64, u64) {
     if len == 0 || !ANY.load(Acquire) {
-        return;
+        return (0, 0);
     }
     let end = at.saturating_add(len);
     if !buckets(at, end).any(|b| SYNCED_IN[b].load(Relaxed) != 0) {
-        return;
+        return (0, 0);
     }
     let mut map = ALLOCS.write().unwrap_or_else(|e| e.into_inner());
-    let mut changed = false;
+    let (mut allocations, mut bytes) = (0, 0);
     let before = map.range(..at).next_back().filter(|(_, e)| e.end > at).map(|(&k, _)| k);
     let keys: Vec<u64> = before.into_iter().chain(map.range(at..end).map(|(&k, _)| k)).collect();
     for k in keys {
@@ -432,12 +469,14 @@ pub(crate) fn written(at: u64, len: u64) {
         {
             e.synced = false;
             synced_count(e, false);
-            changed = true;
+            allocations += 1;
+            bytes += e.end - e.start;
         }
     }
-    if changed {
+    if allocations != 0 {
         GENERATION.fetch_add(1, Release);
     }
+    (allocations, bytes)
 }
 
 /// Of shaders' writes to `[address, address + len)`: `None` if all of it is
@@ -547,12 +586,15 @@ pub(crate) fn sweep() {
     let mb = |class: usize, what: What| counts[class][what as usize + 1] as f64 / frames / f64::from(1 << 20);
     let by = |f: &dyn Fn(usize) -> String| (0..CLASSES).map(f).collect::<Vec<_>>().join(" / ");
     let skipped = SKIPPED.each_ref().map(|n| n.swap(0, Relaxed));
+    let let_go = LET_GO.each_ref().map(|w| w.each_ref().map(|n| n.swap(0, Relaxed)));
     let live = LIVE.each_ref().map(|l| format!("{} ({} MB)", l[0].load(Relaxed), l[1].load(Relaxed) >> 20));
     tracing::info!(
         "memory by intent ({}), a frame over {:.0} frames, by class card only / CPU writes / CPU reads / both / not told / mixed: \
-         refreshes {} ({} MB); copied {} ({} MB); shader writes followed {} ({} MB); textures copied back {}; \
+         refreshes {} (over {} MB of ranges asked); copied {} ({} MB); shader writes followed {} ({} MB of ranges); \
+         textures copied back {}; \
          copied into synced card-only memory (the intent not kept; 0 for HLE_INTENT=1 to be safe) {} ({} bytes) in 5 s; \
-         copies on the CPU that read card-only memory (0 for HLE_INTENT=1 to be safe) {} ({} bytes) in 5 s. \
+         copies on the CPU that read card-only memory (0 for HLE_INTENT=1 to be safe) {} ({} bytes) in 5 s; \
+         synced memory let go in 5 s by the runtime's streaming {} ({} MB), by what shaders wrote put back {} ({} MB). \
          Skipped in 5 s: {} refreshes, {} copies, {} shader writes ({} MB), {} picked declarations, {} textures not copied back. \
          Live allocations by class: {}; {} MB in heap 0, {} MB in heap 2; told {} allocations, {} freeings in 5 s",
         if skipping() { "HLE_INTENT=1" } else { "HLE_INTENT_COUNT=1" },
@@ -568,6 +610,10 @@ pub(crate) fn sweep() {
         counts[0][What::NotKept as usize + 1],
         counts[0][What::CopyRead as usize],
         counts[0][What::CopyRead as usize + 1],
+        let_go[0][0],
+        let_go[0][1] >> 20,
+        let_go[1][0],
+        let_go[1][1] >> 20,
         skipped[0],
         skipped[1],
         skipped[2],
@@ -661,5 +707,32 @@ mod tests {
         noted_free(base + 0x1000);
         noted_free(base + 0x4000);
         assert_eq!(class_of(base + 0x1000, base + 0x1100), NOT_TOLD);
+    }
+
+    /// The writes of ours that went by the registry before: the runtime's
+    /// streaming, a landing of what shaders wrote (through the guards or
+    /// beside them). Each lets synced card-only memory go, and says what.
+    #[test]
+    fn streaming_and_what_shaders_wrote_put_back_let_synced_memory_go() {
+        let base = 0x7e_0000_0000u64;
+        noted_alloc(base, 0x4000, 0, 2);
+        let sync = || {
+            mark_synced(base, base + 0x4000);
+            assert!(synced_card_only(base, 0x4000));
+        };
+        sync();
+        assert_eq!(let_go(base + 0x10_0000, 16), (0, 0), "nothing synced there");
+        assert_eq!(let_go(base + 0x3ff0, 0x20), (1, 0x4000));
+        assert!(!synced_card_only(base, 0x4000));
+        sync();
+        crate::watch::kernel_will_write((base + 0x1000) as usize, 0x100);
+        assert!(!synced_card_only(base, 0x4000), "the runtime's streaming");
+        sync();
+        crate::watch::landing((base + 0x2000) as usize, 64);
+        assert!(!synced_card_only(base, 0x4000), "a landing through the guards");
+        sync();
+        crate::watch::landed_beside(&[((base + 0x3000) / 4096) as usize], &[((base + 0x3000) as usize, 16)]);
+        assert!(!synced_card_only(base, 0x4000), "a landing beside the guards");
+        noted_free(base);
     }
 }

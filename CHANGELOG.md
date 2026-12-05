@@ -32,6 +32,24 @@ writes what the page found out of place (text cut, parts outside it): the
 check used here. Not yet run on another PC, at another scale than 100 % or on
 Windows 10. The asset policy now takes `.html` (the page).
 
+## Memory by intent: the writes of ours it missed (2026-12-05)
+
+The first run with `HLE_INTENT_COUNT=1` (diagnostics build, about ten
+minutes of a drive) never had the first safety count at 0: some 450-570
+copies every 5 s went into card-only memory brought up already. They went
+with the textures copied back, nearly one for one: our own writes, not the
+title's. Three writes of ours into title memory did not tell the registry,
+so the memory stayed synced: a texture shaders wrote, copied back; what
+shaders wrote, landed through the guards or beside them; and the runtime's
+streaming (DirectStorage reads and pages a mapping call filled, through
+`kernel_will_write`). Now each lets the memory there go. The first two do
+not happen with `HLE_INTENT=1` in synced card-only memory, but they made the
+count say the title broke its word. The streaming did matter: with
+`HLE_INTENT=1`, bytes streamed into an allocation already brought up would
+never have gone up to the card. The line says what streaming and the copies
+back let go, and that the MB after refreshes and shader writes are those of
+the ranges asked, not bytes moved. Nothing changes with both switches off.
+
 ## Memory by the title's intent, and three memory switches (2026-12-05)
 
 None of this was run in game yet; all of it is off by default.

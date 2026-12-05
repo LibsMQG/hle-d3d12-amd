@@ -159,9 +159,8 @@ pub fn title_memory_reserved(at: usize, size: usize, protect: u32) {
 pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
 #[cfg(windows)]
 pub use watch::{
-    kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
-    title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
-    writing as kernel_will_write,
+    kernel_will_write, kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading,
+    title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
 };
 // (`HLE_SOFT_VIEWS`) Views of the page-mapping copies kept in the runtime's books alone.
 #[cfg(windows)]
