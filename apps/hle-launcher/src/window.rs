@@ -1,0 +1,1454 @@
+//! The window: a Win32 window with the page in WebView2, and what the page asks of `launcher.ps1`.
+//!
+//! The page talks in lines of text (`chrome.webview.postMessage`): the first line says what, the rest
+//! is what goes with it. It is answered with JSON objects (`{"kind": ...}`), from this thread or from
+//! the threads that wait on `launcher.ps1`, through one queue drained on this thread. What shows a
+//! window of Windows' own (a file dialog) waits for one of the window's messages, outside the page's.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use webview2_com_sys::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2CapturePreviewCompletedHandler,
+    ICoreWebView2CapturePreviewCompletedHandler_Impl, ICoreWebView2Controller, ICoreWebView2Controller2,
+    ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler_Impl,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler_Impl,
+    ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2NavigationStartingEventArgs,
+    ICoreWebView2NavigationStartingEventHandler, ICoreWebView2NavigationStartingEventHandler_Impl,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2NewWindowRequestedEventHandler,
+    ICoreWebView2NewWindowRequestedEventHandler_Impl, ICoreWebView2Settings3, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2WebMessageReceivedEventHandler_Impl,
+};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, IStream,
+    STGM_CREATE, STGM_WRITE,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::ProcessStatus::{
+    GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+    FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
+    SHCreateStreamOnFileEx, SHGetKnownFolderPath, SIGDN_FILESYSPATH, ShellExecuteW, ShellLink,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics,
+    IDC_ARROW, IsIconic, LoadCursorW, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SIZE_MINIMIZED, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+};
+use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
+
+use crate::{Args, Paths, json_object, json_path, json_str, json_string_field, log_file_on, tail_lines, whole_utf8};
+
+/// Something for the page in the queue.
+const WM_SEND: u32 = WM_APP + 1;
+/// The title is starting: out of its way.
+const WM_MINIMIZE_ME: u32 = WM_APP + 2;
+/// The start ended: back in front.
+const WM_RESTORE_ME: u32 = WM_APP + 3;
+/// Something that shows a window of Windows' own (`LATER`).
+const WM_LATER: u32 = WM_APP + 4;
+/// `powershell.exe` with no console window (the start's output goes to its log).
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The page's background (#0E1116), also the window's until the page is there.
+const BACKGROUND: (u8, u8, u8) = (0x0E, 0x11, 0x16);
+/// The window's client size at 100 %, and the least it can be made.
+const SIZE: (i32, i32) = (1040, 680);
+const LEAST: (i32, i32) = (900, 600);
+/// No bars after this long and no state file: nothing is made ahead (`-Warm off`), so it is not read
+/// any longer.
+const NO_BARS_AFTER: Duration = Duration::from_secs(120);
+/// How often the bars' state file is looked at, only while the caches are made ahead.
+const BARS_EVERY: Duration = Duration::from_millis(250);
+/// How often the PC's commit is read while a start runs the title (the Memory tab's measurement).
+const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+/// A start says something of the memory only with a minute of the title: hle.exe with this much of
+/// its own (the caches made ahead are hle.exe too, much smaller).
+const LEAST_SAMPLES: u32 = 60;
+const TITLE_BYTES: u64 = 4 << 30;
+/// How often the steps of Get AMD's DLLs are looked at while it runs.
+const STEPS_EVERY: Duration = Duration::from_millis(250);
+/// The most of a start's output the Output tab gets at a time.
+const OUTPUT_CHUNK: u64 = 512 * 1024;
+/// A photograph (`-Shot`) that has not happened by then closes the window anyway.
+const SHOT_AT_MOST: Duration = Duration::from_secs(60);
+
+static ARGS: OnceLock<Args> = OnceLock::new();
+static PATHS: OnceLock<Paths> = OnceLock::new();
+/// The window, for the other threads' messages (0 when there is none).
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// What goes to the page next.
+static OUTBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static RUN: Mutex<Run> = Mutex::new(Run { pid: 0, log: None, temp_log: None });
+/// What the page asks `launcher.ps1` and is answered with JSON: one of each at a time.
+static FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
+static MEMORY: Mutex<Job> = Mutex::new(Job::IDLE);
+static CACHES: Mutex<Job> = Mutex::new(Job::IDLE);
+static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
+/// What runs once at a time, and keeps Start back while it runs.
+static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, pagefile: false, emptying: false });
+/// The cache folder as `-Caches` last said it (Open the folder).
+static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// What waits for `WM_LATER`.
+static LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
+
+/// The start that runs (pid 0: none) and its log.
+struct Run {
+    pid: u32,
+    log: Option<PathBuf>,
+    /// The log was one of its own in the temporary folder (Log file off): gone at the next start.
+    temp_log: Option<PathBuf>,
+}
+
+/// A question to `launcher.ps1` running, and asked again meanwhile (then it runs once more after).
+struct Job {
+    busy: bool,
+    again: bool,
+}
+
+impl Job {
+    const IDLE: Job = Job { busy: false, again: false };
+}
+
+/// Get AMD's DLLs, Set it (the page file), Empty the caches: running.
+struct Busy {
+    ffx: bool,
+    pagefile: bool,
+    emptying: bool,
+}
+
+/// What shows a window of Windows' own.
+enum Later {
+    /// Browse: the file or folder for one of the paths, from where the current one is.
+    Pick { key: String, current: String },
+    /// The desktop shortcut.
+    Shortcut,
+}
+
+thread_local! {
+    /// WebView2's controller and view, on the window's thread.
+    static VIEW: RefCell<Option<(ICoreWebView2Controller, ICoreWebView2)>> = const { RefCell::new(None) };
+}
+
+fn args() -> &'static Args {
+    ARGS.get().expect("set at the start")
+}
+
+fn paths() -> &'static Paths {
+    PATHS.get().expect("set at the start")
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn view() -> Option<(ICoreWebView2Controller, ICoreWebView2)> {
+    VIEW.with_borrow(Option::clone)
+}
+
+/// A message box, before or without the page.
+pub(crate) fn say(text: &str) {
+    let text = HSTRING::from(text);
+    // SAFETY: a modal box with strings that live through the call.
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("hle launcher"), MB_OK | MB_ICONWARNING) };
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16))
+}
+
+fn scale(v: i32, dpi: u32) -> i32 {
+    v * dpi.max(96) as i32 / 96
+}
+
+/// Opens the window and runs it; the exit code.
+pub(crate) fn run(args: Args, paths: Paths) -> i32 {
+    let shot = args.shot.clone();
+    let _ = ARGS.set(args);
+    let _ = PATHS.set(paths);
+    // SAFETY: plain calls at the start of the only thread there is yet.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            say("COM did not start: the window cannot be shown.");
+            return 1;
+        }
+        if shot.is_some() {
+            // Photographed off the screen: Chromium stops painting a window it takes for covered.
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=CalculateNativeWinOcclusion");
+        }
+    }
+    let hwnd = match make_window(shot.is_some()) {
+        Ok(h) => h,
+        Err(e) => {
+            say(&format!("The window could not be made: {}", e.message()));
+            return 1;
+        }
+    };
+    WINDOW.store(hwnd.0 as isize, Ordering::Release);
+    if let Err(e) = start_webview(hwnd) {
+        no_webview(hwnd, &e.message());
+    }
+    if shot.is_some() {
+        thread::spawn(|| {
+            thread::sleep(SHOT_AT_MOST);
+            post(WM_CLOSE);
+        });
+    }
+    let mut m = MSG::default();
+    // SAFETY: the thread's message loop.
+    unsafe {
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    match shot {
+        Some(png) if png.is_file() => 0,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+fn make_window(shot: bool) -> Result<HWND> {
+    // SAFETY: a window class and a window of this program, with strings that are static.
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let (r, g, b) = BACKGROUND;
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(rgb(r, g, b)),
+            lpszClassName: w!("hle-launcher"),
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        let style = WS_OVERLAPPEDWINDOW;
+        // A photograph: off the screen, not in the taskbar, never in front.
+        let ex = if shot { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { WINDOW_EX_STYLE(0) };
+        let dpi = GetDpiForSystem();
+        let mut rect = RECT { left: 0, top: 0, right: scale(SIZE.0, dpi), bottom: scale(SIZE.1, dpi) };
+        AdjustWindowRectExForDpi(&mut rect, style, false, ex, dpi)?;
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let (w, h) = ((rect.right - rect.left).min(sw), (rect.bottom - rect.top).min(sh));
+        let (x, y) = if shot { (-w - 600, 0) } else { ((sw - w) / 2, (sh - h) / 2) };
+        let hwnd = CreateWindowExW(
+            ex,
+            w!("hle-launcher"),
+            w!("hle launcher"),
+            style,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        // A dark title bar in the page's colours (Windows 11; older ones keep theirs).
+        let on: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const on).cast(), 4);
+        let caption = rgb(0x0B, 0x0D, 0x11);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&raw const caption).cast(), 4);
+        let _ = ShowWindow(hwnd, if shot { SW_SHOWNOACTIVATE } else { SW_SHOWNORMAL });
+        Ok(hwnd)
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            fit(hwnd, wparam.0 == SIZE_MINIMIZED as usize);
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            if let Some((c, _)) = view() {
+                // SAFETY: the controller of this window, on its thread.
+                let _ = unsafe { c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // SAFETY: the rectangle Windows suggests for the new DPI, valid for this message.
+            let r = unsafe { *(lparam.0 as *const RECT) };
+            let _ = unsafe { SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            // SAFETY: Windows' MINMAXINFO, valid and ours to fill for this message.
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            info.ptMinTrackSize = POINT { x: scale(LEAST.0, dpi), y: scale(LEAST.1, dpi) };
+            LRESULT(0)
+        }
+        WM_SEND => {
+            drain();
+            LRESULT(0)
+        }
+        WM_LATER => {
+            do_later(hwnd);
+            LRESULT(0)
+        }
+        WM_MINIMIZE_ME => {
+            // SAFETY: this window.
+            let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            LRESULT(0)
+        }
+        WM_RESTORE_ME => {
+            // SAFETY: this window.
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            WINDOW.store(0, Ordering::Release);
+            if let Some((c, _)) = VIEW.with_borrow_mut(Option::take) {
+                // SAFETY: the controller of this window, on its thread, closed once.
+                let _ = unsafe { c.Close() };
+            }
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // SAFETY: Windows' own handling of the rest.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// The page fills the window; not shown at all while the window is minimized (it then draws
+/// nothing and its timers slow down).
+fn fit(hwnd: HWND, minimized: bool) {
+    let Some((c, _)) = view() else { return };
+    // SAFETY: the controller of this window, on its thread.
+    unsafe {
+        if minimized {
+            let _ = c.SetIsVisible(false);
+            return;
+        }
+        let mut r = RECT::default();
+        if GetClientRect(hwnd, &mut r).is_ok() {
+            let _ = c.SetBounds(r);
+        }
+        let _ = c.SetIsVisible(true);
+    }
+}
+
+/// Puts a message for the page in the queue; any thread.
+fn send(json: String) {
+    lock(&OUTBOX).push(json);
+    post(WM_SEND);
+}
+
+fn post(msg: u32) {
+    let h = WINDOW.load(Ordering::Acquire);
+    if h != 0 {
+        // SAFETY: a message to this program's window, which any thread may post.
+        let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The queue to the page, on the window's thread.
+fn drain() {
+    let Some((_, webview)) = view() else { return };
+    let items = std::mem::take(&mut *lock(&OUTBOX));
+    for json in items {
+        let h = HSTRING::from(json);
+        // SAFETY: the view of this window, on its thread; the string lives through the call.
+        let _ = unsafe { webview.PostWebMessageAsJson(PCWSTR(h.as_ptr())) };
+    }
+}
+
+fn error(text: &str) -> String {
+    format!(r#"{{"kind":"error","text":{}}}"#, json_str(text))
+}
+
+fn later(what: Later) {
+    lock(&LATER).push(what);
+    post(WM_LATER);
+}
+
+/// What waited for `WM_LATER`, on the window's thread, outside the page's own message.
+fn do_later(hwnd: HWND) {
+    let items = std::mem::take(&mut *lock(&LATER));
+    for item in items {
+        match item {
+            Later::Pick { key, current } => {
+                if let Some(path) = pick(hwnd, &key, &current) {
+                    send(format!(r#"{{"kind":"picked","key":{},"path":{}}}"#, json_str(&key), json_str(&path)));
+                }
+            }
+            Later::Shortcut => send(shortcut()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// WebView2
+
+fn start_webview(hwnd: HWND) -> Result<()> {
+    let data = HSTRING::from(paths().webview.as_path());
+    let made: ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler = EnvironmentMade { hwnd }.into();
+    // SAFETY: WebView2's loader, with strings and a handler that live through the call.
+    unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), PCWSTR(data.as_ptr()), None::<&ICoreWebView2EnvironmentOptions>, &made) }
+}
+
+/// No WebView2: said, with what starts the title without the window; the photograph only writes why.
+fn no_webview(hwnd: HWND, why: &str) {
+    if let Some(png) = &args().shot {
+        let _ = fs::write(format!("{}.txt", png.display()), format!("WebView2 did not start: {why}\n"));
+    } else {
+        say(&format!(
+            "This window's page needs the Edge WebView2 Runtime (Windows 11 has it; Windows 10 needs it installed), \
+             and it did not start: {why}\n\nWithout the window, scripts\\launcher.ps1 -Run starts the title with the choices kept \
+             (README.md, How to run it)."
+        ));
+    }
+    // SAFETY: this window, on its thread.
+    let _ = unsafe { DestroyWindow(hwnd) };
+}
+
+#[implement(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)]
+struct EnvironmentMade {
+    hwnd: HWND,
+}
+
+impl ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler_Impl for EnvironmentMade_Impl {
+    fn Invoke(&self, errorcode: HRESULT, result: Ref<ICoreWebView2Environment>) -> Result<()> {
+        let r = errorcode.ok().and_then(|()| result.ok().cloned()).and_then(|env| {
+            let made: ICoreWebView2CreateCoreWebView2ControllerCompletedHandler = ControllerMade { hwnd: self.hwnd }.into();
+            // SAFETY: the environment just made, for this window, with a handler it keeps.
+            unsafe { env.CreateCoreWebView2Controller(self.hwnd, &made) }
+        });
+        if let Err(e) = r {
+            no_webview(self.hwnd, &e.message());
+        }
+        Ok(())
+    }
+}
+
+#[implement(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)]
+struct ControllerMade {
+    hwnd: HWND,
+}
+
+impl ICoreWebView2CreateCoreWebView2ControllerCompletedHandler_Impl for ControllerMade_Impl {
+    fn Invoke(&self, errorcode: HRESULT, result: Ref<ICoreWebView2Controller>) -> Result<()> {
+        let r = errorcode.ok().and_then(|()| result.ok().cloned()).and_then(|c| show_page(self.hwnd, c));
+        if let Err(e) = r {
+            no_webview(self.hwnd, &e.message());
+        }
+        Ok(())
+    }
+}
+
+fn show_page(hwnd: HWND, controller: ICoreWebView2Controller) -> Result<()> {
+    let debug = cfg!(debug_assertions);
+    // SAFETY: the controller and view just made for this window, on its thread; handlers they keep.
+    unsafe {
+        let webview = controller.CoreWebView2()?;
+        if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+            let (r, g, b) = BACKGROUND;
+            c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: r, G: g, B: b })?;
+        }
+        // A program's window, not a browser: no menus, keys, zoom or tools of a browser (but in a
+        // debug build, to look inside).
+        let s = webview.Settings()?;
+        s.SetIsStatusBarEnabled(false)?;
+        s.SetAreDefaultContextMenusEnabled(debug)?;
+        s.SetAreDevToolsEnabled(debug)?;
+        s.SetIsZoomControlEnabled(false)?;
+        s.SetIsBuiltInErrorPageEnabled(false)?;
+        if let Ok(s3) = s.cast::<ICoreWebView2Settings3>() {
+            s3.SetAreBrowserAcceleratorKeysEnabled(debug)?;
+        }
+        let mut token = 0i64;
+        let said: ICoreWebView2WebMessageReceivedEventHandler = PageSaid.into();
+        webview.add_WebMessageReceived(&said, &mut token)?;
+        let going: ICoreWebView2NavigationStartingEventHandler = Navigating.into();
+        webview.add_NavigationStarting(&going, &mut token)?;
+        let new_window: ICoreWebView2NewWindowRequestedEventHandler = NoNewWindow.into();
+        webview.add_NewWindowRequested(&new_window, &mut token)?;
+        VIEW.with_borrow_mut(|v| *v = Some((controller.clone(), webview.clone())));
+        fit(hwnd, false);
+        let page = HSTRING::from(crate::page());
+        webview.NavigateToString(PCWSTR(page.as_ptr()))?;
+    }
+    Ok(())
+}
+
+/// A string Windows or WebView2 made for us, taken and freed.
+fn take_string(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: a string allocated with CoTaskMemAlloc and handed over; freed once here.
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+#[implement(ICoreWebView2WebMessageReceivedEventHandler)]
+struct PageSaid;
+
+impl ICoreWebView2WebMessageReceivedEventHandler_Impl for PageSaid_Impl {
+    fn Invoke(&self, _sender: Ref<ICoreWebView2>, args: Ref<ICoreWebView2WebMessageReceivedEventArgs>) -> Result<()> {
+        let mut p = PWSTR::null();
+        // SAFETY: the event's arguments, for the time of the event.
+        unsafe { args.ok()?.TryGetWebMessageAsString(&mut p)? };
+        on_message(&take_string(p));
+        Ok(())
+    }
+}
+
+/// The page goes nowhere: only the page itself (data:, about:) is let through.
+#[implement(ICoreWebView2NavigationStartingEventHandler)]
+struct Navigating;
+
+impl ICoreWebView2NavigationStartingEventHandler_Impl for Navigating_Impl {
+    fn Invoke(&self, _sender: Ref<ICoreWebView2>, args: Ref<ICoreWebView2NavigationStartingEventArgs>) -> Result<()> {
+        let args = args.ok()?;
+        let mut p = PWSTR::null();
+        // SAFETY: the event's arguments, for the time of the event.
+        unsafe {
+            args.Uri(&mut p)?;
+            let uri = take_string(p);
+            if !(uri.starts_with("data:") || uri.starts_with("about:")) {
+                args.SetCancel(true)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// No other windows either.
+#[implement(ICoreWebView2NewWindowRequestedEventHandler)]
+struct NoNewWindow;
+
+impl ICoreWebView2NewWindowRequestedEventHandler_Impl for NoNewWindow_Impl {
+    fn Invoke(&self, _sender: Ref<ICoreWebView2>, args: Ref<ICoreWebView2NewWindowRequestedEventArgs>) -> Result<()> {
+        // SAFETY: the event's arguments, for the time of the event.
+        unsafe { args.ok()?.SetHandled(true) }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the page asks
+
+fn on_message(text: &str) {
+    let (what, rest) = text.split_once('\n').unwrap_or((text, ""));
+    match what {
+        "hello" => hello(),
+        "save" => {
+            let p = &paths().settings;
+            send(match write_whole(p, rest) {
+                Ok(()) => r#"{"kind":"saved"}"#.to_string(),
+                Err(e) => error(&format!("The choices could not be kept in {}: {e}", p.display())),
+            });
+        }
+        "view" => {
+            let _ = write_whole(&paths().view, rest);
+        }
+        "facts" => run_job(&FACTS, facts_now),
+        "memory" => run_job(&MEMORY, memory_now),
+        "caches" => run_job(&CACHES, caches_now),
+        // Not while a start runs (the count runs hle.exe too), nor for a photograph: answered with
+        // no count.
+        "plan" => {
+            if lock(&RUN).pid == 0 && args().shot.is_none() {
+                run_job(&PLAN, plan_now);
+            } else {
+                send(r#"{"kind":"plan","plan":null}"#.to_string());
+            }
+        }
+        "emptyCaches" => empty_caches(),
+        "ffx" => get_ffx(),
+        "pagefile" => set_pagefile(rest),
+        "list" => list_settings(),
+        "output" => output(rest),
+        "pick" => {
+            let (key, current) = rest.split_once('\n').unwrap_or((rest, ""));
+            if matches!(key, "Exe" | "Config" | "FidelityFX") {
+                later(Later::Pick { key: key.to_string(), current: current.to_string() });
+            }
+        }
+        "shortcut" => later(Later::Shortcut),
+        "start" => start(false),
+        "preload" => start(true),
+        "stop" => stop(),
+        "open" => open(rest.trim()),
+        "shown" => photograph(rest),
+        _ => {}
+    }
+}
+
+/// Written whole: a new file renamed over the old one, as `launcher.ps1` does.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let new = PathBuf::from(format!("{}.new", path.display()));
+    fs::write(&new, text)?;
+    fs::rename(&new, path)
+}
+
+/// What the page starts from: the kept choices, where things are, the last start.
+fn hello() {
+    let p = paths();
+    let a = args();
+    let settings = fs::read_to_string(&p.settings).ok();
+    let view = fs::read_to_string(&p.view).unwrap_or_default();
+    let shot = match &a.shot {
+        Some(_) => format!(r#"{{"page":{},"expert":{}}}"#, json_str(&a.page), a.expert),
+        None => "null".to_string(),
+    };
+    let (running, last) = {
+        let mut run = lock(&RUN);
+        if run.log.is_none() {
+            run.log = newest_log(&p.logs);
+        }
+        (run.pid != 0, run.log.clone())
+    };
+    let last = match &last {
+        Some(log) => format!(r#"{{"log":{},"tail":{}}}"#, json_path(log), json_lines(&read_tail(log, 10))),
+        None => "null".to_string(),
+    };
+    send(format!(
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"shot":{shot},"running":{running},"last":{last}}}"#,
+        settings.as_deref().map_or("null".to_string(), json_str),
+        json_path(&p.settings),
+        p.repo.as_deref().map_or("null".to_string(), json_path),
+        json_path(&p.logs),
+        json_str(&view),
+        json_str(env!("CARGO_PKG_VERSION")),
+    ));
+}
+
+/// The newest `run-*.log` in the logs folder.
+fn newest_log(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            n.starts_with("run-") && n.ends_with(".log")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .max()
+        .map(|(_, p)| p)
+}
+
+/// The last lines of a log (of its last 64 KB).
+fn read_tail(path: &Path, n: usize) -> Vec<String> {
+    let Ok(mut f) = fs::File::open(path) else { return Vec::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024)));
+    let mut bytes = Vec::new();
+    let _ = f.read_to_end(&mut bytes);
+    tail_lines(&bytes, n)
+}
+
+/// The lines with something on them of a small file (UTF-8).
+fn read_lines(path: &Path) -> Vec<String> {
+    let Ok(bytes) = fs::read(path) else { return Vec::new() };
+    String::from_utf8_lossy(&bytes)
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn json_lines(lines: &[String]) -> String {
+    format!("[{}]", lines.iter().map(|l| json_str(l)).collect::<Vec<_>>().join(","))
+}
+
+/// A file of this program's own in the temporary folder.
+fn temp_file(what: &str, ext: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("hle-launcher-{what}-{}.{ext}", std::process::id()))
+}
+
+/// `powershell.exe -File launcher.ps1 ...`, with no console window, from the repository folder.
+fn engine(script: &Path) -> Command {
+    let mut c = Command::new("powershell.exe");
+    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script);
+    if let Some(repo) = &paths().repo {
+        c.current_dir(repo);
+    }
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+const NO_SCRIPT: &str =
+    "scripts\\launcher.ps1 was not found next to this program: it runs from the repository folder (target\\<build>\\hle-launcher.exe).";
+
+fn no_script() -> String {
+    error(NO_SCRIPT)
+}
+
+/// `launcher.ps1 -<switch> -Settings <file> -Log <file>`: the JSON it wrote, or why there is none.
+fn engine_json(switch: &str) -> std::result::Result<String, String> {
+    let p = paths();
+    let Some(script) = p.script() else { return Err(NO_SCRIPT.to_string()) };
+    let out = temp_file(&switch.to_ascii_lowercase(), "json");
+    let _ = fs::remove_file(&out);
+    let status = engine(&script).arg(format!("-{switch}")).arg("-Settings").arg(&p.settings).arg("-Log").arg(&out).status();
+    let raw = fs::read_to_string(&out);
+    let _ = fs::remove_file(&out);
+    match (status, raw) {
+        (Ok(s), Ok(raw)) if s.success() => {
+            json_object(&raw).map(str::to_string).ok_or_else(|| format!("launcher.ps1 -{switch} wrote something that is not its JSON."))
+        }
+        (Ok(s), _) => Err(format!("launcher.ps1 -{switch} ended with {s} and wrote nothing.")),
+        (Err(e), _) => Err(format!("powershell.exe did not start: {e}")),
+    }
+}
+
+/// Runs `make` in the background and sends the page what it makes; asked again while it runs, it
+/// runs once more after.
+fn run_job(job: &'static Mutex<Job>, make: fn() -> String) {
+    {
+        let mut j = lock(job);
+        if j.busy {
+            j.again = true;
+            return;
+        }
+        j.busy = true;
+        j.again = false;
+    }
+    thread::spawn(move || {
+        loop {
+            send(make());
+            let mut j = lock(job);
+            if j.again {
+                j.again = false;
+                continue;
+            }
+            j.busy = false;
+            break;
+        }
+    });
+}
+
+/// What is found and checked for the kept choices (`launcher.ps1 -Facts`, 2-3 s).
+fn facts_now() -> String {
+    match engine_json("Facts") {
+        Ok(j) => format!(r#"{{"kind":"facts","facts":{j}}}"#),
+        Err(e) => format!(r#"{{"kind":"factsFailed","text":{}}}"#, json_str(&e)),
+    }
+}
+
+/// The Memory tab (`launcher.ps1 -Memory`: the page file, what the starts measured).
+fn memory_now() -> String {
+    match engine_json("Memory") {
+        Ok(j) => format!(r#"{{"kind":"memory","memory":{j}}}"#),
+        Err(e) => format!(r#"{{"kind":"memoryFailed","text":{}}}"#, json_str(&e)),
+    }
+}
+
+/// The caches (`launcher.ps1 -Caches`), their folder kept for Open the folder.
+fn caches_now() -> String {
+    match engine_json("Caches") {
+        Ok(j) => {
+            remember_cache_dir(&j);
+            format!(r#"{{"kind":"caches","caches":{j}}}"#)
+        }
+        Err(e) => format!(r#"{{"kind":"cachesFailed","text":{}}}"#, json_str(&e)),
+    }
+}
+
+fn remember_cache_dir(json: &str) {
+    if let Some(dir) = json_string_field(json, "dir") {
+        *lock(&CACHE_DIR) = Some(PathBuf::from(dir));
+    }
+}
+
+/// What is missing of the caches made ahead (`launcher.ps1 -Plan`: play.ps1 -WarmPlan, which runs
+/// hle.exe to count and makes nothing).
+fn plan_now() -> String {
+    match engine_json("Plan") {
+        Ok(j) => format!(r#"{{"kind":"plan","plan":{j}}}"#),
+        Err(e) => format!(
+            r#"{{"kind":"plan","plan":{{"short":"What is missing could not be counted.","long":{},"level":"warn"}}}}"#,
+            json_str(&e)
+        ),
+    }
+}
+
+/// Empty the caches (`launcher.ps1 -EmptyCaches`, after the page asked): not while a start runs.
+/// Always answered with how it went (the page waits for it).
+fn empty_caches() {
+    if lock(&RUN).pid != 0 {
+        return send(not_emptied("Not emptied: a start is running."));
+    }
+    {
+        let mut b = lock(&BUSY);
+        if b.emptying {
+            return;
+        }
+        b.emptying = true;
+    }
+    thread::spawn(|| {
+        let msg = match engine_json("EmptyCaches") {
+            Ok(j) => {
+                remember_cache_dir(&j);
+                format!(r#"{{"kind":"cachesEmptied","result":{j}}}"#)
+            }
+            Err(e) => not_emptied(&e),
+        };
+        lock(&BUSY).emptying = false;
+        send(msg);
+    });
+}
+
+fn not_emptied(text: &str) -> String {
+    format!(r#"{{"kind":"cachesEmptied","result":{{"done":{{"text":{},"level":"warn"}}}}}}"#, json_str(text))
+}
+
+/// Get AMD's DLLs (`launcher.ps1 -GetFidelityFX`, after the page asked): each step it says sent to
+/// the page as it comes, then how it ended.
+fn get_ffx() {
+    if lock(&RUN).pid != 0 {
+        return send(error("Not while a start runs: hle.exe may hold the DLLs open."));
+    }
+    let p = paths();
+    let Some(script) = p.script() else { return send(no_script()) };
+    {
+        let mut b = lock(&BUSY);
+        if b.ffx {
+            return;
+        }
+        b.ffx = true;
+    }
+    let steps = temp_file("fidelityfx", "txt");
+    let _ = fs::remove_file(&steps);
+    let child = match engine(&script).arg("-GetFidelityFX").arg("-Settings").arg(&p.settings).arg("-Log").arg(&steps).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            lock(&BUSY).ffx = false;
+            return send(error(&format!("powershell.exe did not start: {e}")));
+        }
+    };
+    send(r#"{"kind":"ffxStarted"}"#.to_string());
+    thread::spawn(move || {
+        let mut child = child;
+        let mut said = String::new();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Ok(s),
+                Err(e) => break Err(e),
+                Ok(None) => {}
+            }
+            if let Some(line) = read_lines(&steps).pop()
+                && line != said
+            {
+                send(format!(r#"{{"kind":"ffxStep","text":{}}}"#, json_str(&line)));
+                said = line;
+            }
+            thread::sleep(STEPS_EVERY);
+        };
+        let lines = read_lines(&steps);
+        let _ = fs::remove_file(&steps);
+        let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        lock(&BUSY).ffx = false;
+        send(format!(r#"{{"kind":"ffxDone","code":{code},"lines":{}}}"#, json_lines(&lines)));
+    });
+}
+
+/// Set it: `scripts\pagefile.ps1 -Set -Yes -InitialMB <a> -MaximumMB <b>` (the sizes the Memory tab
+/// recommends; Windows asks for administrator rights itself), its words sent to the page when it ends.
+fn set_pagefile(rest: &str) {
+    let mut sizes = rest.lines().map(|l| l.trim().parse::<u32>().ok());
+    let (Some(Some(initial)), Some(Some(maximum))) = (sizes.next(), sizes.next()) else { return };
+    let Some(repo) = paths().repo.clone() else { return send(no_script()) };
+    {
+        let mut b = lock(&BUSY);
+        if b.pagefile {
+            return;
+        }
+        b.pagefile = true;
+    }
+    let out = temp_file("pagefile", "txt");
+    let _ = fs::remove_file(&out);
+    // Through -Command, so that what it writes to the host is in the file whether or not there is a
+    // console (its words, then the exit code it ended with).
+    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    let script = repo.join("scripts").join("pagefile.ps1");
+    let command = format!(
+        "& {} -Set -Yes -InitialMB {initial} -MaximumMB {maximum} *>&1 | Out-File -Encoding utf8 -FilePath {}; exit $LASTEXITCODE",
+        quote(&script),
+        quote(&out)
+    );
+    let child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &command])
+        .current_dir(&repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            lock(&BUSY).pagefile = false;
+            return send(error(&format!("powershell.exe did not start: {e}")));
+        }
+    };
+    send(r#"{"kind":"pagefileStarted"}"#.to_string());
+    thread::spawn(move || {
+        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        let lines = read_lines(&out);
+        let _ = fs::remove_file(&out);
+        lock(&BUSY).pagefile = false;
+        send(format!(r#"{{"kind":"pagefileDone","code":{code},"lines":{}}}"#, json_lines(&lines)));
+    });
+}
+
+/// All settings: every setting play.ps1 would start with (`launcher.ps1 -ListSettings`).
+fn list_settings() {
+    thread::spawn(|| {
+        let p = paths();
+        let Some(script) = p.script() else { return send(no_script()) };
+        let out = temp_file("list", "txt");
+        let _ = fs::remove_file(&out);
+        let status = engine(&script).arg("-ListSettings").arg("-Settings").arg(&p.settings).arg("-Log").arg(&out).status();
+        let lines = read_lines(&out);
+        let _ = fs::remove_file(&out);
+        send(match status {
+            Ok(s) if s.success() => format!(r#"{{"kind":"list","text":{}}}"#, json_str(&lines.join("\n"))),
+            Ok(s) => error(&format!("launcher.ps1 -ListSettings ended with {s}.")),
+            Err(e) => error(&format!("powershell.exe did not start: {e}")),
+        });
+    });
+}
+
+/// The start's output from byte `from` on, for the Output tab (the start under way, else the last
+/// one): at most 512 KB at a time, in whole characters. A log asked from its beginning is read from
+/// its last 512 KB, from a line's beginning (the rest is in the file).
+fn output(rest: &str) {
+    let (from, had) = rest.split_once('\n').unwrap_or((rest, ""));
+    let from: u64 = from.trim().parse().unwrap_or(0);
+    let (log, running) = {
+        let r = lock(&RUN);
+        (r.log.clone(), r.pid != 0)
+    };
+    let Some(log) = log else {
+        return send(format!(r#"{{"kind":"output","log":null,"running":{running}}}"#));
+    };
+    let mut start = if had.trim() == log.to_string_lossy() { from } else { 0 };
+    let mut skipped = 0;
+    let mut bytes = Vec::new();
+    if let Ok(mut f) = fs::File::open(&log) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if start > len {
+            start = 0;
+        }
+        if start == 0 && len > OUTPUT_CHUNK {
+            start = len - OUTPUT_CHUNK;
+            skipped = start;
+        }
+        if f.seek(SeekFrom::Start(start)).is_ok() {
+            let _ = f.take(OUTPUT_CHUNK).read_to_end(&mut bytes);
+        }
+        if skipped > 0 {
+            let cut = bytes.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+            bytes.drain(..cut);
+            start += cut as u64;
+            skipped = start;
+        }
+    }
+    let (text, used) = whole_utf8(&bytes);
+    send(format!(
+        r#"{{"kind":"output","log":{},"from":{start},"to":{},"skipped":{skipped},"running":{running},"text":{}}}"#,
+        json_path(&log),
+        start + used as u64,
+        json_str(&text)
+    ));
+}
+
+/// Start (or Preload now: only the caches made ahead): `launcher.ps1 -Run [-WarmOnly] -Settings <file>
+/// -State <file> -Log <file>`, with no console window.
+fn start(preload: bool) {
+    let p = paths();
+    let Some(script) = p.script() else { return send(no_script()) };
+    if lock(&PLAN).busy {
+        return send(error("What is missing is being counted (it runs hle.exe): Start in a moment, when that ends."));
+    }
+    {
+        let b = lock(&BUSY);
+        if b.ffx {
+            return send(error("AMD's DLLs are being got: Start when that ends."));
+        }
+        if b.emptying {
+            return send(error("The caches are being emptied: Start in a moment."));
+        }
+    }
+    let mut run = lock(&RUN);
+    if run.pid != 0 {
+        return send(error("A start is running already."));
+    }
+    if let Some(old) = run.temp_log.take() {
+        let _ = fs::remove_file(old);
+    }
+    let settings = fs::read_to_string(&p.settings).unwrap_or_default();
+    let stamp = local_time(true);
+    let me = std::process::id();
+    let temp = std::env::temp_dir();
+    // Log file on: in the logs folder, run-<date>-<time>.log; off: one of its own, gone at the next start.
+    let log = if log_file_on(&settings) {
+        p.logs.join(format!("run-{stamp}{}.log", if preload { "-caches" } else { "" }))
+    } else {
+        temp.join(format!("hle-launcher-{me}-{stamp}.log"))
+    };
+    let state = temp.join(format!("hle-launcher-{me}-{stamp}-state.json"));
+    let _ = fs::remove_file(&state);
+    let mut c = engine(&script);
+    c.arg("-Run").arg("-Settings").arg(&p.settings).arg("-State").arg(&state).arg("-Log").arg(&log);
+    if preload {
+        c.arg("-WarmOnly");
+    }
+    let child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) => return send(error(&format!("powershell.exe did not start: {e}"))),
+    };
+    run.pid = child.id();
+    run.log = Some(log.clone());
+    if !log_file_on(&settings) {
+        run.temp_log = Some(log.clone());
+    }
+    drop(run);
+    send(format!(r#"{{"kind":"started","preload":{preload},"log":{}}}"#, json_path(&log)));
+    thread::spawn(move || watch(child, &state, &log, preload));
+}
+
+/// The local time: `yyyyMMdd-HHmmss` (a log's name), or `yyyy-MM-dd HH:mm` (when a start was).
+fn local_time(for_name: bool) -> String {
+    // SAFETY: a plain call.
+    let t = unsafe { GetLocalTime() };
+    if for_name {
+        format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    } else {
+        format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+    }
+}
+
+/// Follows a start: its bars from their state file until the caches are made ahead (before the
+/// title starts), then waits for it to end. A start of the title (not Preload now) is measured
+/// meanwhile: the PC's commit once a second while hle.exe runs, kept when it ends (`Measured`).
+fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
+    let began = Instant::now();
+    let mut measured = Measured::default();
+    let mut sampled: Option<Instant> = None;
+    let mut seen = false;
+    let mut stamp = None;
+    let mut missing: Option<Instant> = None;
+    let status: std::io::Result<ExitStatus> = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Err(e) => break Err(e),
+            Ok(None) => {}
+        }
+        if !preload && sampled.is_none_or(|t| t.elapsed() >= SAMPLE_EVERY) {
+            measured.sample();
+            sampled = Some(Instant::now());
+        }
+        let mut done = false;
+        if let Ok(m) = fs::metadata(state) {
+            missing = None;
+            let t = m.modified().ok();
+            if t != stamp {
+                stamp = t;
+                if let Some(j) = fs::read_to_string(state).ok().as_deref().and_then(json_object) {
+                    if j.replace(' ', "").contains("\"Done\":true") {
+                        done = true;
+                    } else {
+                        seen = true;
+                        send(format!(r#"{{"kind":"progress","state":{j}}}"#));
+                    }
+                }
+            }
+        } else if seen {
+            // Gone for 1.5 s without its last word: over.
+            let now = Instant::now();
+            done = now.duration_since(*missing.get_or_insert(now)) > Duration::from_millis(1500);
+        } else {
+            done = began.elapsed() > NO_BARS_AFTER;
+        }
+        if done {
+            let _ = fs::remove_file(state);
+            send(format!(r#"{{"kind":"cachesDone","seen":{seen}}}"#));
+            if preload {
+                break child.wait();
+            }
+            post(WM_MINIMIZE_ME);
+            break wait_measuring(&mut child, &mut measured);
+        }
+        thread::sleep(BARS_EVERY);
+    };
+    let code = status.as_ref().ok().and_then(ExitStatus::code).unwrap_or(-1);
+    if !preload {
+        measured.keep(log);
+    }
+    let tail = read_tail(log, 10);
+    lock(&RUN).pid = 0;
+    send(format!(
+        r#"{{"kind":"ended","preload":{preload},"code":{code},"seconds":{},"log":{},"tail":{}}}"#,
+        began.elapsed().as_secs(),
+        json_path(log),
+        json_lines(&tail)
+    ));
+    if !preload {
+        post(WM_RESTORE_ME);
+    }
+}
+
+/// Waits for the start to end, reading the PC's commit once a second meanwhile.
+fn wait_measuring(child: &mut Child, measured: &mut Measured) -> std::io::Result<ExitStatus> {
+    let h = HANDLE(child.as_raw_handle());
+    loop {
+        // SAFETY: the start's own process handle, which `child` holds through the call.
+        let r = unsafe { WaitForSingleObject(h, SAMPLE_EVERY.as_millis() as u32) };
+        if r != WAIT_TIMEOUT {
+            return child.wait();
+        }
+        measured.sample();
+    }
+}
+
+/// What a start of the title took of the PC's memory: the commit (what all the programs took of the
+/// RAM and the page files together) at its peak and the least left under the limit, and hle.exe's own
+/// memory at its peak.
+struct Measured {
+    when: String,
+    began: Option<Instant>,
+    last: Option<Instant>,
+    peak_used: u64,
+    limit_at_peak: u64,
+    least_left: u64,
+    peak_game: u64,
+    samples: u32,
+}
+
+impl Default for Measured {
+    fn default() -> Self {
+        Measured {
+            when: String::new(),
+            began: None,
+            last: None,
+            peak_used: 0,
+            limit_at_peak: 0,
+            least_left: u64::MAX,
+            peak_game: 0,
+            samples: 0,
+        }
+    }
+}
+
+impl Measured {
+    /// One reading, while hle.exe runs.
+    fn sample(&mut self) {
+        let Some(game) = hle_private_bytes() else { return };
+        let Some((used, limit)) = commit() else { return };
+        let now = Instant::now();
+        if self.began.is_none() {
+            self.began = Some(now);
+            self.when = local_time(false);
+        }
+        if used > self.peak_used {
+            self.peak_used = used;
+            self.limit_at_peak = limit;
+        }
+        self.least_left = self.least_left.min(limit.saturating_sub(used));
+        self.peak_game = self.peak_game.max(game);
+        if game >= TITLE_BYTES {
+            self.samples += 1;
+        }
+        self.last = Some(now);
+    }
+
+    /// Kept by `launcher.ps1 -MemoryRun` (with the layer's words in the start's output), when the
+    /// title ran a minute or more.
+    fn keep(&self, log: &Path) {
+        if self.samples < LEAST_SAMPLES {
+            return;
+        }
+        let Some(script) = paths().script() else { return };
+        let minutes = match (self.began, self.last) {
+            (Some(a), Some(b)) => b.duration_since(a).as_secs() / 60,
+            _ => 0,
+        };
+        let file = temp_file("memory", "txt");
+        let text = format!(
+            "When={}\r\nMinutes={minutes}\r\nPeakUsed={}\r\nLimitAtPeak={}\r\nLeastLeft={}\r\nPeakGame={}\r\nSamples={}\r\nOut={}\r\n",
+            self.when,
+            self.peak_used,
+            self.limit_at_peak,
+            self.least_left,
+            self.peak_game,
+            self.samples,
+            log.display()
+        );
+        if fs::write(&file, text).is_ok() {
+            let _ = engine(&script).arg("-MemoryRun").arg(&file).arg("-Settings").arg(&paths().settings).status();
+        }
+        let _ = fs::remove_file(&file);
+    }
+}
+
+/// The PC's commit in bytes: in use, and the limit (the RAM and the page files).
+fn commit() -> Option<(u64, u64)> {
+    let mut i = PERFORMANCE_INFORMATION { cb: size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
+    // SAFETY: a structure of ours, of the size given.
+    unsafe { GetPerformanceInfo(&mut i, i.cb).ok()? };
+    let page = i.PageSize as u64;
+    Some((i.CommitTotal as u64 * page, i.CommitLimit as u64 * page))
+}
+
+/// The memory of its own every hle.exe has (private bytes), summed; None when none runs.
+fn hle_private_bytes() -> Option<u64> {
+    // SAFETY: a snapshot of the processes, walked and closed here; each process opened only to read
+    // its memory counters, and closed.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut sum = 0u64;
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            if String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case("hle.exe") {
+                found = true;
+                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
+                    let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+                    if GetProcessMemoryInfo(h, (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb).is_ok() {
+                        sum += c.PrivateUsage as u64;
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found.then_some(sum)
+    }
+}
+
+/// Stops the start and all it started (the title too) at once.
+fn stop() {
+    let pid = lock(&RUN).pid;
+    if pid == 0 {
+        return;
+    }
+    let r = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if let Err(e) = r {
+        send(error(&format!("taskkill did not start: {e}")));
+    }
+}
+
+/// Opens one of the places the window knows (only those): the last log, the logs folder, the
+/// settings file, the repository folder, the cache folder.
+fn open(what: &str) {
+    let p = paths();
+    let target = match what {
+        "log" => lock(&RUN).log.clone(),
+        "logs" => {
+            let _ = fs::create_dir_all(&p.logs);
+            Some(p.logs.clone())
+        }
+        "settings" => Some(p.settings.clone()),
+        "repo" => p.repo.clone(),
+        "caches" => lock(&CACHE_DIR).clone(),
+        _ => None,
+    };
+    let Some(target) = target.filter(|t| t.exists()) else {
+        return send(error("Not there yet."));
+    };
+    let h = HSTRING::from(target.as_path());
+    // SAFETY: Windows opens it with what opens it; the string lives through the call.
+    unsafe { ShellExecuteW(None, w!("open"), PCWSTR(h.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
+/// Browse: Windows' own dialog for a file (your copy's executable, hle.toml) or a folder (AMD's
+/// DLLs), opened where the current one is; the path picked, or None.
+fn pick(hwnd: HWND, key: &str, current: &str) -> Option<String> {
+    let folder = key == "FidelityFX";
+    let (title, filter) = match key {
+        "Exe" => (w!("Your copy's executable"), Some((w!("Programs (*.exe)"), w!("*.exe")))),
+        "Config" => (w!("The settings file (hle.toml)"), Some((w!("Settings (*.toml)"), w!("*.toml")))),
+        _ => (w!("The folder with AMD's FidelityFX DLLs for PC"), None),
+    };
+    let current = Path::new(current.trim().trim_matches('"'));
+    let near = if folder { Some(current) } else { current.parent() };
+    let near = near.filter(|d| !d.as_os_str().is_empty() && d.is_dir()).map(HSTRING::from);
+    // SAFETY: Windows' file dialog, made here, shown modally over this window and read on its thread,
+    // with strings that live through the calls.
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let kind = if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
+        let options = d.GetOptions().unwrap_or_default() | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | kind;
+        let _ = d.SetOptions(options);
+        let _ = d.SetTitle(title);
+        if let Some((name, spec)) = filter {
+            let _ = d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }]);
+        }
+        if let Some(near) = &near
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(near.as_ptr()), None)
+        {
+            let _ = d.SetFolder(&item);
+        }
+        d.Show(Some(hwnd)).ok()?;
+        let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        Some(take_string(p))
+    }
+}
+
+/// The desktop shortcut, hle-d3d12-amd.lnk (as scripts\setup.ps1 names it): it opens this program.
+fn shortcut() -> String {
+    let made = || -> std::result::Result<PathBuf, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let desktop = desktop().ok_or_else(|| "the desktop folder was not found".to_string())?;
+        let lnk = desktop.join("hle-d3d12-amd.lnk");
+        let dir = paths().repo.clone().or_else(|| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
+        write_shortcut(&lnk, &exe, &dir).map_err(|e| e.message())?;
+        Ok(lnk)
+    };
+    match made() {
+        Ok(lnk) => format!(
+            r#"{{"kind":"shortcut","level":"ok","text":{}}}"#,
+            json_str(&format!("Made: {}. It opens this window.", lnk.display()))
+        ),
+        Err(e) => format!(r#"{{"kind":"shortcut","level":"bad","text":{}}}"#, json_str(&format!("Not made: {e}."))),
+    }
+}
+
+fn desktop() -> Option<PathBuf> {
+    // SAFETY: a path Windows allocates for us, taken and freed by take_string.
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok().map(|p| PathBuf::from(take_string(p))) }
+}
+
+/// A shortcut `lnk` to `target`, started in `dir`; COM must be on in this thread.
+fn write_shortcut(lnk: &Path, target: &Path, dir: &Path) -> Result<()> {
+    let (lnk, target, dir) = (HSTRING::from(lnk), HSTRING::from(target), HSTRING::from(dir));
+    // SAFETY: the shell's own shortcut object, with strings that live through the calls.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(PCWSTR(target.as_ptr()))?;
+        link.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?;
+        link.SetDescription(w!("hle-d3d12-amd: the start window (hle-launcher.exe)"))?;
+        link.cast::<IPersistFile>()?.Save(PCWSTR(lnk.as_ptr()), true)
+    }
+}
+
+/// `-Shot`: the page as drawn, to the PNG, and what the page found wrong next to it; then closes.
+fn photograph(report: &str) {
+    let Some(png) = args().shot.clone() else { return };
+    let txt = PathBuf::from(format!("{}.txt", png.display()));
+    let _ = fs::write(&txt, report);
+    let Some((_, webview)) = view() else { return post(WM_CLOSE) };
+    let name = HSTRING::from(png.as_path());
+    // SAFETY: the view of this window, on its thread; the stream is kept until the photograph is done.
+    let r = unsafe {
+        SHCreateStreamOnFileEx(PCWSTR(name.as_ptr()), (STGM_CREATE | STGM_WRITE).0, 0x80, true, None::<&IStream>).and_then(|stream| {
+            let done: ICoreWebView2CapturePreviewCompletedHandler =
+                Photographed { stream: RefCell::new(Some(stream.clone())), txt: txt.clone() }.into();
+            webview.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &done)
+        })
+    };
+    if let Err(e) = r {
+        let _ = fs::write(&txt, format!("{report}\nNot photographed: {}\n", e.message()));
+        post(WM_CLOSE);
+    }
+}
+
+#[implement(ICoreWebView2CapturePreviewCompletedHandler)]
+struct Photographed {
+    stream: RefCell<Option<IStream>>,
+    txt: PathBuf,
+}
+
+impl ICoreWebView2CapturePreviewCompletedHandler_Impl for Photographed_Impl {
+    fn Invoke(&self, errorcode: HRESULT) -> Result<()> {
+        // The file is closed with the stream.
+        self.stream.borrow_mut().take();
+        if let Err(e) = errorcode.ok() {
+            let before = fs::read_to_string(&self.txt).unwrap_or_default();
+            let _ = fs::write(&self.txt, format!("{before}\nNot photographed: {}\n", e.message()));
+        }
+        post(WM_CLOSE);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The desktop shortcut's own writing, into a folder of the test's.
+    #[test]
+    fn a_shortcut_is_written() {
+        // SAFETY: COM for this test's thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let dir = std::env::temp_dir().join(format!("hle-launcher-shortcut-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let lnk = dir.join("test.lnk");
+        let exe = std::env::current_exe().unwrap();
+        write_shortcut(&lnk, &exe, &dir).unwrap();
+        let bytes = fs::read(&lnk).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        // A shell link starts with its header's size, 0x4C.
+        assert!(bytes.len() > 0x4C && bytes[..4] == [0x4C, 0, 0, 0], "not a shortcut: {} bytes", bytes.len());
+    }
+
+    /// The readings the Memory tab is made of: the commit, and the memory of a process by its name
+    /// (none named hle.exe while the tests run, or some: either way no failure).
+    #[test]
+    fn the_commit_is_read() {
+        let (used, limit) = commit().expect("GetPerformanceInfo");
+        assert!(used > 0 && limit >= used, "used {used}, limit {limit}");
+        let _ = hle_private_bytes();
+    }
+}

@@ -26,7 +26,7 @@ allows for one page file there). A page file left to Windows grows by itself, bu
 commit reaches 90 % of the limit, and only up to three times the RAM and an eighth of its disk (30 GB
 on a 240 GB disk): a burst can outrun it, and one PC with 16 GB stood at 42 of its 46.9 GB.
 
-The start window's Memory page (README, "How to run it") works out the size for this PC: before
+The start window's Memory tab (README, "How to run it") works out the size for this PC: before
 any start from the card's memory (the title commits about 41-44 GB at its peak with a 24 GB card,
 measured, and about 31-34 GB with a 16 GB card, estimated), plus what the PC commits without the
 title and 6 GB kept free, less the RAM; after each start made from the window that ran a minute or

@@ -4,9 +4,9 @@ rem  window, whose Start starts the title.
 rem  It runs scripts\setup.ps1 -Play -NoShortcut, which checks this PC (Windows x64, AVX2, the
 rem  card, RAM, the page file), offers to install Rust and the MSVC build tools with winget,
 rem  writes hle.toml from the path of your own copy, builds target\release\hle.exe and
-rem  then opens the start window (scripts\launcher.ps1), whose Start starts scripts\play.ps1
-rem  with the choices made there (the preset for this PC at first). Nothing of the title is
-rem  downloaded or copied: you need your own copy of the software.
+rem  then builds and opens the start window (target\release\hle-launcher.exe), whose Start
+rem  starts scripts\play.ps1 with the choices made there (the preset for this PC at first).
+rem  Nothing of the title is downloaded or copied: you need your own copy of the software.
 rem  Anything written after the file name is passed on to setup.ps1, for example:
 rem    start.cmd -Check            only looks, changes nothing, starts nothing
 rem    start.cmd -Preset Safe      without the newer, faster ways

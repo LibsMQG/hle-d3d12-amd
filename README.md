@@ -206,7 +206,7 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
 See [docs/requirements.md](docs/requirements.md) for the requirements and the page-file setting a
 PC of 32 GB or less needs. `scripts\pagefile.ps1` says whether this one has it, and
 `scripts\pagefile.ps1 -Set` sets it after asking (Windows then asks for administrator rights).
-The start window's Memory page (below) does the same with the size this PC needs: estimated from
+The start window's Memory tab (below) does the same with the size this PC needs: estimated from
 its card before any start, then measured in the starts made from the window.
 
 **The shortest way: double-click [start.cmd](start.cmd)** in this folder (from a normal, not
@@ -216,53 +216,65 @@ when the start window opens. `start.cmd -NoLauncher` starts the title at once in
 window open so you can read what it did. What you write after it is passed on, so
 `start.cmd -Check` only looks.
 
-**The start window: [launcher.cmd](launcher.cmd)**, which `start.cmd` and the desktop shortcut
-open with no console window (`launcher.cmd` shows its own for an instant, the shortcut none; the
-window's Paths page makes the shortcut too). It has seven pages:
+**The start window: [launcher.cmd](launcher.cmd)**, which opens `target\release\hle-launcher.exe`
+([apps/hle-launcher](apps/hle-launcher)) and builds it first when it is not there yet
+(`cargo build --release -p hle-launcher`, a minute or two once). `start.cmd` builds and opens it, and
+the desktop shortcut opens it (its Files tab makes the shortcut too). It is a window of its own,
+with no console: its page is drawn by Edge WebView2 (part of Windows 11; Windows 10 needs
+the WebView2 Runtime), built into the exe, and goes nowhere on the network; `scripts\launcher.ps1` is
+its engine. Home shows what is ready, what to look at before a start, this start's main choices, the
+preload with Preload now (which makes only what is missing of it, without starting the title) and its
+bars while a start makes it, the last start's log, and Start. The tabs:
 
-- Play: what is ready; how much is made ahead of the start (the preload), a preset with what it
-  makes and how long it takes: Played (what earlier runs met and the slow pipelines known), the
-  experimental Likely and Most likely (also the pipelines a new place is likeliest to ask for), or
-  All (every pipeline the title has made, about 84,000: about an hour once, estimated, and a start
-  stopped in the middle goes on at the next); its bars shown live, and Preload now, which makes
-  only what is missing of it and does not start the title; and Start;
-- Graphics: the console model (full-size or smaller, "The console model" below), the output size
-  ("Picture size and shape" below), FSR and frame generation, ray tracing, light frames, the
-  window mode and the resource counter ("The resource counter" below);
-- Engine: how pipelines and shaders are made and kept (the pipeline wait, the second library, the
-  translations in one file, shared root signatures), textures (the BC7 dictionary read whole,
-  packed BC7, partly mapped textures, fewer texture levels for cards with less memory) and the
-  translated shaders' float math (denormals, a colour clamp, bounds on shared memory), each at the
-  program's default until changed ("Engine switches" in [docs/tuning.md](docs/tuning.md)); and the
-  caches: their folder and sizes, and Empty the caches, which removes the shaders' translations
-  and the pipeline library after asking (made again by the next start; the list of what the title
-  made, which the preload goes by, is kept);
+- Display: the console model (full-size or smaller, "The console model" below), the output size
+  ("Picture size and shape" below), the window mode, light frames and the resource counter ("The
+  resource counter" below);
+- Graphics: FSR and frame generation, ray tracing, and the textures' detail;
+- Game: PC controls and the opening movies;
+- Loading: how much is made ahead of the start (the preload), a preset with what it makes and how
+  long it takes: Played (what earlier runs met and the slow pipelines known), the experimental
+  Likely and Most likely (also the pipelines a new place is likeliest to ask for), or All (every
+  pipeline the title has made, about 84,000: about an hour once, estimated, and a start stopped in
+  the middle goes on at the next); and what is still missing of it, counted (`play.ps1 -WarmPlan`,
+  which makes nothing and does not start the title).
+
+Expert shows every setting, and five more tabs:
+
+- Engine: the build and the preset; the translated shaders' float math (denormals, a colour clamp,
+  bounds on shared memory) and texture decoding, each at the program's default until changed
+  ("Engine switches" in [docs/tuning.md](docs/tuning.md)); More, any other setting; and the caches:
+  their folder and sizes, and Empty the caches, which removes the shaders' translations and the
+  pipeline library after asking (made again by the next start; the list of what the title made,
+  which the preload goes by, is kept). How pipelines and shaders are made and kept (the pipeline
+  wait, the second library, the translations in one file, shared root signatures) is on Loading;
+- Tuning: the presets' measured switches (below and [docs/tuning.md](docs/tuning.md)), named by
+  what they do and in groups (the thread that submits to the card; RAM and the card's memory;
+  textures and the picture), each at the preset's value until set by hand; one set by hand goes over
+  the preset (`play.ps1 -More`), and More on Engine over both;
+- Files: your copy, `hle.toml` and AMD's DLLs, each found by itself unless you pick one (Browse, or
+  type it; Auto finds it again), and each checked: the executable is the one the title's manifest
+  beside it names (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a
+  console title's; `hle.toml` has a `[paths]` table, an existing `game_dir` and nothing inside this
+  folder; every DLL in AMD's folder is signed by AMD; Get AMD's DLLs ("AMD FidelityFX" below); Log
+  file, the logs folder and the choices file; the `play.ps1` line Start runs, with All settings
+  (every setting it starts with); and the desktop shortcut;
 - Memory: the page file this PC needs for the title (docs/requirements.md): estimated from the
   card's memory before any start, then measured in each start made from the window that ran a
   minute or more (its peak commit, what was left, whether the title held memory back or ran out),
   the largest kept; what the page files reach now; and Set it, which sets the recommended size
-  after asking (Windows asks for administrator rights);
-- Paths: your copy, `hle.toml`, AMD's DLLs, the build and the preset, each found by itself unless
-  you pick one, and each checked: the executable is the one the title's manifest beside it names
-  (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a console title's;
-  `hle.toml` has a `[paths]` table, an existing `game_dir` and nothing inside this folder; every
-  DLL in AMD's folder is signed by AMD; and Get AMD's DLLs ("AMD FidelityFX" below);
-- Output: what the start prints, as it prints it, with Stop; the start opens no console window;
-- Tuning: the presets' measured switches (below and [docs/tuning.md](docs/tuning.md)), named by
-  what they do and in three groups (the thread that submits to the card; RAM and the card's
-  memory; textures and the picture), each at the preset's value until set by hand, which shows in
-  its box ("the preset's: near"); one set by hand goes over the preset (`play.ps1 -More`), and
-  the Paths page's More over both. Hover a switch for its setting's name and what it measured.
+  after asking (Windows asks for administrator rights). Home says so when the page file falls short;
+- Output: what the start prints, as it prints it, with Stop.
 
-Every choice is a switch of `scripts\play.ps1` (below), with a tooltip of what it does and what it
-measured. The window saves them at every change (`%LOCALAPPDATA%\hle\launcher.ini`) and shows them
-again the next time, a path you picked included (one left to itself is found again), and shows the
-`play.ps1` line they make. Start runs that line, its output on the Output page and, with Log file on,
-in `%LOCALAPPDATA%\hle\logs`; it waits while a check fails. The choices take effect at the start,
-except the window mode (Alt+Enter or F11 in game) and the resource counter with the numbers panel
-(F3): while a start runs,
-the window locks them until it ends, then stays open. `hle.exe` has to be built first (`start.cmd`
-once, or the steps below).
+Every choice is a switch of `scripts\play.ps1` (below); a setting's More says what it does and what
+it measured. The window keeps them at every change (`%LOCALAPPDATA%\hle\launcher.ini`, or
+`-Settings <file>` for another) and shows them again the next time, a path you picked included (one
+left to itself is found again). Start runs `scripts\launcher.ps1 -Run`, which runs the `play.ps1`
+line they make, its output on the Output tab and, with Log file on, in `%LOCALAPPDATA%\hle\logs`; it
+waits while a check fails. The choices take effect at the start, except the window mode (Alt+Enter or
+F11 in game) and the resource counter with the numbers panel (F3). While the title runs the window
+reads the PC's commit once a second (the Memory tab's measurement) and nothing else, and it comes back
+to the front when the title ends. `hle.exe` has to be built first (`start.cmd` once, or the steps
+below). Without the window, `scripts\launcher.ps1 -Run` starts the title with the choices kept.
 
 **The same by hand: [scripts/setup.ps1](scripts/setup.ps1)**, from a normal (not administrator)
 PowerShell window in this folder:
@@ -275,9 +287,10 @@ It checks this PC (Windows x64, AVX2, the card, its VRAM and driver, RAM and the
 points to the page-file window but does not change it), offers to install what is missing of
 Rust and the MSVC build tools with winget, asks where your own copy of the program is and writes
 `hle.toml` (caches and saves next to this folder in `<this folder>-data`, or `-DataDir`),
-builds `target\release\hle.exe` and makes a desktop shortcut that opens the start window, with the
-preset for this PC (`-RX7900XTX` on the reference build, `-Tuned` elsewhere; `-Preset` picks
-another). `-Play` opens the start window at the end, whose Start starts the title. With
+builds `target\release\hle.exe` and the start window (`hle-launcher.exe`) and makes a desktop
+shortcut that opens it, with the preset for this PC (`-RX7900XTX` on the reference build, `-Tuned`
+elsewhere; `-Preset` picks another, kept in the window's choices). `-Play` opens the start window at
+the end, whose Start starts the title. With
 `-NoLauncher` the shortcut starts `play.ps1` instead, and `-Play` starts the title at once. `-Check` only looks
 and changes nothing; `-Exe`, `-NoBuild`, `-NoShortcut`, `-Yes` and `-Build diag` are for
 scripted use. Nothing of the program is downloaded or copied.
@@ -349,7 +362,7 @@ the first start shows it. `HLE_HUD=1` always shows it at the start, `hidden` sta
 turns it off (F3 then does nothing); `HLE_HUD_CORNER=top-left|top-right|bottom-left|bottom-right`,
 `HLE_HUD_SIZE=0.5..3` (on top of its own scaling with the picture's height), `HLE_HUD_CARD=0` (the
 numbers with a thin dark rim, no card behind them) and `HLE_HUD_GRAPH=0` (no graph). The start
-window's Graphics page has all of them. It is drawn as text into a small picture on the CPU every
+window's Display tab has all of them. It is drawn as text into a small picture on the CPU every
 half second, copied up when it changed and blended over the frame in one draw; the frame graph and
 the numbers come from the program's own clocks and Windows' counters (the card's memory budget,
 the processor's and the process's times), not from the title. In the diagnostics build F3 shows the
@@ -446,7 +459,7 @@ folder of your own outside this one. The layouts of the API's descriptions used 
 that SDK's public headers (MIT).
 
 The start window finds them by itself in a folder beside this one, in Downloads or on the Desktop
-(or their `Kits\FidelityFX\signedbin`). Where there are none, its Paths page has **Get AMD's DLLs**,
+(or their `Kits\FidelityFX\signedbin`). Where there are none, its Files tab has **Get AMD's DLLs**,
 and Start asks once when FSR is on: after asking, it gets the three DLLs and AMD's license from that
 repository and tag into `%LOCALAPPDATA%\hle\fidelityfx`, and keeps them only if each file has the
 size and SHA-256 of the one AMD published and each DLL is signed by AMD (else nothing is kept).

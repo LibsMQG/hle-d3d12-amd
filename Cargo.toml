@@ -35,6 +35,9 @@ object = { version = "0.41.0", default-features = false, features = ["read_core"
 windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
+# The WebView2 bindings of hle-launcher (MIT; the WebView2 loader is linked in statically, the
+# runtime is the one Windows 11 carries).
+webview2-com-sys = "0.39.1"
 blake3 = "1.8.7"
 memchr = "2.8.3"
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).

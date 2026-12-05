@@ -1,7 +1,7 @@
 # hle-d3d12-amd setup: everything a player needs before the first start, in one go.
 #   scripts\setup.ps1                 asks what it needs and says what it does
 #   scripts\setup.ps1 -Check          only looks: this PC, the tools, hle.toml; changes nothing
-#   scripts\setup.ps1 -Play           the same, then opens the start window (scripts\launcher.ps1),
+#   scripts\setup.ps1 -Play           the same, then opens the start window (hle-launcher.exe),
 #                                     whose Start starts the title, and ends with code 10 (handed
 #                                     over); -Play -NoLauncher starts the title at once
 #   start.cmd                         the same as -Play -NoShortcut, by double-click
@@ -12,11 +12,12 @@
 #      and the MSVC build tools; what is missing it offers to install with winget
 #   3. hle.toml: where your own copy of the title is, and where caches and saves go
 #      (outside this folder); an existing one is kept
-#   4. the build: target\release\hle.exe (or -Build diag, the measurement build)
+#   4. the build: target\release\hle.exe (or -Build diag, the measurement build), and the start
+#      window, target\release\hle-launcher.exe
 #   5. a desktop shortcut that opens the start window (-NoLauncher: one that starts
 #      scripts\play.ps1 with the chosen preset), and with -Play the window itself (-NoLauncher:
 #      the start itself, scripts\play.ps1 with that preset and this build). A -Preset or -Build
-#      given here is what the window starts with.
+#      given here is kept in the window's choices: it starts with them.
 # Nothing of the title is downloaded or copied: you need your own copy of the software.
 # Run it from a normal window, not as administrator (the winget installers ask for it
 # themselves): the driver keeps its shader cache elsewhere for administrators.
@@ -313,10 +314,15 @@ if ($was.Count) {
 }
 $replaced = ($changed.Count + $gone.Count) -gt 0
 
+# The start window: a small program of its own, always the release build.
+$windowExe = Join-Path $repo 'target\release\hle-launcher.exe'
 if ($Check -or $NoBuild) {
     if (Test-Path $hle) { Write-Ok "$hle is there ($((Get-Item $hle).LastWriteTime))" } else { Write-Warn "no $hle yet" }
     if ($replaced) { Write-Warn "$($changed.Count) source file(s) changed and $($gone.Count) gone since the build that made it: it is out of date, a build takes them" }
     elseif ($was.Count) { Write-Ok 'the sources are the ones that executable was built from' }
+    if (-not $NoLauncher) {
+        if (Test-Path $windowExe) { Write-Ok "the start window, $windowExe, is there" } else { Write-Warn "no $windowExe yet: launcher.cmd builds it when it first opens" }
+    }
 } elseif ($problems.Count) {
     Write-Bad 'not built: fix what failed above first'
 } else {
@@ -351,6 +357,13 @@ if ($Check -or $NoBuild) {
             Write-Host '  together), or build once without --locked: cargo build --release -p hle'
         }
     }
+    if ($built -and -not $NoLauncher) {
+        Write-Host '  cargo build --locked --release -p hle-launcher   (the start window)'
+        Push-Location $repo
+        try { & cargo build --locked --release -p hle-launcher; $windowBuilt = ($LASTEXITCODE -eq 0) } finally { Pop-Location }
+        if ($windowBuilt -and (Test-Path $windowExe)) { Write-Ok "built $windowExe" }
+        else { Write-Warn 'the start window was not built (its output is above): launcher.cmd tries again when it opens' }
+    }
 }
 if ((Test-Path $hle) -and (Test-Path $toml)) {
     Push-Location $repo
@@ -373,26 +386,32 @@ $playScript = Join-Path $repo 'scripts\play.ps1'
 $playArgs = "-$Preset -Build $Build"
 if ($Exe) { $playArgs += " -Exe `"$Exe`"" }
 if ($Exe) { Write-Host "  To start it by hand: powershell -ExecutionPolicy Bypass -File `"$playScript`" $playArgs" }
-# The start window, where the start's choices are made and Start starts the title; a -Preset or
-# -Build given here is what it starts with (otherwise it keeps its own, found by itself at first).
+# The start window (hle-launcher.exe; scripts\launcher.ps1 opens it, and builds it when it is not
+# there), where the start's choices are made and Start starts the title; a -Preset or -Build given
+# here is kept in its choices (launcher.ps1 -Keep), otherwise it keeps its own, found by itself at
+# first.
 $launcher = Join-Path $repo 'scripts\launcher.ps1'
 $window = -not $NoLauncher -and (Test-Path $launcher)
-# (A hashtable: an array splatted would hand its values over by position.)
-$windowArgs = @{}
+$windowArgs = [ordered]@{}
 if ($PSBoundParameters.ContainsKey('Preset')) { $windowArgs.Preset = $Preset }
 if ($PSBoundParameters.ContainsKey('Build')) { $windowArgs.Build = $Build }
+$windowSwitches = @($windowArgs.Keys | ForEach-Object { "-$_"; $windowArgs[$_] })
+if ($window -and -not $Check -and $windowArgs.Count -and -not $problems.Count) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher -Keep @windowSwitches
+    if ($LASTEXITCODE -eq 0) { Write-Ok "the start window starts with $($windowSwitches -join ' ') (kept in its choices)" }
+    else { Write-Warn 'the start window did not keep -Preset / -Build: pick them on its Engine tab' }
+}
 if (-not $Check -and -not $NoShortcut -and $Exe -and -not $problems.Count) {
     if (Confirm-Choice $(if ($window) { 'Make a desktop shortcut to the start window?' } else { 'Make a desktop shortcut to start it?' })) {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'hle-d3d12-amd.lnk'
         $shell = New-Object -ComObject WScript.Shell
         $s = $shell.CreateShortcut($lnk)
-        $s.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if ($window) {
-            $s.Arguments = ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`" " + (($windowArgs.Keys | Sort-Object | ForEach-Object { "-$_ $($windowArgs[$_])" }) -join ' ')).TrimEnd()
-            $s.Description = 'hle-d3d12-amd: the start window (scripts\launcher.ps1)'
-            # Minimized and then hidden by itself: no console window shows.
-            $s.WindowStyle = 7
+            # The window itself; not built yet, launcher.cmd, which builds it the first time.
+            $s.TargetPath = $(if (Test-Path $windowExe) { $windowExe } else { Join-Path $repo 'launcher.cmd' })
+            $s.Description = 'hle-d3d12-amd: the start window (hle-launcher.exe)'
         } else {
+            $s.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$playScript`" $playArgs"
             $s.Description = "scripts\play.ps1 $playArgs"
         }
@@ -415,14 +434,14 @@ Write-Host 'minutes in the world stutter while pipelines are made; later starts 
 
 # -Play: the start window, whose Start starts the title; with -NoLauncher (or without the window)
 # the start itself here, with the same preset and build the shortcut would have used. The window
-# opens on its own, with no console (it shows what the start prints itself), and this one ends
-# with code 10, which start.cmd takes as "handed over": it closes without waiting.
+# opens on its own (scripts\launcher.ps1 with no switch opens hle-launcher.exe, built above, or
+# builds it first), with no console: it shows what the start prints itself. This one then ends with
+# code 10, which start.cmd takes as "handed over": it closes without waiting.
 if ($Play -and -not $Check -and $window) {
     Write-Step '6. The start window'
     Write-Host '  Its Start starts the title (scripts\play.ps1 with the choices made there); start.cmd -NoLauncher starts it at once.'
-    $open = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$launcher`"")
-    foreach ($k in ($windowArgs.Keys | Sort-Object)) { $open += @("-$k", $windowArgs[$k]) }
-    Start-Process -FilePath 'powershell.exe' -ArgumentList $open -WorkingDirectory $repo -WindowStyle Hidden
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher @windowSwitches
+    if ($LASTEXITCODE -ne 0) { Write-Host ''; Write-Host 'The start window did not open: what it said is above.' -ForegroundColor Red; exit 1 }
     exit 10
 }
 if ($Play -and -not $Check) {

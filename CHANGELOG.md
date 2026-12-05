@@ -5,6 +5,33 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The start window is a program: hle-launcher.exe (2026-12-06)
+
+`launcher.cmd`, `start.cmd`, `scripts\setup.ps1` and the desktop shortcut now
+open `hle-launcher.exe` (`apps/hle-launcher`): the start window's choices in a
+page drawn by WebView2, built into the exe (no network, no browser menus or
+keys in a release build), over `scripts\launcher.ps1`, which stays the engine.
+The PowerShell window is gone: `launcher.ps1` with no switch opens the exe
+(built first when it is not there yet: `cargo build --release -p
+hle-launcher`), and `setup.ps1` builds it with `hle.exe`. All the PowerShell
+window did is in it. Home: what is ready, what to look at first, this start's
+main choices, the preload with Preload now and what is still missing of it,
+the last start, and Start, which offers AMD's DLLs once when FSR is on and
+none are found. Display, Graphics, Game and Loading hold the everyday choices;
+Expert adds every setting and the Engine (with the caches and Empty the
+caches), Tuning, Files (Browse and Auto for the paths, Get AMD's DLLs, All
+settings, the desktop shortcut), Memory (the page file, measured in the
+starts made from the window, and Set it) and Output (what the start prints,
+as it prints it) tabs. While the title runs the window reads the PC's commit
+once a second for the Memory tab, and nothing else. New `launcher.ps1`
+switches for it: `-Memory`, `-MemoryRun`, `-Caches`, `-EmptyCaches`, `-Keep`,
+and `-Plan` as JSON; `-Spec` writes the choices and their words as JSON
+(`apps/hle-launcher/src/ui/spec.json`, which a test compares with it).
+`hle-launcher.exe -Shot <png>` photographs the window off the screen and
+writes what the page found out of place (text cut, parts outside it): the
+check used here. Not yet run on another PC, at another scale than 100 % or on
+Windows 10. The asset policy now takes `.html` (the page).
+
 ## Memory by the title's intent, and three memory switches (2026-12-05)
 
 None of this was run in game yet; all of it is off by default.

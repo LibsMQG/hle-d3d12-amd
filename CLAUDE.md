@@ -9,7 +9,8 @@ Every number there is of one PC (RX 7900 XTX, Ryzen 9 5900X, 32 GB); do not pres
 for theirs.
 
 When someone asks you to start the title, open the start window (`launcher.cmd`, or
-`scripts\launcher.ps1`) and stop there: the title starts when they press Start on its Play page.
+`scripts\launcher.ps1`; both open `hle-launcher.exe`) and stop there: the title starts when they
+press Start on its Home tab.
 Put what the start needs into the window before it opens (`-Preset`, `-Build`, or `-Settings <file>`
 with the choices, `More` for any other `HLE_*` setting) instead of running `scripts\play.ps1`
 yourself; start the title directly only when they ask for a direct start.

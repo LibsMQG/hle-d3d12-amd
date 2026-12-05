@@ -1,0 +1,381 @@
+//! `hle-launcher`: the start window as a program of its own.
+//!
+//! A WebView2 page (`src/ui/index.html`, built into the exe with the choices `scripts\launcher.ps1
+//! -Spec` names, `src/ui/spec.json`) over `scripts\launcher.ps1`, which stays the engine: Start runs
+//! `launcher.ps1 -Run`, the page asks `launcher.ps1 -Facts`, `-Memory`, `-Caches` and `-Plan` what is
+//! found and checked, and the choices go to `%LOCALAPPDATA%\hle\launcher.ini` (`-Settings <file>` for
+//! another one). `launcher.ps1` with no switch opens this window.
+//!
+//! While the title runs, the bars of the caches made ahead are read from their state file only until
+//! they are done; then one thread waits on the start's process and reads the PC's commit once a
+//! second (the Memory tab's measurement, two cheap calls). The page is not shown while the window is
+//! minimized. Nothing is downloaded and the page cannot navigate anywhere.
+//!
+//!   hle-launcher.exe [-Settings <file>]
+//!   hle-launcher.exe -Shot <png> [-Page <name>] [-Expert]   photographs the window and closes (a check;
+//!                                                            what the page found wrong in <png>.txt)
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod window;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The page, and the choices it is built from (`launcher.ps1 -Spec`; a test checks they are the same).
+const PAGE: &str = include_str!("ui/index.html");
+const SPEC: &str = include_str!("ui/spec.json");
+/// Where the page takes the choices.
+const SPEC_MARK: &str = "/*SPEC*/null";
+
+/// The page with the choices in it.
+fn page() -> String {
+    PAGE.replacen(SPEC_MARK, SPEC.trim(), 1)
+}
+
+/// What the program was started with.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    /// `-Settings <file>`: the choices in that file, not `%LOCALAPPDATA%\hle\launcher.ini`.
+    settings: Option<PathBuf>,
+    /// `-Shot <png>`: photograph the window and close.
+    shot: Option<PathBuf>,
+    /// `-Page <name>`: the page shown first (with `-Shot`).
+    page: String,
+    /// `-Expert`: every setting shown (with `-Shot`).
+    expert: bool,
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args::default();
+    while let Some(arg) = args.next() {
+        let name = arg.trim_start_matches(['-', '/']).to_ascii_lowercase();
+        let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
+        match name.as_str() {
+            "settings" => a.settings = Some(PathBuf::from(value()?)),
+            "shot" => a.shot = Some(PathBuf::from(value()?)),
+            "page" => a.page = value()?,
+            "expert" => a.expert = true,
+            _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert].")),
+        }
+    }
+    Ok(a)
+}
+
+/// Where things are kept.
+#[derive(Debug)]
+struct Paths {
+    /// `%LOCALAPPDATA%\hle\launcher.ini`, or `-Settings`.
+    settings: PathBuf,
+    /// `%LOCALAPPDATA%\hle\logs`: the starts' output with Log file on.
+    logs: PathBuf,
+    /// WebView2's own data (its caches; no cookies or sign-ins: the page goes nowhere).
+    webview: PathBuf,
+    /// The page's own choices (Expert or not), apart from the start's.
+    view: PathBuf,
+    /// The repository folder: the one with `scripts\launcher.ps1`, up from the exe or here.
+    repo: Option<PathBuf>,
+}
+
+impl Paths {
+    fn new(args: &Args, local: &Path, exe: Option<&Path>, here: Option<&Path>) -> Self {
+        let kept = local.join("hle");
+        Paths {
+            settings: args.settings.clone().unwrap_or_else(|| kept.join("launcher.ini")),
+            logs: kept.join("logs"),
+            webview: kept.join("launcher-webview"),
+            view: kept.join("launcher-view.txt"),
+            repo: find_repo(exe, here),
+        }
+    }
+
+    fn script(&self) -> Option<PathBuf> {
+        self.repo.as_ref().map(|r| r.join("scripts").join("launcher.ps1"))
+    }
+}
+
+/// The repository folder: the nearest one up from the exe (target\<build>\hle-launcher.exe) that has
+/// `scripts\launcher.ps1`, else the working folder if it has it.
+fn find_repo(exe: Option<&Path>, here: Option<&Path>) -> Option<PathBuf> {
+    let has = |d: &Path| d.join("scripts").join("launcher.ps1").is_file();
+    exe.and_then(|e| e.ancestors().skip(1).find(|d| has(d)).map(Path::to_path_buf))
+        .or_else(|| here.filter(|h| has(h)).map(Path::to_path_buf))
+}
+
+/// A JSON string.
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            // Below space, and the two line breaks JavaScript once did not take in a string.
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// A path as a JSON string.
+fn json_path(p: &Path) -> String {
+    json_str(&p.to_string_lossy())
+}
+
+/// What a settings file says of one choice: the last line that names it, as `launcher.ps1` reads it.
+fn setting<'a>(settings: &'a str, key: &str) -> Option<&'a str> {
+    settings
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
+        .next_back()
+}
+
+/// Log file on (the first of its options, so the default): the start's output goes to the logs folder.
+fn log_file_on(settings: &str) -> bool {
+    setting(settings, "LogFile") != Some("off")
+}
+
+/// The last `n` lines with something on them, of the end of a log.
+fn tail_lines(bytes: &[u8], n: usize) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines: Vec<String> = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    // The first one may be cut in two by where the end was read from.
+    if lines.len() > n {
+        lines.drain(..lines.len() - n);
+    }
+    lines
+}
+
+/// A JSON object written whole by `launcher.ps1` or `play.ps1`: passed on as it is when it looks like
+/// one (no byte-order mark).
+fn json_object(raw: &str) -> Option<&str> {
+    let raw = raw.trim_start_matches('\u{feff}').trim();
+    (raw.starts_with('{') && raw.ends_with('}')).then_some(raw)
+}
+
+/// The first string field so named of a JSON object, unescaped (enough for the flat answers of
+/// `launcher.ps1`, such as the cache folder of `-Caches`).
+fn json_string_field(json: &str, key: &str) -> Option<String> {
+    let name = json_str(key);
+    let mut from = 0;
+    while let Some(i) = json[from..].find(&name) {
+        from += i + name.len();
+        let Some(rest) = json[from..].trim_start().strip_prefix(':') else { continue };
+        return json_unquote(rest.trim_start().strip_prefix('"')?);
+    }
+    None
+}
+
+/// A JSON string's text, from after its opening quote to its closing one.
+fn json_unquote(s: &str) -> Option<String> {
+    let hex4 = |h: &str| h.get(..4).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u32::from_str_radix(h, 16).ok());
+    let mut o = String::new();
+    let mut rest = s;
+    loop {
+        let mut chars = rest.chars();
+        let c = chars.next()?;
+        rest = chars.as_str();
+        if c == '"' {
+            return Some(o);
+        }
+        if c != '\\' {
+            o.push(c);
+            continue;
+        }
+        let mut chars = rest.chars();
+        let e = chars.next()?;
+        rest = chars.as_str();
+        match e {
+            'n' => o.push('\n'),
+            'r' => o.push('\r'),
+            't' => o.push('\t'),
+            'b' => o.push('\u{8}'),
+            'f' => o.push('\u{c}'),
+            'u' => {
+                let mut u = hex4(rest)?;
+                rest = &rest[4..];
+                // A character past the first 65536 is two of them (a surrogate pair).
+                if (0xD800..0xDC00).contains(&u)
+                    && let Some(low) = rest.strip_prefix("\\u").and_then(hex4).filter(|l| (0xDC00..0xE000).contains(l))
+                {
+                    u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00);
+                    rest = &rest[6..];
+                }
+                o.push(char::from_u32(u).unwrap_or('\u{fffd}'));
+            }
+            e => o.push(e),
+        }
+    }
+}
+
+/// Bytes of a log as text, in whole characters: a character cut at the end (half written, or half
+/// read) is left for the next read, and the count is of the bytes taken; bytes that are no UTF-8 are
+/// a replacement character each.
+fn whole_utf8(bytes: &[u8]) -> (String, usize) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                text.push_str(s);
+                return (text, bytes.len());
+            }
+            Err(e) => {
+                let (good, bad) = rest.split_at(e.valid_up_to());
+                text.push_str(std::str::from_utf8(good).unwrap_or_default());
+                let Some(n) = e.error_len() else { return (text, bytes.len() - bad.len()) };
+                text.push('\u{fffd}');
+                rest = &bad[n..];
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn main() {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            window::say(&e);
+            std::process::exit(2);
+        }
+    };
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let exe = std::env::current_exe().ok();
+    let here = std::env::current_dir().ok();
+    let paths = Paths::new(&args, &local, exe.as_deref(), here.as_deref());
+    std::process::exit(window::run(args, paths));
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("hle-launcher is a Windows program.");
+    std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(json_str(r#"a"b\c"#), r#""a\"b\\c""#);
+        assert_eq!(json_str("1\r\n2\t\u{1}\u{2028}"), r#""1\r\n2\t\u0001\u2028""#);
+        assert_eq!(json_str("D:\\hle\\logs"), r#""D:\\hle\\logs""#);
+        assert_eq!(json_str("è ✓"), "\"è ✓\"");
+    }
+
+    #[test]
+    fn settings_are_read_as_launcher_ps1_reads_them() {
+        let ini = "# comment\r\nLogFile=on\r\nExe= D:\\a b\\x.exe \r\nLogFile = off\r\n";
+        assert_eq!(setting(ini, "LogFile"), Some("off"));
+        assert_eq!(setting(ini, "Exe"), Some("D:\\a b\\x.exe"));
+        assert_eq!(setting(ini, "Fps"), None);
+        assert!(!log_file_on(ini));
+        assert!(log_file_on(""));
+        assert!(log_file_on("LogFile=on\n"));
+    }
+
+    #[test]
+    fn args() {
+        let a = |s: &[&str]| parse_args(s.iter().map(|s| s.to_string()));
+        assert_eq!(a(&[]).unwrap(), Args::default());
+        let b = a(&["-settings", "x.ini", "-Shot", "s.png", "-Page", "display", "-Expert"]).unwrap();
+        assert_eq!(b.settings, Some(PathBuf::from("x.ini")));
+        assert_eq!(b.shot, Some(PathBuf::from("s.png")));
+        assert_eq!((b.page.as_str(), b.expert), ("display", true));
+        assert!(a(&["-Settings"]).is_err());
+        assert!(a(&["-Run"]).is_err());
+    }
+
+    #[test]
+    fn tails_and_objects() {
+        assert_eq!(tail_lines(b"cut line\n\na\r\n  \nb\nc\n", 3), ["a", "b", "c"]);
+        assert_eq!(tail_lines(b"x", 3), ["x"]);
+        assert_eq!(json_object("\u{feff}{\"Done\":true}\r\n"), Some("{\"Done\":true}"));
+        assert_eq!(json_object("{\"Overall\":"), None);
+        assert_eq!(json_object(""), None);
+    }
+
+    #[test]
+    fn json_fields_are_read() {
+        let j = r#"{"dir":"D:\\games\\a \"b\"\\hle","there":true,"name":  "caf\u00e8 \ud83d\ude00","n":1}"#;
+        assert_eq!(json_string_field(j, "dir").as_deref(), Some(r#"D:\games\a "b"\hle"#));
+        assert_eq!(json_string_field(j, "name").as_deref(), Some("caf\u{e8} \u{1f600}"));
+        assert_eq!(json_string_field(j, "there"), None);
+        assert_eq!(json_string_field(j, "nowhere"), None);
+        assert_eq!(json_string_field(r#"{"a":"dir","dir":"x"}"#, "dir").as_deref(), Some("x"));
+        assert_eq!(json_string_field(r#"{"dir":"cut"#, "dir"), None);
+        let back = format!(r#"{{"dir":{}}}"#, json_str("D:\\a\tb \u{2028}"));
+        assert_eq!(json_string_field(&back, "dir").as_deref(), Some("D:\\a\tb \u{2028}"));
+    }
+
+    #[test]
+    fn logs_are_read_in_whole_characters() {
+        assert_eq!(whole_utf8(b"x\xC3"), ("x".to_string(), 1));
+        assert_eq!(whole_utf8("x\u{e8}".as_bytes()), ("x\u{e8}".to_string(), 3));
+        assert_eq!(whole_utf8(&[0xff, b'a']), ("\u{fffd}a".to_string(), 2));
+        assert_eq!(whole_utf8(b"a\xE2\x9C"), ("a".to_string(), 1));
+        assert_eq!(whole_utf8(b""), (String::new(), 0));
+    }
+
+    #[test]
+    fn the_page_takes_the_choices() {
+        assert_eq!(PAGE.matches(SPEC_MARK).count(), 1);
+        let p = page();
+        assert!(!p.contains(SPEC_MARK));
+        // The choices go inside a <script>: nothing in them may close it.
+        assert!(!SPEC.to_ascii_lowercase().contains("</script"));
+        assert!(SPEC.trim().starts_with("{\"options\":"));
+        // NavigateToString takes at most 2 MB.
+        assert!(p.len() < 1_500_000, "the page is {} bytes", p.len());
+    }
+
+    #[test]
+    fn the_repository_is_found_up_from_the_exe() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let exe = repo.join("target").join("debug").join("hle-launcher.exe");
+        let found = find_repo(Some(&exe), None).expect("found");
+        assert!(found.join("scripts").join("launcher.ps1").is_file());
+        assert_eq!(find_repo(Some(Path::new("C:\\nowhere\\x.exe")), None), None);
+    }
+
+    /// The choices built into the exe are what `launcher.ps1 -Spec` says now: after a change to the
+    /// choices of launcher.ps1, `src/ui/spec.json` is written again from it (the command is in the
+    /// message).
+    #[cfg(windows)]
+    #[test]
+    fn spec_matches_launcher_ps1() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let script = repo.join("scripts").join("launcher.ps1");
+        let out = std::env::temp_dir().join(format!("hle-launcher-spec-test-{}.json", std::process::id()));
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .arg("-Spec")
+            .arg("-Log")
+            .arg(&out)
+            .status();
+        let Ok(status) = status else {
+            eprintln!("no powershell.exe here: not compared");
+            return;
+        };
+        assert!(status.success(), "launcher.ps1 -Spec failed: {status}");
+        let now = std::fs::read_to_string(&out).expect("launcher.ps1 -Spec wrote its file");
+        let _ = std::fs::remove_file(&out);
+        assert!(
+            now.trim() == SPEC.trim(),
+            "apps/hle-launcher/src/ui/spec.json is not what launcher.ps1 -Spec says now; write it again with\n  \
+             powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\launcher.ps1 -Spec -Log apps\\hle-launcher\\src\\ui\\spec.json"
+        );
+    }
+}

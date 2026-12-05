@@ -145,7 +145,7 @@ Written here, not run in game yet:
 | `HLE_INTENT_COUNT=1` | The title's allocator of resource memory (its heaps 0 and 2) and its freeing are hooked (the bytes of both, and where they jump, checked first: any other image is left alone, with a warning) and tell the layer, for each buffer and texture placed there, how the title declares the CPU uses it: 0 the card only, 1 the CPU writes, 2 the CPU reads, 3 both. A line every 5 s, `memory by intent (HLE_INTENT_COUNT=1)`, counts a frame, by those classes and memory never told of, what the layer does: refreshes and their MB, bytes copied up, shader writes followed, textures copied back; with the two safety counts for `HLE_INTENT=1`: bytes copied into card-only memory after it was brought up whole (the CPU changed it after all), and our CPU copies that read card-only memory. Nothing that is done changes. | Off by default; never run in game here. The first run to make: whether the hook takes, how much is card-only, and whether both safety counts stay 0. |
 | `HLE_INTENT=1` | `HLE_INTENT_COUNT=1`, and the conservative mode: card-only memory on 4 KiB pages of its own, once brought up whole, is not refreshed again (no step, no asking the kernel, no copy) until something of ours writes there, it is remapped, unmapped or freed, or another allocation lands on it; what shaders write in it stays on the card (no snapshot, compare or copy back); a picked view's writes in it are not declared; and a texture in memory the CPU never reads (access 0 or 1) is not copied back. The line adds what was skipped. It holds for the whole run (no `HLE_AB`): card-only memory the card wrote while it was on is right only on the card. | Off by default; never run in game here, and only after an `HLE_INTENT_COUNT=1` run with both safety counts at 0 in the same places. Where it comes from: a community project measured on its PC 98.5 % of the memory of these heaps (956 of 971 MB) never read by the CPU, copies back 8.8 -> 0.5 ms a frame and compare passes 42-44 -> 1. Missing or stale surfaces: `HLE_INTENT` off first. |
 
-## Engine switches (the start window's Engine page)
+## Engine switches (the start window's Engine tab)
 
 Each is passed by the window only away from the program's default. None of them was measured in
 game on this tree yet: an A/B from the window, one run each way from the same save, is what tells.
@@ -172,13 +172,13 @@ made at draw time); and a partly mapped texture read as all zeros is read again 
 in a list's upload memory stops at the end of that list's request instead of reading the other lists' uploads
 side by side (`HLE_UPLOAD_SCAN_ONE=0`: as before; reported elsewhere at 34 -> 44 fps in a crowded place).
 
-## The start window's Tuning page
+## The start window's Tuning tab
 
-The page lists the presets' switches above by what they do, each at the preset's value until set by
+The tab lists the presets' switches above by what they do, each at the preset's value until set by
 hand (its box shows that value: "the preset's: near"). One set by hand goes over the preset as
-`play.ps1 -More` does, and the Paths page's More goes over both. On is `1`, off is `0`; the
+`play.ps1 -More` does, and More (the Engine tab) goes over both. On is `1`, off is `0`; the
 numbers are passed as they are. For an assistant: when someone names a switch by its name on the
-page, this is the setting.
+tab, this is the setting.
 
 | On the page | Setting | Values offered |
 |---|---|---|

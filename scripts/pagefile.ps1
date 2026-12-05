@@ -7,7 +7,7 @@
 #   -Yes     answers this script's own question in advance (Windows still asks for the rights)
 #   -Brief   one line, only when there is something to say (play.ps1 uses it)
 #   -InitialMB N -MaximumMB N   these sizes in place of the asked ones (the start window's Memory
-#            page sets what it recommends for this PC: estimated from its card, measured in its starts)
+#            tab sets what it recommends for this PC: estimated from its card, measured in its starts)
 # Asked (docs/requirements.md): with 20 GB of RAM or less, three times the RAM, initial and maximum
 # (49152 MB with 16 GB); with 21-32 GB, 32 GB initial and three times the RAM, at most 88 GB, maximum;
 # with more, nothing. The process commits 35-40 GB while it plays, with bursts of 7 GB in 40 s. A page

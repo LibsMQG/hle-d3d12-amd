@@ -278,6 +278,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hle-launcher"
+version = "0.1.0"
+dependencies = [
+ "webview2-com-sys",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "hle-loader"
 version = "0.1.0"
 dependencies = [
@@ -753,6 +762,17 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "webview2-com-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
+dependencies = [
+ "thiserror",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
