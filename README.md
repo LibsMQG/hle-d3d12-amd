@@ -212,7 +212,7 @@ window open so you can read what it did. What you write after it is passed on, s
 
 **The start window: [launcher.cmd](launcher.cmd)**, which `start.cmd` and the desktop shortcut
 open with no console window (`launcher.cmd` shows its own for an instant, the shortcut none; the
-window's Paths page makes the shortcut too). It has five pages:
+window's Paths page makes the shortcut too). It has six pages:
 
 - Play: what is ready; how much is made ahead of the start (the preload), a preset with what it
   makes and how long it takes: Played (what earlier runs met and the slow pipelines known), the
@@ -223,6 +223,14 @@ window's Paths page makes the shortcut too). It has five pages:
 - Graphics: the console model (full-size or smaller, "The console model" below), the output size
   ("Picture size and shape" below), FSR and frame generation, ray tracing, light frames and the
   window mode;
+- Engine: how pipelines and shaders are made and kept (the pipeline wait, the second library, the
+  translations in one file, shared root signatures), textures (the BC7 dictionary read whole,
+  packed BC7, partly mapped textures, fewer texture levels for cards with less memory) and the
+  translated shaders' float math (denormals, a colour clamp, bounds on shared memory), each at the
+  program's default until changed ("Engine switches" in [docs/tuning.md](docs/tuning.md)); and the
+  caches: their folder and sizes, and Empty the caches, which removes the shaders' translations
+  and the pipeline library after asking (made again by the next start; the list of what the title
+  made, which the preload goes by, is kept);
 - Memory: the page file this PC needs for the title (docs/requirements.md): estimated from the
   card's memory before any start, then measured in each start made from the window that ran a
   minute or more (its peak commit, what was left, whether the title held memory back or ran out),
@@ -232,7 +240,7 @@ window's Paths page makes the shortcut too). It has five pages:
   you pick one, and each checked: the executable is the one the title's manifest beside it names
   (`MicrosoftGame.config`), or without one a 64-bit program whose imports are a console title's;
   `hle.toml` has a `[paths]` table, an existing `game_dir` and nothing inside this folder; every
-  DLL in AMD's folder is signed by AMD;
+  DLL in AMD's folder is signed by AMD; and Get AMD's DLLs ("AMD FidelityFX" below);
 - Output: what the start prints, as it prints it, with Stop; the start opens no console window.
 
 Every choice is a switch of `scripts\play.ps1` (below), with a tooltip of what it does and what it
@@ -408,6 +416,14 @@ FidelityFX SDK repository (`GPUOpen-LibrariesAndSDKs/FidelityFX-SDK`, linked fro
 site), tag `v2.4.0` (FSR SDK 2.4.0), folder `Kits/FidelityFX/signedbin`, and put them in a
 folder of your own outside this one. The layouts of the API's descriptions used here come from
 that SDK's public headers (MIT).
+
+The start window finds them by itself in a folder beside this one, in Downloads or on the Desktop
+(or their `Kits\FidelityFX\signedbin`). Where there are none, its Paths page has **Get AMD's DLLs**,
+and Start asks once when FSR is on: after asking, it gets the three DLLs and AMD's license from that
+repository and tag into `%LOCALAPPDATA%\hle\fidelityfx`, and keeps them only if each file has the
+size and SHA-256 of the one AMD published and each DLL is signed by AMD (else nothing is kept).
+`play.ps1` uses that folder when no other is named. Nothing else is downloaded, and the runtime
+itself downloads nothing.
 
 | File | Size | What for |
 |---|---|---|

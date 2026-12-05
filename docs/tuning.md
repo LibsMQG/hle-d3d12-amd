@@ -140,6 +140,31 @@ Written here, not run in game yet:
 | `HLE_PRESENT_PACE=1` | Even presents: the host's Present waits until 92 % of the recent mean time between presents has passed (a mean of the last ones, weight 0.1, intervals of 5-100 ms only), at most 15 ms, nothing while that mean is under 20 ms (videos, loading screens, menus, light frames at 60). The world's frames come in uneven pairs: in nine of our runs of 2026-12-01/02, 84-94 % of them alternate (31 then 45-65 ms), the mean change from one frame to the next 22-58 ms. The wait is on the thread that presents: our submit thread with `HLE_THIN=1` (every preset but `-Safe`). `HLE_AB=<s>,HLE_PRESENT_PACE` switches it inside one run (diagnostics builds). With it the frame-rate line says every 5 s how many presents were held and how long, and the mean change from one present interval to the next. | Off by default; never run in game here. Where it comes from a tester (RX 7900 XTX, Ryzen 9 5950X, with two other switches of the same change on): median frame 72.5 -> 73.7 ms, p95 89 -> 82 ms, worst 1 % low over 5 s 381 -> 253 ms: smoother, not faster. To measure: an in-run A/B driving and standing, the mean change from one interval to the next and frames over 50 ms against the frame median. |
 | `HLE_NULL_COPIED=1` | The two plain null views (a 2D texture view and a raw buffer view, for slots whose view the host cannot make, slots made null again, raw twins cleared) are made once in a heap the card does not see and copied where one is wanted, not made in each slot. The frame-rate line counts null views made a frame (plain texture, plain buffer, of those the copied, others) with the switch off too. `HLE_AB=<s>,HLE_NULL_COPIED` switches it inside one run. | Off by default; never run in game here. Where it comes from: making them took 9.2 of the 20.9 ms a frame the heaps' records cost, the frame 0.8 ms shorter. Here the heaps' records found 8,300-10,300 slots a frame without a view (a run of 2026-11-27) and making what they mirrored took 10.4-13.2 ms a frame; the count says how many null views that is. A copy is the very descriptor a making gives (WARP test). To measure: the count first, then an in-run A/B of the heaps' records' making time. |
 
+## Engine switches (the start window's Engine page)
+
+Each is passed by the window only away from the program's default. None of them was measured in
+game on this tree yet: an A/B from the window, one run each way from the same save, is what tells.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `HLE_PIPELINE_WAIT_MS` | `500` | How long a frame may wait in all for pipelines still being made; past it, a draw whose pipeline is not made yet is left out of that frame (it shows a frame or more late). Less: fewer long frames where the title meets new pipelines, more things that show late. |
+| `HLE_LIBRARY_DELTA` | on | The pipeline library earlier runs saved is kept as it is, and a run's new pipelines go to a second, small library beside it: a save no longer writes the whole library (up to 1,352 MB) again. `0`: one library, as before. |
+| `HLE_SHADER_PACK` | on | The shaders' translations in one file a translation key, checked record by record, in place of a file each. `0`: a file a translation. |
+| `HLE_ROOT_SHARE` | on | Pipelines with the same root signature share one, so the root arguments bound stay bound from one pipeline to the next. `0`: one for each pipeline. |
+| `HLE_BC7_DICTIONARY` | on | BC7 dictionary entries of packed textures read whole. Read as before, every index of those entries landed one pixel early, and so did every block predicted from them (2,101,646 of the title's 2,866,176 BC7 blocks differed from the reference decoder). A picture fix, not a speed one. |
+| `HLE_BCPACK_FAST_BC7=1` | off | BC7 blocks made from indices kept packed in 64-bit fields: the same bytes (checked over 4,096 varied records), on a CPU with BMI2; elsewhere the usual way runs. |
+| `HLE_PARTLY_CLAMP=1` | off | A placed texture mapped only in part is shown from its first whole level instead of black, and whole again when all of it is there. Our runs have 4,114 to 4,546 uploads of textures not all mapped. Its slots are made again at each change: a CPU cost, off until an A/B. |
+| `HLE_TEXTURE_MIP_DROP=<n>` | `0` | Host copies of placed textures of at least 1024 texels start n levels lower (at least two kept; `HLE_TEXTURE_MIP_MIN_SIZE` for the size): less card memory, blurrier. For 8-12 GB cards. |
+| `HLE_F32_DENORM=ftz\|preserve` | not set | How translated shaders treat 32-bit denormal floats. Part of the translation key: changed, the shaders are translated again (minutes, once). |
+| `HLE_HDR_CLAMP=1` | off | A pixel shader's float colour outputs held in [-65024, 65024] and NaN made 0, after the NaN guard that is always on: against white or black dots from values past a 16-bit float target. Part of the translation key. |
+| `HLE_LDS_BOUNDS=1` | off | Shared-memory reads past what the shader's header declares read 0, writes there are skipped. Part of the translation key. |
+
+Fixes always on (switch to go back where there is one): the texture layout's bank rotation; a
+sampler's record met in a heap of views gets a null view instead of an invalid call (logged);
+uploads made ahead of the lists only for staging buffers already filled (the others handed back and
+made at draw time); and a partly mapped texture read as all zeros is read again instead of kept
+(`HLE_ZERO_READ_AGAIN=0`: kept, as before).
+
 ## When something is wrong
 
 | Symptom | Try |
