@@ -278,6 +278,26 @@ pub fn builder_bounds() -> bool {
     *ON.get_or_init(|| std::env::var_os("HLE_BVH_BOUNDS").is_none_or(|v| v != "0"))
 }
 
+/// The f32 denormal mode a translation declares (DXIL's `fp32-denorm-mode`
+/// on the functions it writes), `HLE_F32_DENORM`: unset, none (DXIL's "any":
+/// the driver picks, as before); `ftz` flushes them, as the console does
+/// (its compiler starts every program with MODE 0xC0: f32 denormals flushed
+/// on input and output, f16 and f64 ones kept); `preserve` keeps them. Part
+/// of the translation: the shader cache keys on it.
+pub(crate) fn f32_denorm() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| parse_f32_denorm(std::env::var("HLE_F32_DENORM").ok().as_deref()))
+}
+
+/// `HLE_F32_DENORM`'s value. Pure, for testing.
+fn parse_f32_denorm(value: Option<&str>) -> Option<&'static str> {
+    match value.map(str::trim) {
+        Some("ftz") => Some("ftz"),
+        Some("preserve") => Some("preserve"),
+        _ => None,
+    }
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
@@ -1721,6 +1741,17 @@ mod tests {
         assert_eq!(parse_loop_limit(Some("1")), 1);
         for bad in ["", "0", "-5", "lots", "0x", "4294967296"] {
             assert_eq!(parse_loop_limit(Some(bad)), LOOP_LIMIT, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_f32_denormal_switch_takes_two_words() {
+        use super::parse_f32_denorm;
+        assert_eq!(parse_f32_denorm(None), None);
+        assert_eq!(parse_f32_denorm(Some(" ftz ")), Some("ftz"));
+        assert_eq!(parse_f32_denorm(Some("preserve")), Some("preserve"));
+        for other in ["", "0", "1", "FTZ", "any"] {
+            assert_eq!(parse_f32_denorm(Some(other)), None, "{other:?}");
         }
     }
     use super::container::SigElement;
