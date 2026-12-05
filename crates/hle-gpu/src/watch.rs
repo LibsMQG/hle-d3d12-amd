@@ -1062,6 +1062,7 @@ pub(crate) fn ask_once_end() {
 /// as written after that asking, so the refreshes that follow copy them.
 pub(crate) fn wrote(at: usize, len: usize) {
     crate::intent::written(at as u64, len as u64);
+    let_go_elsewhere(at, len);
     // Renderer port #7: with no asking standing there is nothing to note,
     // which is seen shared. (Standing, its number moves: alone, as before.)
     if port_journal() && (len == 0 || !journal().kept) {
@@ -1093,6 +1094,32 @@ fn elsewhere(at: usize, len: usize) -> Vec<(usize, Vec<usize>)> {
         return Vec::new();
     }
     crate::inplace::shown_elsewhere(at / BLOCK * BLOCK, at.saturating_add(len))
+}
+
+/// The bytes of `[at, at + len)` at the other addresses that show them
+/// (`elsewhere`'s blocks), as (address, bytes).
+fn shown_also(at: usize, len: usize, elsewhere: &[(usize, Vec<usize>)]) -> Vec<(usize, usize)> {
+    let end = at.saturating_add(len);
+    let mut out = Vec::new();
+    for (block, others) in elsewhere {
+        let (lo, hi) = (at.max(*block), end.min(block.saturating_add(BLOCK)));
+        if lo < hi {
+            out.extend(others.iter().map(|&other| (other + (lo - block), hi - lo)));
+        }
+    }
+    out
+}
+
+/// (`crate::intent`) Title memory `[at, at + len)` was written: synced
+/// card-only memory at the other addresses that show those bytes is synced
+/// no longer either. Nothing to do while the title told of no allocation.
+fn let_go_elsewhere(at: usize, len: usize) {
+    if !crate::intent::told() || len == 0 {
+        return;
+    }
+    for (other, n) in shown_also(at, len, &elsewhere(at, len)) {
+        crate::intent::written_elsewhere(other as u64, n as u64);
+    }
 }
 
 /// One kernel asking for `pieces` (page ranges in order); by halves if it
@@ -2444,8 +2471,11 @@ impl std::hash::Hasher for PageHash {
 /// What shaders wrote is about to go into title memory at `[at, at + len)`.
 pub(crate) fn landing(at: usize, len: usize) {
     // What shaders wrote, which the card holds already: card-only memory
-    // there is synced no longer, so its copy is not taken for the title's.
+    // there, and where other addresses show it, is synced no longer, so its
+    // copy is not taken for the title's. Told again once it is in
+    // ([`landed`]).
     crate::intent::echoed(at as u64, len as u64);
+    let_go_elsewhere(at, len);
     {
         let frame = crate::frame::current();
         let (first, last) = (at / KERNEL_PAGE, (at + len.max(1) - 1) / KERNEL_PAGE);
@@ -2461,6 +2491,16 @@ pub(crate) fn landing(at: usize, len: usize) {
     writing(at, len);
 }
 
+
+/// What shaders wrote, told by [`landing`], is in title memory at `[at, at +
+/// len)` now: synced card-only memory there is let go again
+/// (`crate::intent::echoed_again`), since a refresh between the telling and
+/// the write may have brought it up whole before our bytes were in, and then
+/// taken them for the title's.
+pub(crate) fn landed(at: usize, len: usize) {
+    crate::intent::echoed_again(at as u64, len as u64);
+    let_go_elsewhere(at, len);
+}
 
 /// What shaders wrote went into title memory through another view of the
 /// same pages (`crate::inplace::beside`): `pages` (of 4 KiB, by number)
@@ -2480,9 +2520,11 @@ pub(crate) fn landing(at: usize, len: usize) {
 /// Returns the note's number, and for each 64 KiB block noted the number of
 /// the block's last write before (0: none is known).
 pub(crate) fn landed_beside(pages: &[usize], spans: &[(usize, usize)]) -> (u64, Vec<(usize, u64)>) {
-    // As in `landing`: synced card-only memory there is synced no longer.
+    // As in `landing`: synced card-only memory there, and where other
+    // addresses show it, is synced no longer.
     for &(at, len) in spans {
         crate::intent::echoed(at as u64, len as u64);
+        let_go_elsewhere(at, len);
     }
     let mut before = Vec::with_capacity(spans.len());
     let noted;
@@ -3356,6 +3398,7 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// new bytes go up to the card.
 pub fn kernel_will_write(at: usize, len: usize) {
     crate::intent::streamed(at as u64, len as u64);
+    let_go_elsewhere(at, len);
     writing(at, len);
 }
 
@@ -3479,6 +3522,7 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
         return;
     }
     crate::intent::written(at as u64, len as u64);
+    let_go_elsewhere(at, len);
     let mode = page_writes();
     let end = at.saturating_add(len);
     if pages {
@@ -5588,6 +5632,46 @@ mod tests {
         let (_, told) = writes(two, two + BLOCK, true).expect("a view");
         assert!(told.iter().any(|w| w.0 == two / PAGE && w.1 > before), "{told:?} after {before}");
         assert!(landed_lately(two + 3 * 4096, 16, 1) && !landed_lately(two + 4 * 4096, 16, 1));
+        drop_views(section, &[one, two], BLOCK);
+    }
+
+    /// The bytes of a range at the other addresses that show them: the part
+    /// of each 64 KiB block in the range, at each other address of the block.
+    #[test]
+    fn a_range_is_shown_also_at_the_other_addresses_of_its_blocks() {
+        let (a, b, c) = (0x10_0000, 0x50_0000, 0x90_0000);
+        let elsewhere = [(a, vec![b]), (a + BLOCK, vec![c, b + BLOCK])];
+        assert_eq!(shown_also(a + 0x100, 0x10, &elsewhere), [(b + 0x100, 0x10)]);
+        assert_eq!(
+            shown_also(a + BLOCK - 0x10, 0x20, &elsewhere),
+            [(b + BLOCK - 0x10, 0x10), (c, 0x10), (b + BLOCK, 0x10)]
+        );
+        assert_eq!(shown_also(a + 2 * BLOCK, 0x10, &elsewhere), []);
+    }
+
+    /// (`crate::intent`) Bytes written at one view of title memory let synced
+    /// card-only memory at the other view go: a landing of what shaders
+    /// wrote, the same told again once it is in, a copy of ours.
+    #[test]
+    fn what_is_written_at_one_view_lets_synced_memory_at_the_other_go() {
+        let _serial = crate::watch::serial_test();
+        let (section, one, two) = two_views(BLOCK);
+        let (at, len) = (two as u64, BLOCK as u64);
+        crate::intent::noted_alloc(at, len, 0, 2);
+        let sync = || {
+            crate::intent::sync_for_test(at, at + len);
+            assert!(crate::intent::synced_for_test(at, len));
+        };
+        sync();
+        landing(one + 0x100, 64);
+        assert!(!crate::intent::synced_for_test(at, len), "a landing at the other view");
+        sync();
+        landed(one + 0x100, 64);
+        assert!(!crate::intent::synced_for_test(at, len), "told again once in");
+        sync();
+        wrote(one + 0x200, 16);
+        assert!(!crate::intent::synced_for_test(at, len), "a copy of ours at the other view");
+        crate::intent::noted_free(at);
         drop_views(section, &[one, two], BLOCK);
     }
 

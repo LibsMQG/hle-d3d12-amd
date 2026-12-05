@@ -32,6 +32,27 @@ writes what the page found out of place (text cut, parts outside it): the
 check used here. Not yet run on another PC, at another scale than 100 % or on
 Windows 10. The asset policy now takes `.html` (the page).
 
+## Memory by intent: told after the write, at every view, and why (2026-12-05)
+
+With the fix below, a second counting drive (diagnostics build, about five
+minutes in the 3D scene) had the first safety count at 75-118 copies every
+5 s instead of 430-570, and 2-3 MB instead of 9-15 MB; not 0. One line, on
+entering the 3D scene, held some 130 MB in every run, before the fix and
+after. Two more ways our own writes could leave memory synced, found in the
+code: what shaders wrote, landed through the guards, told the registry before
+the write, so a refresh in between could bring the allocation up whole and
+then take our bytes for the title's; and bytes written at one address of
+pages the title shows at others too let go only the first. Now the landing is
+told again once it is in, and every write of ours (landings, copies at
+submission, the runtime's streaming) also lets go the memory at the other
+addresses. The line splits the first safety count by where it fell: after a
+landing of what shaders wrote there (4 frames), on pages shown at other
+addresses too, else the first time in its allocation or again, and says what
+the telling after the write and the other addresses let go. The first 32
+such copies of a run, and one in 1,024 after, get a line of their own: the
+address, the bytes, the allocation, and how many frames ago it was made and
+brought up. Nothing changes with both switches off.
+
 ## Memory by intent: the writes of ours it missed (2026-12-05)
 
 The first run with `HLE_INTENT_COUNT=1` (diagnostics build, about ten

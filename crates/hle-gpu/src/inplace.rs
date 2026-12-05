@@ -524,7 +524,17 @@ pub(crate) fn views_gone(at: usize, len: usize) {
 /// addresses too, in address order, each with those; not the ones it shows
 /// in very many views (`crate::watch::MANY_VIEWS`).
 pub(crate) fn shown_elsewhere(start: usize, end: usize) -> Vec<(usize, Vec<usize>)> {
-    let v = views();
+    shown_elsewhere_in(&views(), start, end)
+}
+
+/// Whether [`shown_elsewhere`] has any page of `[start, end)`; `None` if the
+/// views are being changed this moment (for a count that must not wait).
+pub(crate) fn shown_elsewhere_now(start: usize, end: usize) -> Option<bool> {
+    let v = VIEWS.try_read().ok()?;
+    Some(!shown_elsewhere_in(&v, start, end).is_empty())
+}
+
+fn shown_elsewhere_in(v: &Views, start: usize, end: usize) -> Vec<(usize, Vec<usize>)> {
     let mut out = Vec::new();
     if start >= end || v.pages_twice == 0 {
         return out;

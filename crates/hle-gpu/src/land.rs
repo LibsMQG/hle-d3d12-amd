@@ -627,6 +627,8 @@ unsafe fn piece_at(
     // stays; else it is opened once for the piece.
     let mut differing = [true; BLOCK / PAGE + 1];
     let base = title / PAGE;
+    // Through the guards: the range told before the write, told again after.
+    let mut landing = None;
     if beside.is_none() {
         drop(reading);
         differing.fill(false);
@@ -645,6 +647,7 @@ unsafe fn piece_at(
         let opening = std::time::Instant::now();
         crate::watch::landing(from, to - from);
         spent(stat::NOTES, opening);
+        landing = Some((from, to - from));
     }
     let into = beside.unwrap_or(title);
     let since = crate::watch::changes();
@@ -693,6 +696,9 @@ unsafe fn piece_at(
             }
         }
     });
+    if let Some((from, len)) = landing {
+        crate::watch::landed(from, len);
+    }
     if let Some((from, to)) = span {
         notes.spans.push((from, to - from));
         // Not through a copy that is not to be noted, if that is asked: the

@@ -27,7 +27,8 @@
 //!   (no snapshot, no compare, no copy back); a picked view's writes in it
 //!   are not declared; and a texture whose memory the CPU never reads
 //!   (access 0 or 1) is not copied back. Synced is lost at every write of
-//!   ours to title memory there, every remapping, unmapping or freeing,
+//!   ours to title memory there (or at another address of the same pages),
+//!   every remapping, unmapping or freeing,
 //!   and every new allocation over it. The aggressive mode (all memory the CPU does not
 //!   read, wherever it lies) is not here. The switch holds for the whole
 //!   run: it does not change inside one (`HLE_AB`), because card-only memory
@@ -103,6 +104,11 @@ struct Entry {
     /// Brought up whole once since it was made, and nothing of ours wrote it
     /// since (card-only memory on pages of its own only).
     synced: bool,
+    /// The frame the title made it in, and the frame it was last synced in.
+    made: u64,
+    synced_at: u64,
+    /// The times bytes were copied into it while synced (the intent not kept).
+    not_kept: u32,
 }
 
 impl Entry {
@@ -227,7 +233,7 @@ pub extern "system" fn noted_alloc(at: u64, len: u64, access: u8, heap: u8) {
     let Some(end) = at.checked_add(len).filter(|_| at != 0 && len != 0) else {
         return;
     };
-    let entry = Entry { start: at, end, access: access & 3, heap, synced: false };
+    let entry = Entry { start: at, end, access: access & 3, heap, synced: false, made: crate::frame::current(), synced_at: 0, not_kept: 0 };
     let mut map = ALLOCS.write().unwrap_or_else(|e| e.into_inner());
     take_overlapping(&mut map, at, end);
     map.insert(at, entry);
@@ -364,9 +370,77 @@ pub(crate) fn updated(from: u64, to: u64, copied: u64) {
         if synced_card_only(from, to - from) {
             COUNTS[0][What::NotKept as usize].fetch_add(1, Relaxed);
             COUNTS[0][What::NotKept as usize + 1].fetch_add(copied, Relaxed);
+            not_kept(from, to, copied);
         }
     }
     mark_synced(from, to);
+}
+
+/// The intent not kept ([`What::NotKept`]) by where it fell, as
+/// [`NOT_KEPT_WHERE`] names them: copies and bytes since the last line.
+static NOT_KEPT_BY: [[AtomicU64; 2]; 5] = [const { [const { AtomicU64::new(0) }; 2] }; 5];
+const NOT_KEPT_WHERE: [&str; 5] = [
+    "after what shaders wrote went in there (4 frames)",
+    "on pages shown at other addresses too",
+    "neither, the first time in its allocation",
+    "neither, again in its allocation",
+    "not known (the views were being changed)",
+];
+/// The frames a landing of what shaders wrote is taken to explain a copy.
+const LANDED_FRAMES: u64 = 4;
+
+/// Bytes were copied into synced card-only memory `[from, to)`: where it
+/// fell, counted, and the first 32 of a run and one in 1,024 after in a line
+/// of their own (where, how much, the allocation, its age).
+fn not_kept(from: u64, to: u64, copied: u64) {
+    let entry = {
+        let mut map = ALLOCS.write().unwrap_or_else(|e| e.into_inner());
+        map.range_mut(..=from).next_back().filter(|(_, e)| e.end >= to).map(|(_, e)| {
+            e.not_kept = e.not_kept.saturating_add(1);
+            *e
+        })
+    };
+    let times = entry.map_or(1, |e| e.not_kept);
+    let cause = where_not_kept(from, to, times > 1);
+    NOT_KEPT_BY[cause][0].fetch_add(1, Relaxed);
+    NOT_KEPT_BY[cause][1].fetch_add(copied, Relaxed);
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let n = SEEN.fetch_add(1, Relaxed) + 1;
+    if n <= 32 || n.is_multiple_of(1024) {
+        let frame = crate::frame::current();
+        let e = entry.unwrap_or(Entry { start: from, end: to, access: 0, heap: 0, synced: true, made: frame, synced_at: frame, not_kept: 1 });
+        tracing::info!(
+            n,
+            at = format_args!("{from:#x}"),
+            bytes = to - from,
+            copied,
+            allocation = format_args!("{:#x}", e.start),
+            allocation_bytes = e.end - e.start,
+            heap = e.heap,
+            made_frames_ago = frame.saturating_sub(e.made),
+            synced_frames_ago = frame.saturating_sub(e.synced_at),
+            times,
+            cause = NOT_KEPT_WHERE[cause],
+            "memory by intent: copied into synced card-only memory"
+        );
+    }
+}
+
+/// Where a copy into synced card-only memory `[from, to)` fell, as an index
+/// of [`NOT_KEPT_WHERE`]: after a landing of what shaders wrote (an echo of
+/// ours still), on pages the title shows at other addresses too (bytes
+/// written there), else the first time or `again`. Asks the views without
+/// waiting on them.
+fn where_not_kept(from: u64, to: u64, again: bool) -> usize {
+    let (at, end) = (from as usize, to as usize);
+    if crate::watch::landed_lately(at, end - at, LANDED_FRAMES) {
+        return 0;
+    }
+    match crate::inplace::shown_elsewhere_now(at, end) {
+        Some(true) => 1,
+        Some(false) => 2 + usize::from(again),
+        None => 4,
+    }
 }
 
 /// Card-only allocations alone on their pages wholly inside `[from, to)`,
@@ -381,9 +455,11 @@ fn mark_synced(from: u64, to: u64) {
     }
     let mut map = ALLOCS.write().unwrap_or_else(|e| e.into_inner());
     let mut changed = false;
+    let frame = crate::frame::current();
     for (_, e) in map.range_mut(from..to) {
         if e.end <= to && !e.synced && e.card_only_alone() {
             e.synced = true;
+            e.synced_at = frame;
             synced_count(e, true);
             changed = true;
         }
@@ -420,8 +496,9 @@ pub(crate) fn written(at: u64, len: u64) {
 
 /// Synced allocations let go, and their bytes, since the last line: by the
 /// runtime's streaming ([`streamed`]), by what shaders wrote put into title
-/// memory ([`echoed`]).
-static LET_GO: [[AtomicU64; 2]; 2] = [const { [const { AtomicU64::new(0) }; 2] }; 2];
+/// memory ([`echoed`]), by the same once it was in ([`echoed_again`]), at
+/// the other addresses that show bytes written ([`written_elsewhere`]).
+static LET_GO: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
 
 /// The runtime's streaming wrote title memory `[at, at + len)` (a file read
 /// of DirectStorage, pages the title's mapping calls filled: the runtime's
@@ -440,6 +517,21 @@ pub(crate) fn streamed(at: u64, len: u64) {
 /// echo of the counting mode is not taken for the title's own writes.
 pub(crate) fn echoed(at: u64, len: u64) {
     count_let_go(1, let_go(at, len));
+}
+
+/// What shaders wrote is in title memory `[at, at + len)` now, told before
+/// the write ([`echoed`]): told again, because a refresh in between may have
+/// brought the allocation up whole and synced it before our bytes were in.
+/// What this lets go is that case, counted.
+pub(crate) fn echoed_again(at: u64, len: u64) {
+    count_let_go(2, let_go(at, len));
+}
+
+/// Title memory `[at, at + len)` shows bytes written at another address
+/// (the same physical pages; `crate::watch`'s `shown_also`): as
+/// [`written`], counted.
+pub(crate) fn written_elsewhere(at: u64, len: u64) {
+    count_let_go(3, let_go(at, len));
 }
 
 fn count_let_go(who: usize, (allocations, bytes): (u64, u64)) {
@@ -588,13 +680,21 @@ pub(crate) fn sweep() {
     let skipped = SKIPPED.each_ref().map(|n| n.swap(0, Relaxed));
     let let_go = LET_GO.each_ref().map(|w| w.each_ref().map(|n| n.swap(0, Relaxed)));
     let live = LIVE.each_ref().map(|l| format!("{} ({} MB)", l[0].load(Relaxed), l[1].load(Relaxed) >> 20));
+    let not_kept_by = NOT_KEPT_BY
+        .iter()
+        .zip(NOT_KEPT_WHERE)
+        .map(|(n, name)| format!("{name} {} ({} bytes)", n[0].swap(0, Relaxed), n[1].swap(0, Relaxed)))
+        .collect::<Vec<_>>()
+        .join(", ");
     tracing::info!(
         "memory by intent ({}), a frame over {:.0} frames, by class card only / CPU writes / CPU reads / both / not told / mixed: \
          refreshes {} (over {} MB of ranges asked); copied {} ({} MB); shader writes followed {} ({} MB of ranges); \
          textures copied back {}; \
          copied into synced card-only memory (the intent not kept; 0 for HLE_INTENT=1 to be safe) {} ({} bytes) in 5 s; \
          copies on the CPU that read card-only memory (0 for HLE_INTENT=1 to be safe) {} ({} bytes) in 5 s; \
-         synced memory let go in 5 s by the runtime's streaming {} ({} MB), by what shaders wrote put back {} ({} MB). \
+         the intent not kept by where it fell: {}; \
+         synced memory let go in 5 s by the runtime's streaming {} ({} MB), by what shaders wrote put back {} ({} MB), \
+         again once it was in {} ({} MB), at other addresses showing bytes written {} ({} MB). \
          Skipped in 5 s: {} refreshes, {} copies, {} shader writes ({} MB), {} picked declarations, {} textures not copied back. \
          Live allocations by class: {}; {} MB in heap 0, {} MB in heap 2; told {} allocations, {} freeings in 5 s",
         if skipping() { "HLE_INTENT=1" } else { "HLE_INTENT_COUNT=1" },
@@ -610,10 +710,15 @@ pub(crate) fn sweep() {
         counts[0][What::NotKept as usize + 1],
         counts[0][What::CopyRead as usize],
         counts[0][What::CopyRead as usize + 1],
+        not_kept_by,
         let_go[0][0],
         let_go[0][1] >> 20,
         let_go[1][0],
         let_go[1][1] >> 20,
+        let_go[2][0],
+        let_go[2][1] >> 20,
+        let_go[3][0],
+        let_go[3][1] >> 20,
         skipped[0],
         skipped[1],
         skipped[2],
@@ -626,6 +731,19 @@ pub(crate) fn sweep() {
         TOLD[0].swap(0, Relaxed),
         TOLD[1].swap(0, Relaxed),
     );
+}
+
+/// For other modules' tests: `[from, to)` brought up whole, synced.
+#[cfg(test)]
+pub(crate) fn sync_for_test(from: u64, to: u64) {
+    mark_synced(from, to);
+}
+
+/// For other modules' tests: whether `[at, at + len)` is synced card-only
+/// memory alone on its pages.
+#[cfg(test)]
+pub(crate) fn synced_for_test(at: u64, len: u64) -> bool {
+    synced_card_only(at, len)
 }
 
 #[cfg(test)]
@@ -643,7 +761,7 @@ mod tests {
     }
 
     fn entry(start: u64, end: u64, access: u8) -> Entry {
-        Entry { start, end, access, heap: 2, synced: false }
+        Entry { start, end, access, heap: 2, synced: false, made: 0, synced_at: 0, not_kept: 0 }
     }
 
     #[test]
@@ -733,6 +851,28 @@ mod tests {
         sync();
         crate::watch::landed_beside(&[((base + 0x3000) / 4096) as usize], &[((base + 0x3000) as usize, 16)]);
         assert!(!synced_card_only(base, 0x4000), "a landing beside the guards");
+        sync();
+        crate::watch::landed((base + 0x2000) as usize, 64);
+        assert!(!synced_card_only(base, 0x4000), "a landing through the guards, told again once in");
         noted_free(base);
+    }
+
+    /// A copy into synced card-only memory is told by where it fell: after
+    /// a landing of what shaders wrote there, or neither (the first time in
+    /// its allocation, or again); the allocation keeps its count.
+    #[test]
+    fn the_intent_not_kept_is_told_by_where_it_fell() {
+        let base = 0x7d_0000_0000u64;
+        assert_eq!(where_not_kept(base, base + 0x100, false), 2);
+        assert_eq!(where_not_kept(base, base + 0x100, true), 3);
+        crate::watch::landing((base + 0x1000) as usize, 0x100);
+        assert_eq!(where_not_kept(base + 0x1000, base + 0x1100, true), 0);
+        assert_eq!(where_not_kept(base + 0x10_0000, base + 0x10_0100, false), 2, "pages no landing went into");
+        noted_alloc(base + 0x20_0000, 0x2000, 0, 2);
+        not_kept(base + 0x20_0000, base + 0x20_0100, 0x100);
+        not_kept(base + 0x20_0100, base + 0x20_0200, 0x100);
+        let times = ALLOCS.read().unwrap().get(&(base + 0x20_0000)).map(|e| e.not_kept);
+        assert_eq!(times, Some(2));
+        noted_free(base + 0x20_0000);
     }
 }

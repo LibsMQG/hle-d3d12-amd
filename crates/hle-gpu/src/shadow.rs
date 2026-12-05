@@ -2632,6 +2632,13 @@ fn under_wide() -> bool {
 /// where the old race is left.
 fn put_changed(at: usize, title: &[u8], merged: &[u8]) -> usize {
     crate::watch::landing(at, title.len());
+    let written = put(at, title, merged);
+    crate::watch::landed(at, title.len());
+    written
+}
+
+/// [`put_changed`]'s write.
+fn put(at: usize, title: &[u8], merged: &[u8]) -> usize {
     if crate::cpu_stats::on() {
         crate::cpu_stats::wrote(at, &dword_runs(at, title, merged, 0));
     }
