@@ -1,4 +1,4 @@
-# hle-d3d12-amd start window: how the title starts, on six pages, kept for the next time, and
+# hle-d3d12-amd start window: how the title starts, on seven pages, kept for the next time, and
 # the start itself.
 #   launcher.cmd             in the repository folder: double-click for the window
 #   scripts\launcher.ps1     the same, from a PowerShell window
@@ -21,18 +21,19 @@
 #                            %LOCALAPPDATA%\hle\fidelityfx, each checked against the bytes AMD
 #                            published and AMD's signature (the window's Get AMD's DLLs; it asks first)
 # Pages: Play (what is ready, the shaders and pipelines made ahead by a preset with their bars live,
-# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing), Engine (how
-# pipelines and shaders are made and kept, textures, the shaders' float math, and the caches: their
-# size, emptying them), Memory (the page
-# file this PC wants, estimated and measured in the starts made here, and setting it), Paths (your
-# copy, hle.toml, AMD's DLLs, the build and the preset, each found by itself unless one is picked,
-# and each checked to be what it should: the title's executable, a valid hle.toml, AMD's DLLs
-# signed by AMD) and Output (what the start prints, as it prints it; it opens no console window).
+# Start), Graphics (the console model and the picture, AMD FidelityFX, ray tracing, the resource
+# counter), Engine (how pipelines and shaders are made and kept, textures, the shaders' float math,
+# and the caches: their size, emptying them), Memory (the page file this PC wants, estimated and
+# measured in the starts made here, and setting it), Paths (your copy, hle.toml, AMD's DLLs, the
+# build and the preset, each found by itself unless one is picked, and each checked to be what it
+# should: the title's executable, a valid hle.toml, AMD's DLLs signed by AMD), Output (what the start
+# prints, as it prints it; it opens no console window) and Tuning (the presets' measured switches by
+# what they do, each the preset's unless set by hand).
 # Every choice is a switch of scripts\play.ps1 (docs/tuning.md says what each one measured): the
 # window only keeps them and starts play.ps1 with them. They take effect at the start, as each
-# changes how the title starts, but for the window mode (Alt+Enter or F11 in game) and the numbers
-# panel (F3). Nothing is downloaded but AMD's DLLs, and only when asked (Get AMD's DLLs: Paths, or
-# Start with FSR and none found).
+# changes how the title starts, but for the window mode (Alt+Enter or F11 in game) and the resource
+# counter with the numbers panel (F3). Nothing is downloaded but AMD's DLLs, and only when asked
+# (Get AMD's DLLs: Paths, or Start with FSR and none found).
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [string]$Settings = '',
@@ -96,6 +97,82 @@ $options = [ordered]@{
     F32Denorm     = @(@('title', 'as translated (the default)'), @('ftz', 'flushed to zero'), @('preserve', 'preserved'))
     HdrClamp      = @(@('off', 'off (the default)'), @('on', 'on'))
     LdsBounds     = @(@('off', 'off (the default)'), @('on', 'on'))
+    # The resource counter (Graphics): F3 shows and hides it in game.
+    Counter       = @(@('remembered', 'as F3 last left it'), @('on', 'shown at the start'), @('hidden', 'hidden: F3 shows it'), @('off', 'off: F3 does nothing'))
+    CounterCorner = @(@('top-left', 'top left'), @('top-right', 'top right'), @('bottom-left', 'bottom left'), @('bottom-right', 'bottom right'))
+    CounterSize   = @(@('1', 'normal'), @('0.8', 'small'), @('1.25', 'large'), @('1.5', 'larger'), @('2', 'largest'))
+    CounterStyle  = @(@('card', 'on a dark card, with the graph'), @('card-nograph', 'on a dark card, no graph'),
+        @('text', 'text and graph only'), @('text-nograph', 'text only'))
+    # Tuning: each first value is the preset's, which the start then does not name ($tuning).
+    TuneSkipWcBack    = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneCcd           = @(@('preset', "the preset's"), @('near', 'near the game'), @('far', 'all on the other CCD'), @('off', 'off: as Windows puts them'))
+    TuneConstants     = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneJournal       = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneHeapPass      = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneGuardLock     = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneDescriptors   = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneHighBuffers   = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneSyncInPlace   = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneTranslators   = @(@('preset', "the preset's"), @('2', '2'), @('4', '4'), @('6', '6'), @('8', '8'), @('12', '12'))
+    TuneTitlePriority = @(@('preset', "the preset's"), @('on', 'below normal'), @('off', 'as the game sets them'))
+    TuneJoinParts     = @(@('preset', "the preset's"), @('1', '1 (none joined)'), @('4', '4'), @('8', '8'), @('16', '16'), @('32', '32'))
+    TuneRelay         = @(@('preset', "the preset's"), @('2', 'two stages'), @('1', 'one stage: waits for all'), @('0', 'off'))
+    TunePresentPace   = @(@('off', 'off (the default)'), @('on', 'on'))
+    TuneSoftViews     = @(@('preset', "the preset's"), @('copies', 'on'), @('verify', 'on, checked (slower)'), @('off', 'off'))
+    TuneSections      = @(@('preset', "the preset's"), @('128', '128 MB'), @('256', '256 MB'), @('512', '512 MB'), @('off', 'off: one block'))
+    TuneInPlace       = @(@('preset', "the preset's"), @('768', '768 MB'), @('1536', '1536 MB'), @('3072', '3072 MB'), @('4096', '4096 MB'))
+    TuneCardBuffers   = @(@('preset', "the preset's"), @('512', '512 MB'), @('1024', '1024 MB'), @('1536', '1536 MB'), @('2048', '2048 MB'), @('4096', '4096 MB'))
+    TuneWindowsBar    = @(@('preset', "the preset's"), @('off', 'off'), @('2048', 'up to 2048 MB'), @('4096', 'up to 4096 MB'), @('6144', 'up to 6144 MB'))
+    TunePreludePool   = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneChunkTrim     = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneListLazy      = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneWindowPool    = @(@('off', 'off (the default)'), @('256', '256 MB'), @('1024', '1024 MB'), @('4096', '4096 MB'))
+    TuneTextureTurn   = @(@('preset', "the preset's"), @('8', 'every 8th frame'), @('16', 'every 16th'), @('32', 'every 32nd'), @('64', 'every 64th'), @('128', 'every 128th'))
+    TuneKeepShown     = @(@('preset', "the preset's"), @('2', 'the old one, any kind'), @('1', 'the old one, same kind'), @('0', 'nothing'))
+    TuneShowAfter     = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneMeshOneDim    = @(@('preset', "the preset's"), @('on', 'on'), @('off', 'off'))
+    TuneNullCopied    = @(@('off', 'off (the default)'), @('on', 'on'))
+}
+# The Tuning page: the presets' measured switches by what they do (docs/tuning.md), in three groups.
+# Vars: the settings a value sets (on is 1, off is 0, any other value as it is; the first value sets
+# nothing). By: what each preset has, as the first value shows it (Get-TuneShown): RX7900XTX,
+# Tuned, Safe, base; a scriptblock for what -Tuned sizes to this PC.
+$tuneGroups = [ordered]@{
+    speed  = 'Speed: the thread that submits to the card'
+    memory = 'Memory: RAM and the card'
+    view   = 'Textures and the picture'
+}
+$tuning = [ordered]@{
+    TuneSkipWcBack    = @{ Group = 'speed'; Name = 'Skip reading back CPU-only buffers'; Hint = 'The biggest gain: frames -22.9 %.'; Vars = @('HLE_SKIP_WC_BACK'); By = @('on', 'on', 'off', 'off') }
+    TuneCcd           = @{ Group = 'speed'; Name = 'Threads on two-CCD Ryzens'; Hint = 'Near: driving -14.8 % on a 5900X.'; Vars = @('HLE_CCD'); By = @('near', 'near', 'off', 'off') }
+    TuneConstants     = @{ Group = 'speed'; Name = 'Constants read in place'; Hint = 'Changed: shaders translated again.'; Vars = @('HLE_PORT_CONSTANTS', 'HLE_PORT_CBV'); By = @('on', 'on', 'off', 'off') }
+    TuneJournal       = @{ Group = 'speed'; Name = 'Heap records at submit time'; Hint = 'Frames -6.2 % with 8 translators.'; Vars = @('HLE_PORT_JOURNAL'); By = @('on', 'on', 'off', 'off') }
+    TuneHeapPass      = @{ Group = 'speed'; Name = 'Heap pass shared and early'; Hint = 'Frames -1.3 ms, more even.'; Vars = @('HLE_HEAP_PASS_WIDE', 'HLE_HEAP_PASS_EARLY'); By = @('on', 'on', 'off', 'off') }
+    TuneGuardLock     = @{ Group = 'speed'; Name = 'Shared lock of the guards'; Hint = 'Lock waits 26.4 -> 4.0 ms a frame.'; Vars = @('HLE_PORT_GUARD'); By = @('on', 'on', 'off', 'off') }
+    TuneDescriptors   = @{ Group = 'speed'; Name = 'Descriptor writes told'; Hint = 'Heap records 27.9 -> 19.3 ms.'; Vars = @('HLE_PORT_DESCRIPTORS'); By = @('on', 'on', 'off', 'off') }
+    TuneHighBuffers   = @{ Group = 'speed'; Name = 'Buffers above 4 GiB in place'; Hint = 'Snapshots 4.5 -> 2.6 ms a frame.'; Vars = @('HLE_PORT_BUFFERS'); By = @('on', 'on', 'off', 'off') }
+    TuneSyncInPlace   = @{ Group = 'speed'; Name = 'Records compared in place'; Hint = 'Reading them 4.6 -> 3.3 ms a frame.'; Vars = @('HLE_SYNC_IN_PLACE'); By = @('on', 'on', 'off', 'off') }
+    TuneTranslators   = @{ Group = 'speed'; Name = 'Threads translating lists'; Hint = '8 against 4: frames -1 to -3 %.'; Vars = @('HLE_THIN_THREADS')
+        By = @('8', { $n = (Get-PcInfo).Threads; $(if ($n -ge 24) { '8' } elseif ($n -ge 16) { '4' } elseif ($n -ge 12) { '3' } elseif ($n -ge 8) { '2' } else { '1' }) }, 'none', '8') }
+    TuneTitlePriority = @{ Group = 'speed'; Name = "The game's idle threads"; Hint = 'Below normal: they wait their turn.'; Vars = @('HLE_TITLE_PRIORITIES'); By = @('below normal', 'below normal', 'as set', 'as set') }
+    TuneJoinParts     = @{ Group = 'speed'; Name = 'Submissions joined into one'; Hint = 'Worth an A/B on your PC.'; Vars = @('HLE_JOIN_PARTS'); By = @('16', '16', '1', '8') }
+    TuneRelay         = @{ Group = 'speed'; Name = 'Card copies relayed back'; Hint = 'Off only after a DXGI device reset.'; Vars = @('HLE_RELAY'); By = @('two stages', 'two stages', 'two stages', 'two stages') }
+    TunePresentPace   = @{ Group = 'speed'; Name = 'Even frame pacing'; Hint = 'Evens uneven frame pairs. Not run in game.'; Vars = @('HLE_PRESENT_PACE'); By = $null }
+    TuneSoftViews     = @{ Group = 'memory'; Name = 'Page-mapping views on demand'; Hint = 'Driving: remapping 316 -> 118 ms/s.'; Vars = @('HLE_SOFT_VIEWS'); By = @('on', 'on', 'off', 'off') }
+    TuneSections      = @{ Group = 'memory'; Name = 'Page pool in sections'; Hint = 'Against slow remapping near the city.'; Vars = @('HLE_SECTION_MB'); By = @('256 MB', '256 MB', 'off', 'off') }
+    TuneInPlace       = @{ Group = 'memory'; Name = 'RAM locked for in-place memory'; Hint = 'Lower it if the PC pages (16 GB).'; Vars = @('HLE_INPLACE_MB')
+        By = @('3072 MB', { $gb = (Get-PcInfo).RamGB; $(if ($gb -ge 32) { '3072 MB' } elseif ($gb -ge 16) { '1536 MB' } else { '768 MB' }) }, 'not used', 'not used') }
+    TuneCardBuffers   = @{ Group = 'memory'; Name = 'Buffer copies in card memory'; Hint = 'Too much on a 12 GB card fills it.'; Vars = @('HLE_CARD_BUFFERS_MB'); By = @('1536 MB', 'by the card', 'by the card', 'by the card') }
+    TuneWindowsBar    = @{ Group = 'memory'; Name = 'Windows in card memory (BAR)'; Hint = 'Less RAM, not speed; cards over 16 GB.'; Vars = @('HLE_WINDOWS_BAR_MB'); By = @('up to 6144 MB', 'up to 6144 MB', 'off', 'off') }
+    TunePreludePool   = @{ Group = 'memory'; Name = 'One pool of list preludes'; Hint = '-1.5 GB of memory; frames +1.6 %.'; Vars = @('HLE_PRELUDE_POOL'); By = @('on', 'on', 'off', 'off') }
+    TuneChunkTrim     = @{ Group = 'memory'; Name = 'Keep list memory in use'; Hint = 'The sweep 0.43 -> 0.10 ms a frame.'; Vars = @('HLE_CHUNK_TRIM_IDLE'); By = @('on', 'on', 'off', 'off') }
+    TuneListLazy      = @{ Group = 'memory'; Name = 'Host lists only while recording'; Hint = 'About 400 fewer host lists.'; Vars = @('HLE_LIST_LAZY'); By = @('on', 'on', 'off', 'off') }
+    TuneWindowPool    = @{ Group = 'memory'; Name = 'Reuse window buffers'; Hint = 'Not run in game.'; Vars = @('HLE_WINDOW_POOL_MB'); By = $null }
+    TuneTextureTurn   = @{ Group = 'view'; Name = 'Idle textures checked'; Hint = 'Hashed 17.3 -> 5.5 MB a frame at 32.'; Vars = @('HLE_TEXTURE_TURN'); By = @('every 32nd', 'every 32nd', 'every 8th', 'every 8th') }
+    TuneKeepShown     = @{ Group = 'view'; Name = 'While a new texture loads, show'; Hint = 'Against black or missing surfaces.'; Vars = @('HLE_KEEP_SHOWN'); By = @('any kind', 'any kind', 'same kind', 'any kind') }
+    TuneShowAfter     = @{ Group = 'view'; Name = 'Textures being paged shown later'; Hint = 'Shown a frame later, whole.'; Vars = @('HLE_SHOW_AFTER'); By = @('on', 'on', 'on', 'on') }
+    TuneMeshOneDim    = @{ Group = 'view'; Name = 'Terrain mesh fix'; Hint = 'Off: beaches and terrain can go black.'; Vars = @('HLE_MESH_ONE_DIM'); By = @('on', 'on', 'on', 'on') }
+    TuneNullCopied    = @{ Group = 'view'; Name = 'Empty views copied, not made'; Hint = 'Not run in game.'; Vars = @('HLE_NULL_COPIED'); By = $null }
 }
 # The Engine page's switches that are part of the shaders' translations: changed, the shaders are
 # translated again at the next start (their key changes), and the pipelines made again.
@@ -165,6 +242,38 @@ $help = @{
     F32Denorm     = "How the translated shaders treat 32-bit floats too small for their normal form (HLE_F32_DENORM): as translated (nothing set, as before), flushed to zero, or preserved. Part of the translations: changed, the shaders are translated again at the next start (a few minutes) and the pipelines made again."
     HdrClamp      = "A pixel shader's float colour outputs held in [-65024, 65024], and a NaN made 0 (HLE_HDR_CLAMP), after the NaN guard that is always on: against white or black dots from values past what a 16-bit float target holds. Part of the translations (see Float denormals). Not measured in game."
     LdsBounds     = "A shader's reads of its shared memory past what its header declares read 0, and its writes there are skipped (HLE_LDS_BOUNDS): against a shader that strays and writes over its neighbours' data. Part of the translations (see Float denormals). Never tried in game."
+    Counter       = 'A small counter on the picture with frames a second, the 1 % low, frame time and a graph of the last frames, the card busy, its memory, the processor, the RAM and pipelines being made (HLE_HUD). F3 shows and hides it in game, and the next start remembers it (%LOCALAPPDATA%\hle\hud.txt). Shown at the start: always shown first. Hidden: F3 shows it. Off: not drawn at all, F3 does nothing. In both builds; it costs a copy and a draw a frame (well under a millisecond).'
+    CounterCorner = 'The corner of the picture the counter sits in (HLE_HUD_CORNER). In the diag build, with the numbers panel shown, a counter at the top left goes below it.'
+    CounterSize   = "The counter's size (HLE_HUD_SIZE), on top of its own scaling with the picture's height (1080 lines: normal)."
+    CounterStyle  = 'On a dark card: the numbers on a dark, rounded card, readable over any scene. Text only: the numbers with a thin dark rim and nothing behind them (HLE_HUD_CARD=0). Without the graph of the last frames: HLE_HUD_GRAPH=0.'
+    TuneSkipWcBack    = "What shaders write to the game's write-combined memory (written by its CPU, never read back) is not fetched back from the card, for buffers of 1 MiB and more (HLE_SKIP_WC_BACK). In-run A/B, 12 pairs: frames 70.1 -> 54.4 ms (-22.9 % median), the submitting thread 55.2 -> 35.8 ms; drives without errors or defects. The biggest single gain. Off only to look for a picture defect."
+    TuneCcd           = "On a processor with two core complexes (a Ryzen 9 with 12 or 16 cores), where our threads run (HLE_CCD). Near: the submitting thread and its helpers beside the game's threads, only the list translators on the other complex. All on the other CCD (far): all of ours away from the game. Measured on a 5900X: far against off -3.3 % (17 of 18 pairs); near against far -1.5 % standing (p90 -6.6 %) and -14.8 % driving (p90 -13.7 %). Nothing changes on one complex, an X3D or a CPU with two kinds of cores."
+    TuneConstants     = "Renderer ports 1 and 5 (HLE_PORT_CONSTANTS, HLE_PORT_CBV): the game's 174 MB ring of constants read and written by the card where it is, and constant buffers read in place. The submitting thread 76-78 -> 60-63 ms a frame (two runs each). Part of the translations: changed, the shaders are translated again at the next start (a few minutes) and the pipelines made again."
+    TuneJournal       = "Renderer port 7 (HLE_PORT_JOURNAL): a round of the heaps' records is asked for when the game submits, so it runs while the submission waits in line. In-run A/B with eight list translators, 10 pairs standing: the submitting thread's wait for the records 6.6 -> 2.4 ms a frame, frames 49.1 -> 46.1 ms (-6.2 %). With four translators it was neutral."
+    TuneHeapPass      = "The once-a-frame pass over the heap's buffer views done by the threads that look at them, and most of the next frame's begun when the game's present ends (HLE_HEAP_PASS_WIDE and HLE_HEAP_PASS_EARLY). In-run A/B standing, 9 pairs: frames 44.65 -> 43.2 ms (8 of 9 lower), frame-to-frame unevenness -5.6 ms. Off in Safe."
+    TuneGuardLock     = "Renderer port 6 (HLE_PORT_GUARD): the guards' lock shared, each block changed under its own claim, so the game's write faults and the refreshes no longer queue behind one another. In-run A/B: all threads' waits for the lock 26.4 -> 4.0 ms a frame, frames -2.6 % (6 of 7)."
+    TuneDescriptors   = "Renderer port 2 (HLE_PORT_DESCRIPTORS): the game's six descriptor stores tell which slots of its view heap they wrote, in place of the whole heap being asked every round. In-run A/B: the heaps' records 27.9 -> 19.3 ms a frame, the submitting thread 55.2 -> 50.9 ms, frames -1.5 % (6 of 7)."
+    TuneHighBuffers   = "Renderer port 1 also for the game's buffers above 4 GiB that lie in one stretch (about 80 small ones, 15 MB; HLE_PORT_BUFFERS). The submitting thread's snapshots 4.5 -> 2.6 ms a frame, 10 MB a frame less compared (four runs)."
+    TuneSyncInPlace   = "The heaps' descriptor records read where they are and compared with AVX2, in place of a copy of each changed page first (HLE_SYNC_IN_PLACE). In-run A/B, 19 pairs: reading and comparing 4.6 -> 3.3 ms a frame, lower in every pair; frames within the noise."
+    TuneTranslators   = "Our threads that translate the game's command lists (HLE_THIN_THREADS). Tuned sizes them to the processor: 8 from 24 logical processors, 4 from 16, 3 from 12, 2 from 8. On 24 with near: eight against four, frames -0.8 % and -3.4 %, p90 -7 % and -9 %. On 16, more than 4 starved the game's own threads. Safe translates on one thread (none of these)."
+    TuneTitlePriority = "The game's idle threads (those it asks to run at the lowest priorities) at below normal (HLE_TITLE_PRIORITIES): on 16 threads there are not enough processors for them to wait their turn. Measured on an older line for 20 fps on a 7800X3D; not measured alone here."
+    TuneJoinParts     = "How many of the game's submissions go to the card as one (HLE_JOIN_PARTS): fewer calls to the card, a little later. Tuned 16, the base line 8, Safe 1. Measured on an older line; docs/tuning.md calls it worth an A/B on another PC."
+    TuneRelay         = "How the card's copies of the game's memory come back (HLE_RELAY). Two stages: a submission waits only for the work that writes what it reads (the walls of the first room drawn in every run with it). One stage: it waits for everything in the air. Off: only if a DXGI device reset appears (docs/tuning.md, When something is wrong)."
+    TunePresentPace   = "Even presents (HLE_PRESENT_PACE): the present waits until 92 % of the recent mean time between presents has passed, at most 15 ms, never under 20 ms (videos, menus). The world's frames come in uneven pairs (31 then 45 ms in most of our runs). Written here, not run in game yet: an A/B to try."
+    TuneSoftViews     = "The views of the game's page-mapping copies kept in our books and mapped only when touched (HLE_SOFT_VIEWS), in place of a map and an unmap call a page. Two drives: remapping 316 -> 118 ms a second, p99 457 -> 271 ms, time in frames of 250 ms or more 13.3 -> 5.4 %; the median the same. Driving only. Checked: mapped as before and compared (slower, to look for a defect)."
+    TuneSections      = "The game's 6.1 GB page pool made of sections instead of one block (HLE_SECTION_MB): Windows walks one list of a section's views under one lock at every map and unmap. Five drives: without it the game's remapping turned 5-15 times slower near the city (one call held 3.2 s, cars without textures); with 256 MB, no slow period. Frames the same."
+    TuneInPlace       = "How much of the PC's memory may be locked for windows of the game's memory used in place (HLE_INPLACE_MB; Tuned turns in-place on). 3072 MB measured with 32 GB of RAM; Tuned takes 1536 with 16-31 GB and 768 under 16 (not measured). Lower it if the PC pages. The base line and Safe do not use in-place memory."
+    TuneCardBuffers   = "The most card memory for copies of the game's buffers that shaders write (HLE_CARD_BUFFERS_MB). RX7900XTX: 1536 MB. Otherwise the build sizes it by the card's budget: 512 MB up to 12 GiB, 2048 MB for 16 and 20 GB cards, a quarter of the budget from 20 GiB. Forcing much on a 12 GB card can fill its memory."
+    TuneWindowsBar    = "The windows (1 MiB copies of the game's memory the card reads) in card memory the CPU maps (resizable BAR), up to this much (HLE_WINDOWS_BAR_MB), none under a card budget of 17 GiB. Drives: the PC's memory pinned for the card 7.7-10.2 -> 4.0-5.3 GB, free RAM at the world's load 0.9-2.0 -> 5.2 GB; frames within the noise. Memory, not speed."
+    TunePreludePool   = "One pool of list preludes shared by all lists, handed back when their submission is done, in place of a command allocator (about 1.5 MB, never given back) for each list (HLE_PRELUDE_POOL). Write-combined memory 13.93 -> 12.43 GB; frames +1.6 % (within the 2 % kept). Memory, not speed."
+    TuneChunkTrim     = "With the PC's memory short (under 3 GB free), the once-a-second sweep lets go only of the list memory no list took since the last sweep, not of all of it (HLE_CHUNK_TRIM_IDLE). In-run A/B, 10 pairs: the sweep 0.43 -> 0.10 ms a frame, its longest call 19-28 -> 5-12 ms, frames -0.35 ms (8 of 10)."
+    TuneListLazy      = "Lists of ours hold a host list only while they record (HLE_LIST_LAZY): about 400 fewer host lists alive, 1-2 MB of the driver's memory each. Frames not compared in a drive yet."
+    TuneWindowPool    = "The buffer of a window of the game's memory that goes is kept, and the next window of the same kind and size takes it instead of a new one being made (HLE_WINDOW_POOL_MB, at most 4096). Written here, not run in game yet."
+    TuneTextureTurn   = "How often a texture the guard saw unwritten is hashed to check it did not change behind it (HLE_TEXTURE_TURN); hot textures and videos keep every 8th frame. In-run A/B with every 32nd, 11 pairs standing: hashed 17.3 -> 5.5 MB a frame, the submitting thread -1.4 ms, frames -1.1 % (8 of 11). Driving not measured."
+    TuneKeepShown     = "What a slot given another texture shows until the new one is made and uploaded (HLE_KEEP_SHOWN). Any kind: the old texture of the same dimension. Same kind: only one of the same kind is kept, others read zeros. Measured once driving: with any kind no grey or missing textures; with same kind a flicker on the road and a car without textures. Nothing: zeros, then a neutral texture."
+    TuneShowAfter     = 'A texture new to a slot is shown only once the submission with its upload has finished, a frame later, instead of half-made (HLE_SHOW_AFTER). In every preset.'
+    TuneMeshOneDim    = "An indirect mesh draw runs its first count alone, as the console does (HLE_MESH_ONE_DIM): the game's terrain stores its counts as (n, 0, 0), which otherwise ran nothing and beaches and terrain could be shaded black. In every preset."
+    TuneNullCopied    = 'The two plain empty views made once and copied where one is wanted, not made in each slot (HLE_NULL_COPIED). Written here, not run in game yet.'
 }
 
 # What this PC is, asked once: the cards, the processor, the RAM, the screen's size and the preset
@@ -402,6 +511,18 @@ function Resolve-Preset($S) {
     (Get-PcInfo).Preset
 }
 
+# What the preset in use has for a Tuning switch, as its first value shows it ('' when no preset
+# sets it).
+function Get-TuneShown([string]$Key, [string]$Preset) {
+    $by = $tuning[$Key].By
+    if (-not $by) { return '' }
+    $i = [array]::IndexOf(@('RX7900XTX', 'Tuned', 'Safe', 'base'), $Preset)
+    if ($i -lt 0) { $i = 1 }
+    $v = $by[$i]
+    if ($v -is [scriptblock]) { $v = & $v }
+    [string]$v
+}
+
 function Get-Default {
     $s = [ordered]@{}
     foreach ($k in $options.Keys) { $s[$k] = $options[$k][0][0] }
@@ -493,6 +614,19 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     }
     if ($S.MipDrop -ne '0') { $more.HLE_TEXTURE_MIP_DROP = $S.MipDrop }
     if ($S.F32Denorm -ne 'title') { $more.HLE_F32_DENORM = $S.F32Denorm }
+    # The resource counter: each named only away from its own default.
+    switch ($S.Counter) { 'on' { $more.HLE_HUD = '1' } 'hidden' { $more.HLE_HUD = 'hidden' } 'off' { $more.HLE_HUD = '0' } }
+    if ($S.CounterCorner -ne 'top-left') { $more.HLE_HUD_CORNER = $S.CounterCorner }
+    if ($S.CounterSize -ne '1') { $more.HLE_HUD_SIZE = $S.CounterSize }
+    if ($S.CounterStyle -like 'text*') { $more.HLE_HUD_CARD = '0' }
+    if ($S.CounterStyle -like '*-nograph') { $more.HLE_HUD_GRAPH = '0' }
+    # Tuning: each switch named only away from its first value (play.ps1 puts -More over the preset's).
+    foreach ($k in $tuning.Keys) {
+        $v = [string]$S[$k]
+        if ($v -eq $options[$k][0][0]) { continue }
+        $value = $(if ($v -eq 'on') { '1' } elseif ($v -eq 'off') { '0' } else { $v })
+        foreach ($name in $tuning[$k].Vars) { $more[$name] = $value }
+    }
     foreach ($pair in ($S.More -split ';' | Where-Object { $_.Trim() })) {
         $k, $v = $pair -split '=', 2
         if ($null -ne $v -and $k.Trim()) { $more[$k.Trim()] = $v.Trim().Trim("'", '"') }
@@ -723,6 +857,11 @@ function Get-Warnings($S) {
     $math = @($translationKeys | Where-Object { $S[$_] -ne $options[$_][0][0] })
     if ($math.Count) { $w += "Engine, shader math changed: the shaders' key changes with it; the next start translates them again (a few minutes) and makes the pipelines again." }
     if ($S.MipDrop -ne '0') { $w += "Engine, textures $($S.MipDrop) level(s) less: blurrier textures, less of the card's memory." }
+    if ($S.TuneConstants -ne 'preset' -and $S.TuneConstants -ne (Get-TuneShown 'TuneConstants' (Resolve-Preset $S))) {
+        $w += "Tuning, constants read in place changed: part of the shaders' translations; the next start translates them again (a few minutes)."
+    }
+    $tuned = @($tuning.Keys | Where-Object { $S[$_] -ne $options[$_][0][0] })
+    if ($tuned.Count) { $w += "Tuning: $($tuned.Count) switch(es) set by hand over the preset's; its measured numbers no longer hold as they are." }
     $asked = (Get-PlayArgs $S $false).More
     $size = $(if ($asked -and $asked.HLE_OUTPUT) { $asked.HLE_OUTPUT } else { '' })
     if ($size -and $wideSizes -notcontains $size) {
@@ -1062,6 +1201,8 @@ $fonts = @{
 }
 $boxes = @{}
 $hints = @{}
+# What the first value of each Tuning switch shows: the preset's, with its value (Update-View).
+$tuneShown = @{}
 $facts = @{}
 $warmTiles = [ordered]@{}
 $pages = @()
@@ -1144,7 +1285,10 @@ $drawItem = {
     $brush.Dispose()
     $idle = $this.Tag -is [scriptblock] -and [bool](& $this.Tag)
     $area = [Drawing.Rectangle]::new($e.Bounds.X + 6, $e.Bounds.Y, $e.Bounds.Width - 8, $e.Bounds.Height)
-    [Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$this.Items[$e.Index], $this.Font, $area,
+    $text = [string]$this.Items[$e.Index]
+    # A Tuning switch's first value: the preset's, with what the preset in use has (Update-View).
+    if ($e.Index -eq 0 -and $tuneShown[$this.Name]) { $text = $tuneShown[$this.Name] }
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $text, $this.Font, $area,
         $(if ($idle -or $off) { $c.Muted } else { $c.Text }), [Windows.Forms.TextFormatFlags]'VerticalCenter, Left, EndEllipsis')
 }
 
@@ -1186,12 +1330,16 @@ function Set-Tip($Control, [string]$Key) {
 }
 
 # A choice in a card: its name, the box and, unless -NoHint, under it a short line of what it
-# does (52 high with the line, 34 without).
-function Add-Choice($Card, [int]$Y, [string]$Key, [string]$Text, [string]$Hint, [scriptblock]$Idle = $null, [switch]$NoHint) {
-    $name = New-Label $Card 16 ($Y + 4) 136 20 $Text $c.Muted
+# does (52 high with the line, 34 without). -NameWidth and -BoxWidth size the name and the box (the
+# box reaches the card's right edge by default); -HintRight puts the line right of the box, in one
+# row 30 high (the Tuning page's list).
+function Add-Choice($Card, [int]$Y, [string]$Key, [string]$Text, [string]$Hint, [scriptblock]$Idle = $null, [switch]$NoHint,
+    [int]$NameWidth = 136, [int]$BoxWidth = 0, [switch]$HintRight) {
+    $name = New-Label $Card 16 ($Y + 4) $NameWidth 20 $Text $c.Muted
+    $boxX = 20 + $NameWidth
     $box = New-Object Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; FlatStyle = 'Flat'; DrawMode = 'OwnerDrawFixed'
-        ItemHeight = 20; Location = [Drawing.Point]::new(156, $Y); Size = [Drawing.Size]::new($Card.Width - 172, 26)
-        BackColor = $c.Input; ForeColor = $c.Text; Font = $fonts.Body; Tag = $Idle
+        ItemHeight = 20; Location = [Drawing.Point]::new($boxX, $Y); Size = [Drawing.Size]::new($(if ($BoxWidth) { $BoxWidth } else { $Card.Width - $boxX - 16 }), 26)
+        BackColor = $c.Input; ForeColor = $c.Text; Font = $fonts.Body; Tag = $Idle; Name = $Key
     }
     foreach ($o in $options[$Key]) { [void]$box.Items.Add($o[1]) }
     $box.SelectedIndex = [math]::Max(0, [array]::IndexOf(@($options[$Key] | ForEach-Object { $_[0] }), [string]$s[$Key]))
@@ -1230,7 +1378,9 @@ function Add-Choice($Card, [int]$Y, [string]$Key, [string]$Text, [string]$Hint, 
     $field.BringToFront()
     Set-Tip $fieldText $Key
     $fixedFields[$Key] = @{ Field = $field; Text = $fieldText }
-    if (-not $NoHint) { $hints[$Key] = New-Label $Card 156 ($Y + 29) ($Card.Width - 172) 18 $Hint $c.Muted $fonts.Small }
+    # (Right of the box, it leaves room for the list's scroll bar.)
+    if ($HintRight) { $hints[$Key] = New-Label $Card ($box.Right + 14) ($Y + 5) ($Card.Width - $box.Right - 50) 18 $Hint $c.Muted $fonts.Small }
+    elseif (-not $NoHint) { $hints[$Key] = New-Label $Card $boxX ($Y + 29) ($Card.Width - $boxX - 16) 18 $Hint $c.Muted $fonts.Small }
 }
 
 # A path in a card: its name, the box, Browse and Auto, and under it what the check of the path
@@ -1424,6 +1574,12 @@ function Update-View {
     $hints['FrameGen'].ForeColor = $(if ($S.FrameGen -eq 'on' -and $S.Fsr -eq 'off' -and -not $smaller) { $c.Warn } else { $c.Muted })
     $hints['RenderScale'].Text = $(if ($smaller) { 'Not used on the smaller model.' } elseif ($S.Fsr -eq 'off') { "The title's own upscaler; tried at 1.0 only." } else { 'Not used with FSR.' })
     foreach ($k in 'FsrVersion', 'FrameGen', 'RenderScale') { $boxes[$k].Invalidate() }
+    # Tuning: each first value with what the preset in use has.
+    foreach ($k in $tuning.Keys) {
+        $has = Get-TuneShown $k $preset
+        $first = $(if ($has) { "the preset's: $has" } else { [string]$boxes[$k].Items[0] })
+        if ($tuneShown[$k] -ne $first) { $tuneShown[$k] = $first; $boxes[$k].Invalidate() }
+    }
     # Paths: what each check found, coloured by it.
     $from = @{ Exe = $exe.From; Config = 'HLE_CONFIG or this folder'; FidelityFX = $ffx.From }
     foreach ($pair in @(@('Exe', $exeCheck), @('Config', $configCheck), @('FidelityFX', $ffxCheck))) {
@@ -1464,7 +1620,7 @@ function Set-Locked([bool]$On) {
             $b.Enabled = -not $On
             $f = $fixedFields[$k]
             if ($f) {
-                $f.Text.Text = [string]$b.Text
+                $f.Text.Text = $(if ($b.SelectedIndex -eq 0 -and $tuneShown[$k]) { $tuneShown[$k] } else { [string]$b.Text })
                 $f.Field.Visible = $On
                 $b.Visible = -not $On
                 if ($arrows[$k]) { $arrows[$k].Visible = -not $On }
@@ -1973,7 +2129,7 @@ try {
     # The top: the name and the tabs.
     $null = New-Label $form 22 12 300 32 'hle-d3d12-amd' $c.Text $fonts.Title
     $null = New-Label $form 24 44 600 18 'Start the title, its graphics and where its files are. Hover anything for what it does.' $c.Muted $fonts.Small
-    $names = @('Play', 'Graphics', 'Engine', 'Memory', 'Paths', 'Output')
+    $names = @('Play', 'Graphics', 'Engine', 'Memory', 'Paths', 'Output', 'Tuning')
     for ($i = 0; $i -lt $names.Count; $i++) {
         $t = New-Object Windows.Forms.Label -Property @{ Text = $names[$i]; Font = $fonts.Tab; TextAlign = 'MiddleCenter'; Tag = $i
             Location = [Drawing.Point]::new(24 + 116 * $i, 68); Size = [Drawing.Size]::new(112, 32); BackColor = $c.Back; ForeColor = $c.Muted
@@ -2027,7 +2183,7 @@ try {
     }
     $go.Controls.Add($preview)
     $warnings = New-Label $go 16 256 382 84 '' $c.Warn $fonts.Small
-    $null = New-Label $go 16 344 382 34 'In game: Alt+Enter or F11 switch fullscreen and a window; F3 the numbers panel (diag build, Graphics).' $c.Muted $fonts.Small
+    $null = New-Label $go 16 344 382 34 'In game: Alt+Enter or F11 switch fullscreen and a window; F3 shows and hides the resource counter (Graphics).' $c.Muted $fonts.Small
     $startButton = New-Button $go 16 386 382 52 'Start' $true
     $listButton = New-Button $go 16 446 186 30 'All settings'
     $logsButton = New-Button $go 212 446 186 30 'Logs'
@@ -2035,22 +2191,28 @@ try {
     $tips.SetToolTip($listButton, "Every setting play.ps1 would start with (play.ps1 -List): the preset's and these.")
     $tips.SetToolTip($logsButton, "Opens $logs, where a start's output is kept with Log file on (Paths).")
 
-    # Graphics: the console model and the picture, AMD FidelityFX, ray tracing.
+    # Graphics: the console model and the picture, AMD FidelityFX, ray tracing, the resource counter.
     $picture = New-Card $pages[1] 0 0 414 368 'Picture'
     Add-Choice $picture 44 'Console' 'Console model' ''
     Add-Choice $picture 96 'Output' 'Resolution' ''
     Add-Choice $picture 148 'RenderScale' 'Render scale' '' { $script:s.Fsr -ne 'off' -or $script:s.Console -eq 'series-s' }
     Add-Choice $picture 200 'Window' 'Window *' 'Alt+Enter or F11 switch it in game.'
     Add-Choice $picture 252 'Fps' 'Menus and videos' 'Light frames; the world stays at 30.'
-    Add-Choice $picture 304 'Panel' 'Numbers panel *' 'F3 in game; diag build only.'
+    Add-Choice $picture 304 'Panel' 'Numbers panel *' 'F3 with the counter; diag build only.'
     $ffxCard = New-Card $pages[1] 438 0 414 212 'AMD FidelityFX'
     Add-Choice $ffxCard 44 'Fsr' 'Upscaling' ''
     Add-Choice $ffxCard 96 'FsrVersion' 'FSR version' 'Their pick on an RX 7000 card: 4.1.2.' { $script:s.Fsr -eq 'off' }
     Add-Choice $ffxCard 148 'FrameGen' 'Frame generation' '' { $script:s.Fsr -eq 'off' -and $script:s.Console -ne 'series-s' }
-    $rt = New-Card $pages[1] 438 224 414 104 'Ray tracing'
-    Add-Choice $rt 44 'RayTracing' 'Ray tracing' 'Lit interiors; about a third slower.'
-    $null = New-Label $pages[1] 0 380 852 36 ('* also in game. The rest takes effect at the next start. Hover a choice for what it does and what it ' +
-        'measured (docs/tuning.md).') $c.Muted $fonts.Small
+    $rt = New-Card $pages[1] 438 224 414 80 'Ray tracing'
+    Add-Choice $rt 44 'RayTracing' 'Ray tracing' '' -NoHint
+    $counterCard = New-Card $pages[1] 438 316 414 182 'Resource counter *'
+    Add-Choice $counterCard 44 'Counter' 'At the start' '' -NoHint
+    Add-Choice $counterCard 78 'CounterCorner' 'Corner' '' -NoHint
+    Add-Choice $counterCard 112 'CounterSize' 'Size' '' -NoHint
+    Add-Choice $counterCard 146 'CounterStyle' 'Look' '' -NoHint
+    $tips.SetToolTip($counterCard.Controls[0], $help.Counter)
+    $null = New-Label $pages[1] 0 380 414 60 ('* also in game: F3 shows and hides the counter, Alt+Enter or F11 switch the window. The rest takes effect at the ' +
+        'next start. Hover a choice for what it does and what it measured (docs/tuning.md).') $c.Muted $fonts.Small
 
     # Engine: how pipelines and shaders are made and kept, textures, the shaders' float math, and
     # the caches.
@@ -2082,6 +2244,34 @@ try {
     Add-Choice $mathCard 96 'HdrClamp' 'Colour clamp' 'Against white or black dots.'
     Add-Choice $mathCard 148 'LdsBounds' 'Shared memory' 'Reads past its end read 0. Never tried.'
     $null = New-Label $mathCard 16 200 382 18 'Hover a choice for what it does and what it measured.' $c.Muted $fonts.Small
+
+    # Tuning: the presets' measured switches by what they do, in a list that scrolls; each first
+    # value is the preset's and shows what the preset in use has.
+    $tuneCard = New-Card $pages[6] 0 0 852 498 "Tuning: the presets' switches, by what they do"
+    $null = New-Label $tuneCard 16 36 820 18 ("Each starts as the preset's (its value shown); set by hand, it goes over the preset, and More (Paths) over both. " +
+        'Hover a switch for what it does and what it measured.') $c.Muted $fonts.Small
+    $tuneList = New-Object Windows.Forms.Panel -Property @{ Location = [Drawing.Point]::new(0, 60); Size = [Drawing.Size]::new(852, 438); BackColor = $c.Card
+        AutoScroll = $true; AutoScrollMargin = [Drawing.Size]::new(0, 8)
+    }
+    $tuneList.Add_HandleCreated({ try { [void][HleStart.Win]::SetWindowTheme($this.Handle, 'DarkMode_Explorer', $null) } catch { } })
+    $tuneCard.Controls.Add($tuneList)
+    $y = 4
+    foreach ($g in $tuneGroups.Keys) {
+        $null = New-Label $tuneList 16 $y 780 22 $tuneGroups[$g] $c.Text $fonts.Head
+        $y += 30
+        foreach ($k in @($tuning.Keys | Where-Object { $tuning[$_].Group -eq $g })) {
+            Add-Choice $tuneList $y $k $tuning[$k].Name $tuning[$k].Hint -NameWidth 236 -BoxWidth 200 -HintRight
+            # The wheel over a closed box scrolls the list, not the box's value.
+            $boxes[$k].Add_MouseWheel({
+                    if ($this.DroppedDown) { return }
+                    $_.Handled = $true
+                    $list = $this.Parent
+                    $list.AutoScrollPosition = [Drawing.Point]::new(0, [math]::Max(0, -$list.AutoScrollPosition.Y - $_.Delta))
+                })
+            $y += 32
+        }
+        $y += 12
+    }
 
     # Memory: the page file this PC wants, estimated and measured, and setting it.
     $pf = New-Card $pages[3] 0 0 414 498 'Page file'
@@ -2239,6 +2429,8 @@ try {
         $ffx = Find-FidelityFX $s
         Write-Output "AMD's DLLs: $(if ($ffx.Path) { "$($ffx.Path) ($($ffx.From))" } else { 'not found' })"
         foreach ($w in @(Get-Warnings $s)) { Write-Output "warning: $w" }
+        Write-Output "tuning: $($tuning.Count) switches; $((@($tuning.Keys) | Select-Object -First 4 | ForEach-Object { "$($tuning[$_].Name) = $(if ($boxes[$_].SelectedIndex -eq 0) { $tuneShown[$_] } else { $boxes[$_].Text })" }) -join '; ')"
+        Write-Output "tuning list: $($tuneList.DisplayRectangle.Height) px high in $($tuneList.ClientSize.Height), $($tuneList.ClientSize.Width) wide; horizontal bar: $($tuneList.HorizontalScroll.Visible)"
         $form.Dispose()
         exit 0
     }
