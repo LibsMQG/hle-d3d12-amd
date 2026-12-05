@@ -2357,6 +2357,9 @@ impl HostHeap {
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
                 continue;
             };
+            if !self.sampler && sampler_in_views(&view, "a slot made again") {
+                continue;
+            }
             if let Some(kept) = make(&view, self.at(slot)) {
                 self.put(slot);
                 self.keep(slot, kept);
@@ -3050,7 +3053,13 @@ impl HostHeap {
     /// Makes slot `index` (a dynamic one) from `view`; a null view if the
     /// host cannot.
     pub(crate) fn make_at(&self, index: u32, view: &View) {
-        let kept = make_twinned(view, self.at(index), self.twin(index));
+        // (A sampler's record in a heap of views: a null view there,
+        // [`sampler_in_views`].)
+        let kept = if !self.sampler && sampler_in_views(view, "a slot made for a draw") {
+            None
+        } else {
+            make_twinned(view, self.at(index), self.twin(index))
+        };
         if kept.is_none() {
             null_for(view, self.at(index));
         }
@@ -3086,6 +3095,11 @@ impl HostHeap {
                 let at = 2 * views.made.len() as u32;
                 // (A constant buffer's bytes are copied for each draw.)
                 if at >= ListViews::SLOTS || matches!(view, View::Constant(..)) {
+                    return None;
+                }
+                // (Not kept so: `make_at` gives its slot a null view,
+                // [`sampler_in_views`].)
+                if sampler_in_views(&view, "a list's views") {
                     return None;
                 }
                 let twin = twinned(&view);
@@ -3629,7 +3643,9 @@ impl HostHeap {
             }
             self.quick_is(index, 0);
             self.made.set(index, if later { 0 } else { key });
-            let kept = if later {
+            // (A sampler's record in a heap of views is not made: a null
+            // view below, [`sampler_in_views`].)
+            let kept = if later || (!self.sampler && sampler_in_views(&view, "a title slot mirrored")) {
                 None
             } else {
                 make_twinned(&view, self.at(index), self.twin(index))
@@ -4539,6 +4555,30 @@ fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
 /// ([`raw_twins`]; a constant buffer's is the same view again, other views
 /// have none).
+/// Whether `view`, about to be made in a slot of a heap of views (`place`:
+/// on which path), is a sampler's record; said in the log the first 16
+/// times, then at each doubling.
+///
+/// The title's heap of views is memory of its own, and a slot of it can
+/// hold a sampler's record (left from an earlier use of that memory, or put
+/// there: not known); nothing but the record says its kind. D3D12 allows
+/// `CreateSampler` only in a sampler heap: made in a heap of views, AMD's
+/// driver was seen to write the sampler's state over the entry the next
+/// copy of that slot follows, and fault in that copy. A sampler is never
+/// read through a heap of views, so such a slot gets a null view and
+/// nothing drawn changes.
+fn sampler_in_views(view: &View, place: &'static str) -> bool {
+    if !matches!(view, View::Sampler(_) | View::ConsoleSampler(_)) {
+        return false;
+    }
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seen = SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if seen <= 16 || seen.is_power_of_two() {
+        tracing::warn!(seen, place, "a sampler's record in a heap of views: a null view there");
+    }
+    true
+}
+
 fn make_twinned(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
