@@ -174,7 +174,7 @@ impl Pack {
         record.extend_from_slice(&check(entry));
         record.extend_from_slice(entry);
         let mut appender = self.appender.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = self.lock.lock() {
+        if let Err(e) = lock_file(&self.lock) {
             tracing::debug!(error = %e, "the translations' pack not locked: the record is not written");
             return;
         }
@@ -182,7 +182,7 @@ impl Pack {
             appender.write_all(&record)?;
             Ok(start)
         });
-        let _ = self.lock.unlock();
+        unlock_file(&self.lock);
         drop(appender);
         match written {
             Ok(start) => {
@@ -199,6 +199,28 @@ impl Pack {
     pub(super) fn len(&self) -> usize {
         self.index.read().unwrap_or_else(|e| e.into_inner()).len()
     }
+}
+
+/// Takes `file`'s whole-file lock between processes, waiting for it
+/// (`LockFileEx`; `File::lock` is newer than this workspace's MSRV).
+fn lock_file(file: &File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+    // SAFETY: an all-zero OVERLAPPED is valid (offset 0, no event).
+    let mut overlapped: windows_sys::Win32::System::IO::OVERLAPPED = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is `file`'s, open while it lives; the
+    // OVERLAPPED lives across the call, which waits (no LOCKFILE_FAIL_IMMEDIATELY
+    // on a handle opened without FILE_FLAG_OVERLAPPED).
+    let ok = unsafe { LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK, 0, u32::MAX, u32::MAX, &mut overlapped) };
+    if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Lets go of [`lock_file`]'s lock.
+fn unlock_file(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the handle is `file`'s, open while it lives; the range is the
+    // one [`lock_file`] took.
+    let _ = unsafe { windows_sys::Win32::Storage::FileSystem::UnlockFile(file.as_raw_handle(), 0, 0, u32::MAX, u32::MAX) };
 }
 
 fn check(entry: &[u8]) -> [u8; 4] {
@@ -262,7 +284,7 @@ fn tidy(dir: &Path, current: &Path) {
         })
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
-    others.sort_by(|a, b| b.0.cmp(&a.0));
+    others.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in others.into_iter().skip(KEEP_OTHERS) {
         if std::fs::remove_file(&path).is_ok() {
             let _ = std::fs::remove_file(path.with_extension("lock"));
