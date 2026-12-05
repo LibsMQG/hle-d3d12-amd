@@ -4323,6 +4323,11 @@ impl Shadow {
         if crate::intent::copy_skipped(from as u64, (to - from) as u64) {
             return 0;
         }
+        // (`HLE_CHANGED_BYTES`: its copies known as the intent not kept or
+        // not, asked before them.)
+        #[cfg(feature = "diagnostics")]
+        let copied = crate::changed::updating(from, to, || self.update_range(from, to));
+        #[cfg(not(feature = "diagnostics"))]
         let copied = self.update_range(from, to);
         crate::intent::updated(from as u64, to as u64, copied as u64);
         copied
@@ -4677,6 +4682,13 @@ impl Shadow {
         };
         let whole = !known && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
         let start = self.start as usize;
+        // `HLE_CHANGED_BYTES`, as in [`Shadow::copy`]: against the copy's CPU
+        // side, which the runs below are taken into.
+        #[cfg(feature = "diagnostics")]
+        if crate::changed::on() && from < to {
+            // SAFETY: inside the mapping (`from` and `to` are within the buffer).
+            crate::changed::before_copy(unsafe { self.data.add(from - start) }, from, to - from, true);
+        }
         TITLE.with_borrow_mut(|title| {
             title.resize(PAGE, 0);
             let mut at = from;

@@ -379,7 +379,7 @@ pub(crate) fn updated(from: u64, to: u64, copied: u64) {
 /// The intent not kept ([`What::NotKept`]) by where it fell, as
 /// [`NOT_KEPT_WHERE`] names them: copies and bytes since the last line.
 static NOT_KEPT_BY: [[AtomicU64; 2]; 5] = [const { [const { AtomicU64::new(0) }; 2] }; 5];
-const NOT_KEPT_WHERE: [&str; 5] = [
+pub(crate) const NOT_KEPT_WHERE: [&str; 5] = [
     "after what shaders wrote went in there (4 frames)",
     "on pages shown at other addresses too",
     "neither, the first time in its allocation",
@@ -441,6 +441,24 @@ fn where_not_kept(from: u64, to: u64, again: bool) -> usize {
         Some(false) => 2 + usize::from(again),
         None => 4,
     }
+}
+
+/// Where a copy into `[from, to)` would fall as the intent not kept (an
+/// index of [`NOT_KEPT_WHERE`]), asked before the copy and counting nothing;
+/// `None` if the range is not synced card-only memory alone on its pages,
+/// where a copy is no intent not kept. For `HLE_CHANGED_BYTES`
+/// (`crate::changed::updating`).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn not_kept_would_fall(from: u64, to: u64) -> Option<usize> {
+    if from >= to || !synced_card_only(from, to - from) {
+        return None;
+    }
+    // From the map: an entry's count is not kept in the threads' caches.
+    let again = {
+        let map = ALLOCS.read().unwrap_or_else(|e| e.into_inner());
+        map.range(..=from).next_back().is_some_and(|(_, e)| e.end >= to && e.not_kept > 0)
+    };
+    Some(where_not_kept(from, to, again))
 }
 
 /// Card-only allocations alone on their pages wholly inside `[from, to)`,
@@ -874,5 +892,28 @@ mod tests {
         let times = ALLOCS.read().unwrap().get(&(base + 0x20_0000)).map(|e| e.not_kept);
         assert_eq!(times, Some(2));
         noted_free(base + 0x20_0000);
+    }
+
+    /// Asked before a copy, where it would fall: nowhere outside synced
+    /// card-only memory; the first time, then again once one was counted;
+    /// the asking counts nothing.
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn where_a_copy_would_fall_is_told_before_it_and_counts_nothing() {
+        let base = 0x7c_0000_0000u64;
+        noted_alloc(base, 0x4000, 0, 2);
+        assert_eq!(not_kept_would_fall(base, base + 0x4000), None, "not synced yet");
+        mark_synced(base, base + 0x4000);
+        assert_eq!(not_kept_would_fall(base, base + 0x4000), Some(2));
+        assert_eq!(not_kept_would_fall(base + 0x1000, base + 0x2000), Some(2));
+        assert_eq!(not_kept_would_fall(base, base + 0x5000), None, "past the allocation");
+        assert_eq!(not_kept_would_fall(base + 0x1000, base + 0x1000), None, "nothing to copy");
+        let times = || ALLOCS.read().unwrap().get(&base).map(|e| e.not_kept);
+        assert_eq!(times(), Some(0), "the asking counts nothing");
+        not_kept(base + 0x1000, base + 0x2000, 0x1000);
+        assert_eq!(not_kept_would_fall(base + 0x1000, base + 0x2000), Some(3));
+        assert_eq!(times(), Some(1));
+        noted_free(base);
+        assert_eq!(not_kept_would_fall(base, base + 0x4000), None, "freed");
     }
 }

@@ -5,6 +5,26 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## Changed bytes: whether the intent not kept brought anything new (2026-12-06)
+
+A third counting drive with the fix below (diagnostics build, about six
+minutes in the 3D scene) had the first safety count as before, split by where
+it fell: 78 % after a landing of what shaders wrote there, the rest the first
+time in an allocation (the line on entering the 3D scene) or again. The log
+names one host copy for each allocation it shows, and the count is of bytes
+taken, not of bytes that differ: the copy may be taking again what it holds
+already. After a landing it does, by the code (the landing writes the same
+bytes into the copy); for the other two no line said. `HLE_CHANGED_BYTES`
+(diagnostics build) now tells it: with `HLE_INTENT_COUNT=1` it also counts the
+copies into synced card-only memory by the same places, asked before the
+copies of an update on the range the count asks of after them, with the bytes
+copied and the bytes that differ from what the copy held, and gives the first
+32 that took bytes that differ (one in 1,024 after) a line of their own.
+`HLE_CHANGED_BYTES=intent` looks at those copies only, so the run is about as
+fast as without; `1` looks at every copy as before. The copies taken page by
+page (`changes_only`) are looked at too now. Nothing changes with the switch
+off, and nothing is built in without the diagnostics feature.
+
 ## The start window is a program: hle-launcher.exe (2026-12-06)
 
 `launcher.cmd`, `start.cmd`, `scripts\setup.ps1` and the desktop shortcut now

@@ -1,6 +1,8 @@
 # Author: libs (hle-d3d12-amd)
 """Sums the HLE_CHANGED_BYTES lines of a diagnostic log over its last
-reports, per reservation, weighted by frames. Read only.
+reports, per reservation, weighted by frames; and, over the whole log, the
+copies into synced card-only memory (the intent not kept, with
+HLE_INTENT_COUNT=1) by where they fell. Read only.
 Usage: python -I tools/changed.py <log> [last reports, default 8]"""
 import collections
 import re
@@ -13,6 +15,13 @@ ROW = re.compile(
     r"changed bytes: reservation (0x[0-9a-f]+) protect (0x[0-9a-f]+) (to-card|pc-only): per frame ([\d.]+) copies, "
     r"copied ([\d.]+) MB, differ ([\d.]+) MB, in 256 B blocks ([\d.]+) MB, in 4 KiB blocks ([\d.]+) MB, not read ([\d.]+) MB"
 )
+KEPT = re.compile(
+    r"changed bytes: into synced card-only memory \(the intent not kept\), (.+?): (\d+) copies, (\d+) bytes copied, "
+    r"(\d+) bytes differ, in 256 B blocks (\d+) bytes, in 4 KiB blocks (\d+) bytes, not read (\d+) bytes"
+)
+DIFFERED = "changed bytes: a copy into synced card-only memory took bytes that differ"
+kept = collections.defaultdict(lambda: [0] * 6)  # by where it fell: copies, copied, differ, 256 B, 4 KiB, unread
+differed = 0
 
 reports = []  # (time, frames, looking ms, rows)
 with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
@@ -27,6 +36,13 @@ with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
         row = ROW.search(line)
         if row and reports:
             reports[-1][3].append(row.groups())
+            continue
+        row = KEPT.search(line)
+        if row:
+            for i, value in enumerate(row.groups()[1:]):
+                kept[row[1]][i] += int(value)
+        elif DIFFERED in line:
+            differed += 1
 
 if not reports:
     sys.exit("no 'changed bytes' reports in this log")
@@ -52,3 +68,9 @@ for side, a in grand.items():
     share = lambda x: f"{100 * x / a[1]:.1f}%" if a[1] else "-"
     print(f"\nTOTAL {side}: copied {a[1]:.1f} MB/frame; differ {a[2]:.2f} ({share(a[2])}); "
           f"256 B blocks {a[3]:.2f} ({share(a[3])}); 4 KiB blocks {a[4]:.2f} ({share(a[4])}); unread {a[5]:.2f}")
+if kept:
+    print("\ninto synced card-only memory (the intent not kept), whole log, bytes:")
+    print(f"{'copies':>8} {'copied':>12} {'differ':>10} {'256 B':>10} {'4 KiB':>10} {'unread':>9}  where it fell")
+    for cause, v in sorted(kept.items(), key=lambda kv: -kv[1][1]):
+        print(f"{v[0]:>8} {v[1]:>12} {v[2]:>10} {v[3]:>10} {v[4]:>10} {v[5]:>9}  {cause}")
+    print(f"lines of copies that took bytes that differ: {differed}")
