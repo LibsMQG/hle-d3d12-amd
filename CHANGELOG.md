@@ -5,6 +5,29 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## Memory by the title's intent, and three memory switches (2026-12-05)
+
+None of this was run in game yet; all of it is off by default.
+
+`HLE_INTENT_COUNT=1`: the title's allocator of resource memory and its
+freeing are hooked, after their bytes are checked, and tell the layer how the
+title declares the CPU uses each buffer and texture placed in its heaps 0
+and 2 (the card only, the CPU writes, the CPU reads, both). A line every 5 s
+counts what the layer does for each class, with two safety counts.
+`HLE_INTENT=1` also leaves card-only memory on pages of its own to the card
+once it was brought up whole: no refresh, no following of shader writes, no
+copy back, for the whole run. A community project measured copies back
+8.8 -> 0.5 ms a frame on its PC with that mode.
+
+`HLE_VRAM_PRIORITY=1` asks Windows to keep the host's own render targets,
+depth buffers, unordered-access textures and the ray-tracing memory by
+address on the card first. `HLE_TARGETS_ROOM_SETTLE=1` gives back the room
+kept for render targets once they stop growing (a floor of 768 MB while the
+world is drawn, told by the draw rate). `HLE_SHARED_TIGHT_SETTLE=1` settles
+the card's work in the air while the PC's memory shared with the card is
+near its budget, for PCs of 16 GB of RAM or less. Ported from community
+changes; docs/tuning.md says what to look at.
+
 ## A resource counter in game, a Tuning page (2026-12-05)
 
 None of this was run in game yet.
