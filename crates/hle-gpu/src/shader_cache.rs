@@ -18,12 +18,19 @@ use hle_shader::emit::{HostShader, StaticSampler, UserData};
 use hle_shader::resource::RootIndexedView;
 use hle_shader::{HwStage, RootType};
 
+mod pack;
+
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
+/// The cache's folder, for the pack ([`pack`]), opened at the first
+/// translation asked for: its file is named by the translation key.
+static PACK_DIR: OnceLock<PathBuf> = OnceLock::new();
+static PACK: OnceLock<Option<pack::Pack>> = OnceLock::new();
 
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
+    let _ = PACK_DIR.set(dir.clone());
     match Cache::open(dir) {
         Ok(cache) => {
             let _ = CACHE.set(cache);
@@ -155,9 +162,59 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| hle_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate),
+        Some(cache) => {
+            let build = build();
+            match pack_of(&build) {
+                Some(pack) => cached_in_pack(pack, cache, &build, container, translate),
+                None => cached(cache, &build, container, translate),
+            }
+        }
         None => translate(container),
     }
+}
+
+/// The pack of the translation key `build` ([`pack::on`]), opened once.
+fn pack_of(build: &[u8; 32]) -> Option<&'static pack::Pack> {
+    PACK.get_or_init(|| {
+        let dir = PACK_DIR.get().filter(|_| pack::on())?;
+        pack::Pack::open(dir, build)
+            .map_err(|e| tracing::warn!(error = %e, "no pack of shader translations: one file each, as before"))
+            .ok()
+    })
+    .as_ref()
+}
+
+/// [`cached`] through the pack: its entry, else the entry of the files one
+/// by one (taken into the pack), else translated and appended to it.
+fn cached_in_pack(
+    pack: &pack::Pack,
+    cache: &Cache,
+    build: &[u8; 32],
+    container: &[u8],
+    translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
+) -> Result<HostShader, String> {
+    let key = pack::Pack::key(build, container);
+    if let Some(shader) = pack.get(&key, decode) {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        return Ok(shader);
+    }
+    let input = [&build[..], container].concat();
+    let converter = Translate {
+        translate: &translate,
+        ran: AtomicBool::new(false),
+    };
+    let path = cache.path_for(&hle_pipeline::CacheKey::new(&converter, &input));
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Some(shader) = decode(&bytes)
+    {
+        pack.put(key, &bytes);
+        HITS.fetch_add(1, Ordering::Relaxed);
+        return Ok(shader);
+    }
+    let shader = translate(container)?;
+    pack.put(key, &encode(&shader));
+    MISSES.fetch_add(1, Ordering::Relaxed);
+    Ok(shader)
 }
 
 /// The cache entry's converter: the build and the container in, the
@@ -464,6 +521,37 @@ mod tests {
         // Failures are not stored.
         let fail = |_: &[u8]| Err::<HostShader, _>("unsupported".to_owned());
         assert!(cached(&cache, &build, b"other", fail).is_err());
+    }
+
+    #[test]
+    fn translations_go_to_the_pack_and_loose_entries_are_taken_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let build = [9u8; 32];
+        let runs = AtomicU64::new(0);
+        let translate = |_: &[u8]| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            Ok(shader())
+        };
+        // One translation in a file of its own, as before the pack.
+        assert_eq!(cached(&cache, &build, b"loose", translate), Ok(shader()));
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+        {
+            let pack = pack::Pack::open(dir.path(), &build).unwrap();
+            assert_eq!(cached_in_pack(&pack, &cache, &build, b"loose", translate), Ok(shader()));
+            assert_eq!(runs.load(Ordering::Relaxed), 1, "the loose entry was read");
+            assert_eq!(cached_in_pack(&pack, &cache, &build, b"new", translate), Ok(shader()));
+            assert_eq!(runs.load(Ordering::Relaxed), 2);
+            assert_eq!(pack.len(), 2);
+        }
+        for e in walk(dir.path()).into_iter().filter(|p| p.extension().is_none()) {
+            std::fs::remove_file(e).unwrap();
+        }
+        let pack = pack::Pack::open(dir.path(), &build).unwrap();
+        for container in [&b"loose"[..], b"new"] {
+            assert_eq!(cached_in_pack(&pack, &cache, &build, container, translate), Ok(shader()));
+        }
+        assert_eq!(runs.load(Ordering::Relaxed), 2, "both from the pack");
     }
 
     fn walk(dir: &std::path::Path) -> Vec<PathBuf> {

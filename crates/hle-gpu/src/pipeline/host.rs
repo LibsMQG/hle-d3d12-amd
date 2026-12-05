@@ -1170,7 +1170,102 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
 }
 
+/// Whether host pipelines with the same root signature description share one
+/// root signature (`HLE_ROOT_SHARE`, on; `0`: one each, as before). A draw
+/// sets the root signature, and with it every root argument again, only when
+/// its pipeline's differs from the one set (`draw.rs`): with one each, every
+/// change of pipeline in a list did, though most of the title's pipelines
+/// are laid out alike. Shared, the arguments stay set across pipelines of
+/// the same layout, as the host keeps them (a root signature set again is
+/// what makes them stale), and the description is serialised once.
+fn root_share() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HLE_ROOT_SHARE").is_none_or(|v| v != "0"))
+}
+
+/// The root signature of the description `params` and `samplers` (with its
+/// serialised bytes, part of a pipeline's name in the library): made once
+/// for each description ([`root_share`]).
 fn root_signature(
+    device: &ID3D12Device,
+    params: &[D3D12_ROOT_PARAMETER1],
+    samplers: &[D3D12_STATIC_SAMPLER_DESC],
+    compute: bool,
+) -> windows::core::Result<(ID3D12RootSignature, Vec<u8>)> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    if !root_share() {
+        return root_signature_made(device, params, samplers, compute);
+    }
+    let key = root_description_key(device, params, samplers, compute);
+    static MADE: OnceLock<Mutex<HashMap<[u8; 32], (ID3D12RootSignature, Vec<u8>)>>> = OnceLock::new();
+    let made = MADE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = made.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(found.clone());
+    }
+    let new = root_signature_made(device, params, samplers, compute)?;
+    Ok(made.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(new).clone())
+}
+
+/// What a root signature description holds, hashed (not its pointers).
+fn root_description_key(
+    device: &ID3D12Device,
+    params: &[D3D12_ROOT_PARAMETER1],
+    samplers: &[D3D12_STATIC_SAMPLER_DESC],
+    compute: bool,
+) -> [u8; 32] {
+    use windows::core::Interface;
+    let mut h = blake3::Hasher::new();
+    h.update(&(device.as_raw() as usize).to_le_bytes());
+    h.update(&[u8::from(compute)]);
+    h.update(&(params.len() as u32).to_le_bytes());
+    for p in params {
+        h.update(&p.ParameterType.0.to_le_bytes());
+        h.update(&p.ShaderVisibility.0.to_le_bytes());
+        // SAFETY: the union is read as the parameter's type says it is;
+        // a table's ranges are live for the call.
+        unsafe {
+            match p.ParameterType {
+                D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => {
+                    let c = p.Anonymous.Constants;
+                    for v in [c.ShaderRegister, c.RegisterSpace, c.Num32BitValues] {
+                        h.update(&v.to_le_bytes());
+                    }
+                }
+                D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => {
+                    let t = p.Anonymous.DescriptorTable;
+                    h.update(&t.NumDescriptorRanges.to_le_bytes());
+                    if !t.pDescriptorRanges.is_null() {
+                        for r in std::slice::from_raw_parts(t.pDescriptorRanges, t.NumDescriptorRanges as usize) {
+                            h.update(&r.RangeType.0.to_le_bytes());
+                            for v in [r.NumDescriptors, r.BaseShaderRegister, r.RegisterSpace, r.OffsetInDescriptorsFromTableStart] {
+                                h.update(&v.to_le_bytes());
+                            }
+                            h.update(&r.Flags.0.to_le_bytes());
+                        }
+                    }
+                }
+                _ => {
+                    let d = p.Anonymous.Descriptor;
+                    for v in [d.ShaderRegister, d.RegisterSpace] {
+                        h.update(&v.to_le_bytes());
+                    }
+                    h.update(&d.Flags.0.to_le_bytes());
+                }
+            }
+        }
+    }
+    h.update(&(samplers.len() as u32).to_le_bytes());
+    for s in samplers {
+        // SAFETY: a plain description of numbers.
+        h.update(unsafe {
+            std::slice::from_raw_parts(std::ptr::from_ref(s).cast::<u8>(), size_of::<D3D12_STATIC_SAMPLER_DESC>())
+        });
+    }
+    *h.finalize().as_bytes()
+}
+
+fn root_signature_made(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
     samplers: &[D3D12_STATIC_SAMPLER_DESC],

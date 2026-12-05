@@ -233,8 +233,14 @@ impl Blob {
     /// The library file in `dir`: a library a save left beside it
     /// ([`NEXT_FILE`]) takes its place first.
     fn of(dir: &std::path::Path) -> Blob {
-        let path = dir.join(LIBRARY_FILE);
-        let next = dir.join(NEXT_FILE);
+        Blob::of_names(dir, LIBRARY_FILE, NEXT_FILE)
+    }
+
+    /// The library file `file` in `dir`, with `next` (a library a save left
+    /// beside it) taking its place first.
+    fn of_names(dir: &std::path::Path, file: &str, next: &str) -> Blob {
+        let path = dir.join(file);
+        let next = dir.join(next);
         if next.exists() && std::fs::rename(&next, &path).is_err() {
             tracing::warn!("the host pipeline library saved last could not take the old one's place");
         }
@@ -422,6 +428,14 @@ pub(crate) fn trim() {
 }
 
 struct Library {
+    /// The library earlier runs saved, read only ([`delta_on`]): a load
+    /// looks here first, and this run never writes it again.
+    base: Option<ID3D12PipelineLibrary1>,
+    /// The blob `base` was made from: it must outlive it.
+    _base_blob: Blob,
+    /// The library this run stores its pipelines in and a save writes: the
+    /// small one beside `base` ([`DELTA_FILE`]), or, with no `base`, the one
+    /// library ([`LIBRARY_FILE`]).
     library: ID3D12PipelineLibrary1,
     /// The blob the library was made from: it must outlive the library.
     _blob: Blob,
@@ -465,14 +479,35 @@ const NEXT_FILE: &str = "host-pipelines.next";
 const EARLY_FILE: &str = "early-pipelines.txt";
 /// Title pipelines listed for an early start, at most.
 const EARLY_MAX: usize = 100_000;
+/// The pipelines made since the library ([`LIBRARY_FILE`]) was last written
+/// whole ([`delta_on`]), and the one a save left beside it.
+const DELTA_FILE: &str = "host-pipelines-delta.bin";
+const DELTA_NEXT: &str = "host-pipelines-delta.next";
+
+/// Whether the library earlier runs saved is kept read only, and the
+/// pipelines a run makes go to a second library beside it, the only one a
+/// save writes (`HLE_LIBRARY_DELTA`, on; `0`: one library, written whole at
+/// every save, as before). Written whole, a save wrote the whole library
+/// again for every handful of pipelines a run made, at most every 20 s: up
+/// to 1,352 MB (run 60), seconds of a worker and of the disk while the title
+/// runs. With the second library a save writes what this and the runs since
+/// the last whole write made: megabytes. A run that finds no library, or one
+/// the host refuses (another adapter or driver), starts the one library
+/// again, which its saves then write whole, and drops the second.
+fn delta_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HLE_LIBRARY_DELTA").is_none_or(|v| v != "0"))
+}
 
 fn library() -> Option<&'static Library> {
     static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
     LIBRARY
         .get_or_init(|| {
             let device = crate::host::host()?.device.cast::<ID3D12Device1>().ok()?;
-            let blob = DIR.get().map_or(Blob::None, |d| Blob::of(d));
-            let library = open(&device, blob);
+            let library = match DIR.get() {
+                Some(dir) if delta_on() => open_with_delta(&device, dir),
+                dir => open(&device, dir.map_or(Blob::None, |d| Blob::of(d))),
+            };
             if library.is_none() {
                 tracing::warn!("no host pipeline library: pipelines are not kept");
             }
@@ -481,45 +516,86 @@ fn library() -> Option<&'static Library> {
         .as_ref()
 }
 
+fn make_library(device: &ID3D12Device1, bytes: &[u8]) -> windows::core::Result<ID3D12PipelineLibrary1> {
+    // SAFETY: the bytes outlive the library (kept beside it).
+    unsafe { device.CreatePipelineLibrary::<ID3D12PipelineLibrary>(bytes)?.cast() }
+}
+
+/// The library in `blob` (`what`, for the log), with the blob to keep beside
+/// it; `None` if there is none or the host rejects it (an adapter or driver
+/// change, damage): the rejected bytes are let go then (a mapped file is
+/// unmapped). `view`: the blob is the one whose mapped pages [`trim`] lets
+/// go and [`removal_note`] looks at.
+fn load_blob(device: &ID3D12Device1, blob: Blob, what: &str, view: bool) -> Option<(ID3D12PipelineLibrary1, Blob)> {
+    if blob.bytes().is_empty() {
+        tracing::info!("no {what} yet");
+        return None;
+    }
+    match make_library(device, blob.bytes()) {
+        Ok(library) => {
+            let bytes = blob.bytes().len();
+            tracing::info!(bytes, mapped = matches!(blob, Blob::Mapped(_)), "{what} loaded");
+            if view && let Blob::Mapped(file) = &blob {
+                VIEW[1].store(file.len, Ordering::Relaxed);
+                VIEW[0].store(file.at.Value as usize, Ordering::Relaxed);
+                LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
+            }
+            Some((library, blob))
+        }
+        Err(e) => {
+            tracing::info!(error = %e, "{what} rejected");
+            None
+        }
+    }
+}
+
 /// The library in `blob`, or an empty one if the host rejects the blob (an
 /// adapter or driver change, damage).
 fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
-    let make = |bytes: &[u8]| -> windows::core::Result<ID3D12PipelineLibrary1> {
-        // SAFETY: the bytes outlive the library (kept beside it).
-        unsafe {
-            device.CreatePipelineLibrary::<ID3D12PipelineLibrary>(bytes)?.cast()
-        }
-    };
-    if !blob.bytes().is_empty() {
-        match make(blob.bytes()) {
-            Ok(library) => {
-                let bytes = blob.bytes().len();
-                BLOB.store(bytes as u64, Ordering::Relaxed);
-                tracing::info!(bytes, mapped = matches!(blob, Blob::Mapped(_)), "host pipeline library loaded");
-                if let Blob::Mapped(file) = &blob {
-                    VIEW[1].store(file.len, Ordering::Relaxed);
-                    VIEW[0].store(file.at.Value as usize, Ordering::Relaxed);
-                    LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
-                }
-                return Some(Library {
-                    library,
-                    _blob: blob,
-                    added: AtomicU64::new(0),
-                    saving: RwLock::new(()),
-                });
-            }
-            Err(e) => tracing::info!(error = %e, "host pipeline library rejected; starting an empty one"),
-        }
-    } else {
-        tracing::info!("no host pipeline library yet; starting an empty one");
+    if let Some((library, blob)) = load_blob(device, blob, "host pipeline library", true) {
+        BLOB.store(blob.bytes().len() as u64, Ordering::Relaxed);
+        return Some(Library {
+            base: None,
+            _base_blob: Blob::None,
+            library,
+            _blob: blob,
+            added: AtomicU64::new(0),
+            saving: RwLock::new(()),
+        });
     }
-    // The rejected bytes are let go (a mapped file is unmapped) before the
-    // empty library is made: nothing reads them any more.
-    drop(blob);
-    let library = make(&[]).ok()?;
+    tracing::info!("starting an empty host pipeline library");
     Some(Library {
-        library,
+        base: None,
+        _base_blob: Blob::None,
+        library: make_library(device, &[]).ok()?,
         _blob: Blob::None,
+        added: AtomicU64::new(0),
+        saving: RwLock::new(()),
+    })
+}
+
+/// [`delta_on`]: the library in `dir` read only, and the second one beside
+/// it to store in; with no library the host takes, an empty one to store in,
+/// saved as the library, and the second one's files removed (made for a
+/// library that is gone, or by another adapter or driver).
+fn open_with_delta(device: &ID3D12Device1, dir: &std::path::Path) -> Option<Library> {
+    let Some((base, base_blob)) = load_blob(device, Blob::of(dir), "host pipeline library", true) else {
+        for name in [DELTA_FILE, DELTA_NEXT] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        return open(device, Blob::None);
+    };
+    let delta = load_blob(device, Blob::of_names(dir, DELTA_FILE, DELTA_NEXT), "host pipeline library's newer part", false);
+    let (library, blob) = match delta {
+        Some(found) => found,
+        None => (make_library(device, &[]).ok()?, Blob::None),
+    };
+    BLOB.store((base_blob.bytes().len() + blob.bytes().len()) as u64, Ordering::Relaxed);
+    Some(Library {
+        base: Some(base),
+        _base_blob: base_blob,
+        library,
+        _blob: blob,
         added: AtomicU64::new(0),
         saving: RwLock::new(()),
     })
@@ -537,10 +613,11 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
 }
 
 /// The pipeline named `name`: loaded from the library by `load` if it is
-/// there with the same description, else made by `create` and stored.
+/// there with the same description (the read-only one first, [`delta_on`]),
+/// else made by `create` and stored.
 pub(crate) fn pipeline(
     name: &str,
-    load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
+    mut load: impl FnMut(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
     create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     let wide = HSTRING::from(name);
@@ -556,7 +633,11 @@ pub(crate) fn pipeline(
         let _all = one_call();
         let _one = same_name(name);
         let _call = call("load", name);
-        load(&library.library, PCWSTR(wide.as_ptr()))
+        let named = PCWSTR(wide.as_ptr());
+        match &library.base {
+            Some(base) => load(base, named).or_else(|_| load(&library.library, named)),
+            None => load(&library.library, named),
+        }
     };
     // The load read the library's file (see `trim`).
     LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
@@ -658,7 +739,10 @@ pub(crate) fn save(now: bool) {
         tracing::warn!(error = %e, "host pipeline library not saved");
         return;
     }
-    let tmp = dir.join(LIBRARY_FILE).with_extension("tmp");
+    // With a read-only library beside it ([`delta_on`]) only the newer part
+    // is written.
+    let (file, next) = if library.base.is_some() { (DELTA_FILE, DELTA_NEXT) } else { (LIBRARY_FILE, NEXT_FILE) };
+    let tmp = dir.join(file).with_extension("tmp");
     // The bytes of the library written to `tmp`; 0 when no pipeline was
     // added: the library on disk is then what it was, and only the early
     // list is written (a title pipeline first drawn with wrote all 1,352 MB
@@ -676,7 +760,7 @@ pub(crate) fn save(now: bool) {
         } else {
             // SAFETY: a plain query.
             let size = unsafe { library.library.GetSerializedSize() };
-            let _call = call("serialise", "the whole library");
+            let _call = call("serialise", if library.base.is_some() { "the library's newer part" } else { "the whole library" });
             if let Err(e) = serialise(&library.library, &tmp, size) {
                 tracing::warn!(error = %e, "host pipeline library not serialised");
                 let _ = std::fs::remove_file(&tmp);
@@ -690,18 +774,19 @@ pub(crate) fn save(now: bool) {
     // Through `used`: a process that asked for none yet (`hle shaders`)
     // must not write the earlier runs' list over with nothing.
     let used: Vec<String> = used().iter().flatten().cloned().collect();
-    let library_written = if bytes > 0 { replace_library(dir, &tmp) } else { Ok(()) };
+    let library_written = if bytes > 0 { replace_library_names(dir, &tmp, file, next) } else { Ok(()) };
     if bytes > 0 && library_written.is_ok() {
         // In place unless the system refused and the new one waits beside it.
-        let in_place = !dir.join(NEXT_FILE).exists();
-        if in_place && VIEW[0].load(Ordering::Relaxed) != 0 {
+        let in_place = !dir.join(next).exists();
+        // (The view [`removal_note`] looks at is the read-only library's.)
+        if in_place && library.base.is_none() && VIEW[0].load(Ordering::Relaxed) != 0 {
             REPLACED[1].store(crate::host::now_ms(), Ordering::Relaxed);
             REPLACED[0].fetch_add(1, Ordering::Relaxed);
         }
         crate::host::trail(|| {
             format!(
-                "pipeline library: saved {bytes} bytes, {}",
-                if in_place { "renamed over the library's file" } else { "left beside the library's file for the next start" }
+                "pipeline library: saved {file}, {bytes} bytes, {}",
+                if in_place { "renamed over its file" } else { "left beside its file for the next start" }
             )
         });
     }
@@ -748,8 +833,14 @@ fn serialise(library: &ID3D12PipelineLibrary1, tmp: &std::path::Path, size: usiz
 /// is open ([`holds`]; with none, only the pages in memory at that moment
 /// stay: the rest read as zeros). Where a system refuses, the new library
 /// is left beside it as [`NEXT_FILE`] for the next start.
+#[cfg(test)]
 fn replace_library(dir: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
-    std::fs::rename(tmp, dir.join(LIBRARY_FILE)).or_else(|_| std::fs::rename(tmp, dir.join(NEXT_FILE)))
+    replace_library_names(dir, tmp, LIBRARY_FILE, NEXT_FILE)
+}
+
+/// [`replace_library`] for the library file `file`, and `next` beside it.
+fn replace_library_names(dir: &std::path::Path, tmp: &std::path::Path, file: &str, next: &str) -> std::io::Result<()> {
+    std::fs::rename(tmp, dir.join(file)).or_else(|_| std::fs::rename(tmp, dir.join(next)))
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over
@@ -878,6 +969,34 @@ mod tests {
         // SAFETY: a plain query on a live library.
         assert!(unsafe { library.library.GetSerializedSize() } > 0);
         assert!(matches!(library._blob, Blob::None));
+        assert!(library.base.is_none());
+    }
+
+    /// With the newer part kept apart: a library the host takes is read
+    /// only and a damaged newer part gives an empty one to store in; with no
+    /// library, the newer part's files go and the one library is written.
+    #[test]
+    fn the_newer_part_beside_the_library() {
+        let Some(device) = crate::host::host().and_then(|h| h.device.cast::<ID3D12Device1>().ok()) else {
+            return; // no host GPU here
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(DELTA_FILE), b"a newer part with no library").unwrap();
+        let alone = open_with_delta(&device, dir.path()).expect("an empty library");
+        assert!(alone.base.is_none());
+        assert!(!dir.path().join(DELTA_FILE).exists());
+        // A library the host made and wrote out, as a save does.
+        let empty = make_library(&device, &[]).unwrap();
+        // SAFETY: a plain query, and a buffer of the size it asks for.
+        let mut bytes = vec![0u8; unsafe { empty.GetSerializedSize() }];
+        unsafe { empty.Serialize(&mut bytes) }.unwrap();
+        std::fs::write(dir.path().join(LIBRARY_FILE), &bytes).unwrap();
+        std::fs::write(dir.path().join(DELTA_FILE), b"not a pipeline library".repeat(16)).unwrap();
+        let two = open_with_delta(&device, dir.path()).expect("two libraries");
+        assert!(two.base.is_some());
+        assert!(matches!(two._blob, Blob::None));
+        // SAFETY: a plain query on a live library.
+        assert!(unsafe { two.library.GetSerializedSize() } > 0);
     }
 
     /// A mapped file reads as the file's bytes, a file written through a
