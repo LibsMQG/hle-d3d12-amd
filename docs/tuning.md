@@ -192,7 +192,7 @@ tab, this is the setting.
 | Heap pass shared and early | `HLE_HEAP_PASS_WIDE` + `HLE_HEAP_PASS_EARLY` | on, off |
 | Shared lock of the guards | `HLE_PORT_GUARD` | on, off |
 | Descriptor writes told | `HLE_PORT_DESCRIPTORS` | on, off |
-| Buffers above 4 GiB in place | `HLE_PORT_BUFFERS` | on, off |
+| Buffers above 4 GiB in place | `HLE_PORT_BUFFERS` | on, off (off in every preset: copies kept old bytes) |
 | Records compared in place | `HLE_SYNC_IN_PLACE` | on, off |
 | Threads translating lists | `HLE_THIN_THREADS` | 2, 4, 6, 8, 12 |
 | The game's idle threads | `HLE_TITLE_PRIORITIES` | below normal (`1`), as the game sets them (`0`) |
