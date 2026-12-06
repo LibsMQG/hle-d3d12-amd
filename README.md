@@ -94,6 +94,7 @@ program's own output resolution, no frame generation, ray-traced light off.
 | 2026-11-28 | Guarded textures in soft views hashed every 32nd frame instead of every 8th (`HLE_TEXTURE_TURN=32`, -1.1 % in an in-run A/B), the windows in card memory (`HLE_WINDOWS_BAR_MB=6144`: the PC's memory pinned for the card while moving fast 7.7-10.2 -> 4.0-5.3 GB; memory, not speed) and placed views' records no longer growing with every new area. First measure of a **release build** (what a player runs: no diagnostics counters), same spot: **41.1 ms (24.3 fps)**, p90 44.5 ms, submitting thread 32.5 ms, the program waiting at presents 3.4 ms, the card at 240 W and 78 % ([run-logs](run-logs/)). Not an A/B with the row above: that one is a diagnostics build, and runs vary by about 15 ms. |
 | 2026-11-29 | New counters (`HLE_SIZING`) found the once-a-second sweep taking 11-12 ms a call on the submitting thread, with the card idle: with the PC's memory pressured, as it is for most of a run on 32 GB, it freed every spare list scratch chunk and the lists made them again within the second. `HLE_CHUNK_TRIM_IDLE=1` frees only those no list took: the sweep's longest call 19-28 -> 5-12 ms, chunks made 2.26 -> 0.05 a frame, frames -0.35 ms on average (lower in 8 of 10 pairs of an in-run A/B), p90 -0.73 ms, free RAM the same. Small, but without a cost. |
 | 2026-11-30 | The once-a-frame pass over the heap's buffer views (shaders pick them by a computed index) shortened and begun ahead at the program's present (`HLE_HEAP_PASS_WIDE`, `HLE_HEAP_PASS_EARLY`, on in `-Tuned`): the list that first needs it waited 9.6 -> 1.0 ms at its close, frames **-1.3 ms** in an in-run A/B standing (lower in 8 of 9 pairs), frame to frame 5.6 ms less uneven (9 of 9); moving fast, the pass 33.4 -> 15.5 ms (9 of 9), frames not resolved. Release build, same spot: **37.2 ms (26.9 fps)**, p90 38.7 ms, submitting thread 32.4 ms, the program waiting at presents 2.7 ms, the card at 267 W and 81 % ([run-logs](run-logs/); 184 s, its three minutes 37.5 / 37.2 / 36.4 ms). The same executable with the pass off, the same evening: 39.0 ms (25.6 fps), p90 40.6 (one run a side: -1.8 ms, as the A/B). Not an A/B with the release runs before it (41.1 ms on 2026-11-28, 43.1 ms on 2026-11-29): runs vary. |
+| 2026-12-06 | The write watch asked less, on by the build's default: a copy's check that nothing is new leaves out the write journal's pieces whose highest note the copy holds (`HLE_NOTES_MAX`, frames -0.50 ms standing), and a submission's ranges are asked about together only across gaps of 1 MiB (`HLE_ASK_NARROW`, -0.15 ms standing, -1.82 ms moving fast); `-Tuned` no longer asks it early (`HLE_ASK_EARLY`, -0.45 ms standing). Each in an in-run A/B of its own, not measured together. `HLE_PORT_BUFFERS` left `-Tuned`: with it, copies kept old bytes. |
 
 Moving fast through the scene is still far slower (median about 77 ms, p99 about 240 ms, with
 everything in `-Tuned` on before `HLE_CCD=near`, which took another 14.8 % off those frames
@@ -178,6 +179,13 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
   in game here: none moved the frame rate on this PC beyond the run-to-run noise, and
   `HLE_INTENT=1` was safe on the drive tried but skips too little here to show a gain.
   What each does and what was seen: [docs/tuning.md](docs/tuning.md).
+- **The write watch asked less** (on by the build's default; `HLE_NOTES_MAX=0` or
+  `HLE_ASK_NARROW=0` turns either off): a copy's check that nothing is new skips the
+  write journal's pieces whose highest note the copy holds, and a submission's ranges
+  are asked about together only across gaps of 1 MiB instead of 8 MiB. In-run A/Bs:
+  frames -0.50 and -0.15 ms standing, the second -1.82 ms moving fast; `-Tuned` no
+  longer asks the write watch early (-0.45 ms standing). The numbers per setting are in
+  [docs/tuning.md](docs/tuning.md).
 
 ## Known limits
 

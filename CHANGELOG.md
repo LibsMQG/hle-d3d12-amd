@@ -5,6 +5,40 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The write watch asked less; buffers above 4 GiB in place off (2026-12-06)
+
+Two changes to the write watch are on by the build's default now, each kept
+after its own in-run A/B on the PC in the README (diagnostics build, phases of
+20 s):
+
+- `HLE_NOTES_MAX` (`0` turns it off): a copy's check that nothing is new leaves
+  out the 4 MiB pieces of the write journal whose highest note the copy holds,
+  instead of walking each note. The answers are the same; the tests compare both
+  ways. Standing in the cell, 16 pairs: notes walked 106,666 -> 35,144 a frame,
+  the submitting thread's refreshes -0.48 ms a frame (16 of 16), frames -0.50 ms
+  median (15 of 16). Driving was not measured.
+- `HLE_ASK_NARROW` (`0` turns it off): a submission's ranges are asked about
+  together only across gaps of 1 MiB (`HLE_ASK_NARROW_KB`) instead of 8 MiB.
+  Standing, 23 comparisons: MB asked -231 a frame (23 of 23), frames -0.15 ms
+  median (15 of 23). Driving, 24 comparisons: MB asked -284 a frame (24 of 24),
+  frames -1.82 ms median (-2.3 %, lower in 13 of 24).
+
+`play.ps1 -Tuned` and `-RX7900XTX` no longer set `HLE_ASK_EARLY=2`. Standing, 20
+pairs: frames 0.45 ms lower without it (-1.2 %, lower in 14 of 20, higher in 1),
+and all threads waited 1.69 ms a frame less for the write watch's held ranges;
+the submitting thread asked the write watch as long either way. Driving and
+loading were not measured.
+
+They no longer set `HLE_PORT_BUFFERS=1` either. The title shows some pages both
+inside small buffers above 4 GiB and inside bigger buffers that get a copy: with
+port 1 placing the small ones, the card wrote them in place and the bigger
+copies kept old bytes (verifier drives on 2026-12-05: 143 misses with it, none
+in about 800,000 comparisons without; no picture defect seen). The start
+window's Tuning tab shows it off in every preset.
+
+Each gain was measured alone, against the same build without it; they were not
+measured together.
+
 ## The memory switches run in game (2026-12-06)
 
 The five memory switches of 2026-12-05 have been run in game on this PC (diagnostics
