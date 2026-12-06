@@ -170,12 +170,14 @@ the card, one after the other), not by RAM or VRAM traffic; port 2's real misses
   has no graphics card (its device is the software adapter, WARP), so the depth-bounds test
   checks the depth-test-off case only on an AMD, NVIDIA or Intel card; before that it failed on every CI run and
   the tests of the other crates never ran there.
-- **Memory switches written here, off and not run in game yet**: memory by the title's declared
+- **Memory switches written here, off by default**: memory by the title's declared
   CPU access (`HLE_INTENT_COUNT=1` counts, `HLE_INTENT=1` leaves card-only memory to the card),
   render targets kept on the card first (`HLE_VRAM_PRIORITY=1`), the targets' room given back
   once they settle (`HLE_TARGETS_ROOM_SETTLE=1`) and the card's work settled while the PC's
-  memory shared with the card is near its budget (`HLE_SHARED_TIGHT_SETTLE=1`). What each does
-  and what to look at: [docs/tuning.md](docs/tuning.md).
+  memory shared with the card is near its budget (`HLE_SHARED_TIGHT_SETTLE=1`). Each was run
+  in game here: none moved the frame rate on this PC beyond the run-to-run noise, and
+  `HLE_INTENT=1` was safe on the drive tried but skips too little here to show a gain.
+  What each does and what was seen: [docs/tuning.md](docs/tuning.md).
 
 ## Known limits
 

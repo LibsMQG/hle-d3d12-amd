@@ -5,6 +5,18 @@ build, on the PC in the README. Commit hashes in the entries before 2026-12-02
 are of the history before the repository was started again from one commit;
 they are not in this one.
 
+## The memory switches run in game (2026-12-06)
+
+The five memory switches of 2026-12-05 have been run in game on this PC (diagnostics
+build), and `docs/tuning.md` now says what each did. `HLE_VRAM_PRIORITY=1` asks and
+no ask is refused; the two settles never acted, as nothing came near a budget. With
+`HLE_INTENT_COUNT=1`, on eight drives, our CPU copies that read card-only memory
+stayed 0, and the copies into card-only memory after it was brought up whole took
+the very bytes already there (`HLE_CHANGED_BYTES=intent`, 392 MB in one drive). One
+drive with `HLE_INTENT=1`: no missing or stale surfaces, but no gain that shows. It
+skips 9 % of the refreshes of card-only memory, while about 9 of every 10 MB copied
+up are memory the title never told of. All five stay off by default.
+
 ## Changed bytes: whether the intent not kept brought anything new (2026-12-06)
 
 A third counting drive with the fix below (diagnostics build, about six
