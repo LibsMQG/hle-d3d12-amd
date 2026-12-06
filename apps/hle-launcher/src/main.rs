@@ -83,7 +83,7 @@ impl Paths {
         Paths {
             settings: args.settings.clone().unwrap_or_else(|| kept.join("launcher.ini")),
             logs: kept.join("logs"),
-            webview: kept.join("launcher-webview"),
+            webview: kept.join(if args.shot.is_some() { "launcher-webview-shot" } else { "launcher-webview" }),
             view: kept.join("launcher-view.txt"),
             repo: find_repo(exe, here),
         }
@@ -338,6 +338,14 @@ mod tests {
         assert!(SPEC.trim().starts_with("{\"options\":"));
         // NavigateToString takes at most 2 MB.
         assert!(p.len() < 1_500_000, "the page is {} bytes", p.len());
+    }
+
+    #[test]
+    fn a_photograph_keeps_its_webview_apart() {
+        let local = Path::new("C:\\Users\\x\\AppData\\Local");
+        let shot = Args { shot: Some(PathBuf::from("s.png")), ..Args::default() };
+        assert_eq!(Paths::new(&shot, local, None, None).webview, local.join("hle").join("launcher-webview-shot"));
+        assert_eq!(Paths::new(&Args::default(), local, None, None).webview, local.join("hle").join("launcher-webview"));
     }
 
     #[test]
