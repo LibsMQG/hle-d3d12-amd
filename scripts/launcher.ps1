@@ -71,6 +71,7 @@ $kept = Join-Path $env:LOCALAPPDATA 'hle'
 if (-not $Settings) { $Settings = Join-Path $kept 'launcher.ini' }
 $logs = Join-Path $kept 'logs'
 $pcInfo = $null
+$exeFound = $null
 $ffxFound = $null
 
 # The choices: the value kept in the file, then what the window shows. The first one is the default.
@@ -388,16 +389,96 @@ function Get-ConfigValue([string]$Path, [string]$Key) {
     if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value -replace '\\(.)', '$1' }
 }
 
-# Your copy's executable: the one picked, or the biggest in the game folder (a title's own
-# executable is far larger than the tools beside it). @{ Path; From }.
+# The executable names a folder's manifest gives (`MicrosoftGame.config`'s <Executable Name="...">),
+# in the folder and one folder down (installs differ from PC to PC: bin\, Win64\, ...).
+function Get-ManifestExeNames([string]$Dir) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return @() }
+    $manifest = Join-Path $Dir 'MicrosoftGame.config'
+    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return @() }
+    @([regex]::Matches([IO.File]::ReadAllText($manifest), '<Executable\b[^>]*?\bName="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+}
+
+# The title's executable in a game folder: the one its manifest names, else the biggest (a title's
+# own executable is far larger than the tools beside it). One folder down is looked in too.
+# '' if none.
+function Find-TitleExe([string]$Dir) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
+    $dirs = @($Dir) + @(Get-ChildItem -LiteralPath $Dir -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($d in $dirs) {
+        foreach ($n in @(Get-ManifestExeNames $d)) {
+            $p = Join-Path $d $n
+            if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+        }
+    }
+    foreach ($d in $dirs) {
+        $found = @(Get-ChildItem -LiteralPath $d -Filter *.exe -File -ErrorAction SilentlyContinue | Sort-Object Length -Descending)
+        if ($found.Count) { return $found[0].FullName }
+    }
+    ''
+}
+
+# Where a copy of the title is kept on this PC, for choices that came from another PC (a picked path
+# or a game_dir that is not here). A folder is preferred when it holds the same executable's name
+# ($ExeName) or has the same folder name ($FolderName); failing both, any copy beside this repository,
+# where the copy of a PC set up for this title usually is. The manifest in the usual places, one
+# folder down: beside the repository, the user's folders, and the games folders of each fixed drive.
+# '' if none. Looked for once.
+function Search-GameDir([string]$ExeName, [string]$FolderName) {
+    $roots = @()
+    $beside = (Split-Path $repo -Parent)
+    foreach ($p in @($beside, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'),
+            (Join-Path $env:USERPROFILE 'Documents'))) {
+        if ($p) { $roots += $p }
+    }
+    try {
+        foreach ($d in [IO.DriveInfo]::GetDrives()) {
+            if ($d.DriveType -eq 'Fixed' -and $d.IsReady) {
+                foreach ($sub in @('Games', 'Game', 'XboxGames', 'SteamLibrary\steamapps\common', 'Epic Games')) {
+                    $roots += (Join-Path $d.RootDirectory.FullName $sub)
+                }
+            }
+        }
+    } catch { }
+    $found = @()
+    foreach ($r in $roots) {
+        if (-not (Test-Path -LiteralPath $r -PathType Container)) { continue }
+        foreach ($c in @($r) + @(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })) {
+            if (Test-Path -LiteralPath (Join-Path $c 'MicrosoftGame.config') -PathType Leaf) { $found += $c }
+        }
+    }
+    if ($ExeName) {
+        foreach ($c in $found) { if (@(Get-ManifestExeNames $c) -contains $ExeName) { return $c } }
+    }
+    if ($FolderName) {
+        foreach ($c in $found) { if ((Split-Path $c -Leaf) -ieq $FolderName) { return $c } }
+    }
+    if (-not $ExeName -and -not $FolderName) {
+        foreach ($c in $found) { if (Test-Inside $c $beside) { return $c } }
+    }
+    # Nothing with the same name: a copy beside this repository is still the likely one.
+    foreach ($c in $found) { if (Test-Inside $c $beside) { return $c } }
+    ''
+}
+
+# Your copy's executable: the one picked, when it is still there (the choices may come from another
+# PC); else that in HLE_GAME_DIR or in the game folder of hle.toml; else a copy found on this PC.
+# @{ Path; From }.
 function Resolve-Exe($S) {
-    if ($S.Exe) { return @{ Path = $S.Exe; From = 'picked' } }
+    if ($S.Exe -and (Test-Path -LiteralPath $S.Exe -PathType Leaf)) { return @{ Path = $S.Exe; From = 'picked' } }
     $dir = $env:HLE_GAME_DIR
     $from = 'HLE_GAME_DIR'
     if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'game_dir'; $from = 'game_dir of hle.toml' }
-    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @{ Path = ''; From = '' } }
-    $found = @(Get-ChildItem -LiteralPath $dir -Filter *.exe -File -ErrorAction SilentlyContinue | Sort-Object Length -Descending)
-    if ($found.Count) { @{ Path = $found[0].FullName; From = $from } } else { @{ Path = ''; From = '' } }
+    $why = $(if ($S.Exe) { ' (the picked path is not here)' } else { '' })
+    $found = Find-TitleExe $dir
+    if ($found) { return @{ Path = $found; From = "$from$why" } }
+    if ($null -eq $script:exeFound) {
+        $exeName = $(if ($S.Exe) { Split-Path $S.Exe -Leaf } else { '' })
+        $folderName = $(if ($dir) { Split-Path $dir -Leaf } else { '' })
+        $script:exeFound = Search-GameDir $exeName $folderName
+    }
+    $found = Find-TitleExe $script:exeFound
+    if ($found) { return @{ Path = $found; From = "found on this PC$why" } }
+    @{ Path = ''; From = '' }
 }
 
 # Where the window gets AMD's DLLs into (Get AMD's DLLs), and the first place looked in.
@@ -427,12 +508,13 @@ function Get-RepoAbove([string]$Path) {
     ''
 }
 
-# AMD's DLLs on this PC, looked for once: where the window gets them, and the folders next to this
-# repository's folder, in Downloads and on the desktop (a
-# folder of them, or the SDK unpacked there: its Kits\FidelityFX\signedbin); none inside a copy of
-# the repository. '' if none.
-function Search-FidelityFX {
+# AMD's DLLs on this PC, looked for once: where the window gets them, the folders next to this
+# repository's folder, the title's own folder and the one above it, in Downloads and on the desktop
+# (a folder of them, or the SDK unpacked there: its Kits\FidelityFX\signedbin); none inside a copy
+# of the repository. '' if none.
+function Search-FidelityFX([string]$GameDir) {
     $places = @($ffxHome)
+    if ($GameDir) { $places += @($GameDir, (Split-Path $GameDir -Parent)) }
     $parents = @((Split-Path $repo -Parent), (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('Desktop'))
     foreach ($p in $parents) {
         if ($p) { $places += @(Get-ChildItem -LiteralPath $p -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { $_.FullName }) }
@@ -445,17 +527,24 @@ function Search-FidelityFX {
     ''
 }
 
-# AMD's DLLs: the folder picked, or where the program finds them itself (HLE_FIDELITYFX_DIR,
-# fidelityfx_dir in hle.toml), or one found on this PC (Search-FidelityFX). @{ Path; From }.
+# AMD's DLLs: the folder picked (when it is still there: the choices may come from another PC), or
+# where the program finds them itself (HLE_FIDELITYFX_DIR, fidelityfx_dir in hle.toml, when there),
+# or one found on this PC. @{ Path; From }.
 function Find-FidelityFX($S) {
-    if ($S.FidelityFX) { return @{ Path = $S.FidelityFX; From = 'picked' } }
-    if ($env:HLE_FIDELITYFX_DIR) { return @{ Path = $env:HLE_FIDELITYFX_DIR; From = 'HLE_FIDELITYFX_DIR' } }
+    $hasDll = { param($d) $d -and (Test-Path -LiteralPath (Join-Path $d 'amd_fidelityfx_upscaler_dx12.dll') -PathType Leaf) }
+    $why = $(if ($S.FidelityFX) { ' (the picked folder is not here)' } else { '' })
+    if (& $hasDll $S.FidelityFX) { return @{ Path = $S.FidelityFX; From = 'picked' } }
+    if (& $hasDll $env:HLE_FIDELITYFX_DIR) { return @{ Path = $env:HLE_FIDELITYFX_DIR; From = 'HLE_FIDELITYFX_DIR' } }
     $dir = Get-ConfigValue (Get-ConfigPath $S) 'fidelityfx_dir'
-    if ($dir) { return @{ Path = $dir; From = 'hle.toml' } }
-    if ($null -eq $script:ffxFound) { $script:ffxFound = Search-FidelityFX }
+    if (& $hasDll $dir) { return @{ Path = $dir; From = 'hle.toml' } }
+    if ($null -eq $script:ffxFound) {
+        $gameExe = (Resolve-Exe $S).Path
+        $gameDir = $(if ($gameExe) { Split-Path $gameExe -Parent } else { '' })
+        $script:ffxFound = Search-FidelityFX $gameDir
+    }
     if (-not $script:ffxFound) { return @{ Path = ''; From = '' } }
     $where = $(if ($script:ffxFound -eq $ffxHome) { 'where Get AMD''s DLLs puts them' } else { 'on this PC' })
-    @{ Path = $script:ffxFound; From = "found $where" }
+    @{ Path = $script:ffxFound; From = "found $where$why" }
 }
 
 # Gets AMD's DLLs from AMD's repository into $Into, saying each step with $Say: into a folder of
@@ -499,10 +588,37 @@ function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
     } finally { if ($web) { $web.Dispose() } }
 }
 
-# The cache folder the program uses: HLE_CACHE_DIR, cache_dir in hle.toml (a relative one from the
-# repository's folder, where starts run), else %LOCALAPPDATA%\hle\cache, as crates\hle-core\src\config.rs.
+# Paths in the environment that another PC set (a copied launcher's start, or a moved drive): the
+# ones whose folder this PC has not are removed before play.ps1, so that the program reads this PC's
+# settings file or its own defaults instead of failing on a path that is not here.
+function Clear-ForeignPaths {
+    foreach ($k in 'HLE_GAME_DIR', 'HLE_FIDELITYFX_DIR') {
+        $v = [Environment]::GetEnvironmentVariable($k)
+        if (-not $v) { continue }
+        $ok = $(if ($k -eq 'HLE_FIDELITYFX_DIR') {
+                Test-Path -LiteralPath (Join-Path $v 'amd_fidelityfx_upscaler_dx12.dll') -PathType Leaf
+            } else { Test-Path -LiteralPath $v -PathType Container })
+        if (-not $ok) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+    }
+    foreach ($k in 'HLE_CACHE_DIR', 'HLE_DATA_DIR') {
+        $v = [Environment]::GetEnvironmentVariable($k)
+        if (-not $v) { continue }
+        $root = ''
+        try { $root = [IO.Path]::GetPathRoot($v) } catch { }
+        if ($root -and -not (Test-Path -LiteralPath $root)) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+    }
+}
+
+# The cache folder the program uses: HLE_CACHE_DIR (when its drive is here), cache_dir in hle.toml
+# (a relative one from the repository's folder, where starts run), else %LOCALAPPDATA%\hle\cache,
+# as crates\hle-core\src\config.rs.
 function Get-CacheDir($S) {
     $dir = $env:HLE_CACHE_DIR
+    if ($dir) {
+        $root = ''
+        try { $root = [IO.Path]::GetPathRoot($dir) } catch { }
+        if ($root -and -not (Test-Path -LiteralPath $root)) { $dir = '' }
+    }
     if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'cache_dir' }
     if ($dir) { return $(if ([IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $repo $dir }) }
     Join-Path $env:LOCALAPPDATA 'hle\cache'
@@ -786,19 +902,28 @@ function Test-TitleExe([string]$Path, [string]$GameDir) {
         $bigger = @(Get-ChildItem -LiteralPath $dir -Filter *.exe -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt $length })
         if ($bigger.Count) { return New-Check 'warn' "$text; but $($bigger[0].Name) beside it is bigger, and the title's is the biggest as a rule." }
     }
-    if ($GameDir -and -not (Test-Inside $Path $GameDir)) { return New-Check 'warn' "$text; but it is not in game_dir of hle.toml ($GameDir)." }
+    if ($GameDir -and (Test-Path -LiteralPath $GameDir -PathType Container) -and -not (Test-Inside $Path $GameDir)) { return New-Check 'warn' "$text; but it is not in game_dir of hle.toml ($GameDir)." }
     New-Check 'ok' "$text."
 }
 
-# hle.toml: a [paths] table with an existing game_dir, and no path inside the repository (the
-# program refuses those).
+# hle.toml: a [paths] table, no path inside the repository (the program refuses those), and the
+# folders it names that this PC has. A game_dir of another PC's (a copied hle.toml) only warns: the
+# copy is picked or found by itself, and the start names it.
 function Test-Config([string]$Path) {
-    if (-not $Path) { return New-Check 'warn' 'None: the program keeps its caches and saves in %LOCALAPPDATA%\hle; your copy is then to be picked.' }
+    if (-not $Path) { return New-Check 'warn' 'None: the program keeps its caches and saves in %LOCALAPPDATA%\hle, and your copy is found by itself.' }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return New-Check 'bad' "No file $Path." }
     if ([IO.File]::ReadAllText($Path) -notmatch '(?m)^\s*\[paths\]\s*$') { return New-Check 'bad' 'No [paths] table in it: not an hle.toml (hle.example.toml shows one).' }
     $game = Get-ConfigValue $Path 'game_dir'
-    if (-not $game) { return New-Check 'bad' 'No game_dir in it (the folder of your own copy).' }
-    if (-not (Test-Path -LiteralPath $game -PathType Container)) { return New-Check 'bad' "Its game_dir $game does not exist." }
+    foreach ($k in 'cache_dir', 'data_dir') {
+        $v = Get-ConfigValue $Path $k
+        if ($v) {
+            $root = ''
+            try { $root = [IO.Path]::GetPathRoot($v) } catch { }
+            if ($root -and -not (Test-Path -LiteralPath $root)) { return New-Check 'bad' "Its $k is on $root, which this PC has not." }
+        }
+    }
+    if (-not $game) { return New-Check 'warn' 'No game_dir in it (the folder of your own copy): the copy is picked or found by itself.' }
+    if (-not (Test-Path -LiteralPath $game -PathType Container)) { return New-Check 'warn' "Its game_dir $game is not here (another PC's?): the copy is picked or found instead." }
     foreach ($k in 'game_dir', 'cache_dir', 'data_dir', 'fidelityfx_dir') {
         $v = Get-ConfigValue $Path $k
         if ($v -and (Test-Inside $v $repo)) { return New-Check 'bad' "Its $k is inside the repository: the program refuses that." }
@@ -867,10 +992,18 @@ function Get-SmallerStop($S) {
 function Get-Warnings($S) {
     $w = @()
     $config = Get-ConfigPath $S
-    $exe = Test-TitleExe (Resolve-Exe $S).Path (Get-ConfigValue $config 'game_dir')
+    $copy = Resolve-Exe $S
+    $exe = Test-TitleExe $copy.Path (Get-ConfigValue $config 'game_dir')
     if ($exe.Level -ne 'ok') { $w += "Your copy: $($exe.Text)" }
-    $settings = Test-Config $(if ($S.Config) { $S.Config } else { $config })
+    if ($S.Exe -and $S.Exe -ne $copy.Path -and $copy.Path) { $w += "Your copy: the path picked ($($S.Exe)) is not here: using $($copy.Path)." }
+    $settings = Test-Config $config
     if ($settings.Level -eq 'bad') { $w += "Settings file: $($settings.Text)" }
+    if ($S.Config -and $S.Config -ne $config) {
+        $w += "Settings file: the file picked ($($S.Config)) is not here: $(if ($config) { "using $config." } else { 'none, so the program keeps its caches and saves in %LOCALAPPDATA%\hle.' })"
+    }
+    if ($env:HLE_CONFIG -and $env:HLE_CONFIG -ne $config -and $env:HLE_CONFIG -ne $S.Config) {
+        $w += "Settings file: HLE_CONFIG names $($env:HLE_CONFIG), which is not here: $(if ($config) { "using $config." } else { 'none, so the program keeps its caches and saves in %LOCALAPPDATA%\hle.' })"
+    }
     $build = Resolve-Build $S
     if (-not (Test-Path (Join-Path $repo "target\$build\hle.exe"))) { $w += "No target\$build\hle.exe yet: build it first (start.cmd once, or README.md)." }
     $smaller = $S.Console -eq 'series-s'
@@ -881,6 +1014,7 @@ function Get-Warnings($S) {
         $ffx = Test-FidelityFX $ffxPath
         # On the smaller model a folder missing or refused is what Start waits for, said above.
         if ($ffx.Level -ne 'ok' -and -not ($smaller -and ($ffx.Level -eq 'bad' -or -not $ffxPath))) { $w += "AMD's DLLs: $($ffx.Text)" }
+        if ($S.FidelityFX -and $S.FidelityFX -ne $ffxPath -and $ffxPath) { $w += "AMD's DLLs: the folder picked ($($S.FidelityFX)) is not here: using $ffxPath." }
     }
     if ($smaller -and $S.RenderScale -ne 'title') { $w += 'Render scale: it does nothing on the smaller console model, and play.ps1 leaves it out.' }
     if ($S.FrameGen -eq 'on') {
@@ -947,7 +1081,11 @@ function Invoke-Start($S, [bool]$CachesOnly) {
         return 1
     }
     if ($file -and -not $Log) { & $say "The output is kept in $file too." }
-    if ($S.Config) { $env:HLE_CONFIG = $S.Config }
+    # The choices may come from another PC: only a settings file that is here is handed over, and the
+    # paths another PC left in the environment are cleared (Clear-ForeignPaths).
+    $configPath = Get-ConfigPath $S
+    if ($configPath) { $env:HLE_CONFIG = $configPath } else { Remove-Item Env:HLE_CONFIG -ErrorAction SilentlyContinue }
+    Clear-ForeignPaths
     # Borderless or a window, when chosen, holds over HLE_FULLSCREEN in this PC's environment, for
     # this start only; this PC's setting leaves it to play.ps1.
     if ($S.Window -ne 'pc') { $env:HLE_FULLSCREEN = $(if ($S.Window -eq 'window') { '0' } else { '1' }) }
@@ -1323,10 +1461,19 @@ if ($Facts) {
     $exe = Resolve-Exe $s
     $config = Get-ConfigPath $s
     $exeCheck = Test-TitleExe $exe.Path (Get-ConfigValue $config 'game_dir')
-    $configPath = $(if ($s.Config) { $s.Config } else { $config })
+    if ($s.Exe -and $s.Exe -ne $exe.Path -and $exe.Path) {
+        $exeCheck = New-Check $exeCheck.Level "$($exeCheck.Text) The path picked ($($s.Exe)) is not here: using $($exe.Path)."
+    }
+    $configPath = $config
     $configCheck = Test-Config $configPath
+    if ($s.Config -and $s.Config -ne $config) {
+        $configCheck = New-Check 'warn' "The file picked ($($s.Config)) is not here: $(if ($config) { "using $config." } else { 'none, so the program keeps its caches and saves in %LOCALAPPDATA%\hle.' })"
+    }
     $ffx = Find-FidelityFX $s
     $ffxCheck = Test-FidelityFX $ffx.Path
+    if ($s.FidelityFX -and $s.FidelityFX -ne $ffx.Path -and $ffx.Path) {
+        $ffxCheck = New-Check $ffxCheck.Level "$($ffxCheck.Text) The folder picked ($($s.FidelityFX)) is not here: using $($ffx.Path)."
+    }
     $build = Resolve-Build $s
     $preset = Resolve-Preset $s
     $built = Join-Path $repo "target\$build\hle.exe"
