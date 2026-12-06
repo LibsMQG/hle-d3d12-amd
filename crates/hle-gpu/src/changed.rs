@@ -79,7 +79,16 @@ pub(crate) fn updating<R>(from: usize, to: usize, update: impl FnOnce() -> R) ->
     with_cause(crate::intent::not_kept_would_fall(from as u64, to as u64), update)
 }
 
-fn with_cause<R>(cause: Option<usize>, run: impl FnOnce() -> R) -> R {
+/// Where a copy made now on this thread falls as the intent not kept, as
+/// [`updating`] set it: for the parts of an update that other threads take
+/// (`Shadow::take_all`), which hold it with [`with_cause`].
+pub(crate) fn would_fall() -> Option<usize> {
+    WOULD_FALL.get()
+}
+
+/// Runs `run` with the copies made on this thread known to fall at `cause`;
+/// the thread's own is given back after.
+pub(crate) fn with_cause<R>(cause: Option<usize>, run: impl FnOnce() -> R) -> R {
     let was = WOULD_FALL.replace(cause);
     let out = run();
     WOULD_FALL.set(was);
@@ -294,7 +303,7 @@ fn say(stats: &Stats, frames: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Difference, Looks, Stats, Totals, WOULD_FALL, difference, holding, looked_at, looks_of, with_cause};
+    use super::{Difference, Looks, Stats, Totals, WOULD_FALL, difference, holding, looked_at, looks_of, with_cause, would_fall};
 
     #[test]
     fn equal_bytes_differ_nowhere() {
@@ -354,6 +363,27 @@ mod tests {
         });
         assert_eq!(inside, (Some(3), None));
         assert_eq!(WOULD_FALL.get(), None);
+    }
+
+    /// The parts of an update taken on another thread fall where the update
+    /// does when they are given its place, and only while they run: a thread
+    /// has none of its own (a third counting drive looked at 46 % of what
+    /// fell the first time in an allocation, the parts of the long copies
+    /// that the updating thread took itself).
+    #[test]
+    fn where_a_copy_falls_goes_with_the_parts_other_threads_take() {
+        let seen = with_cause(Some(2), || {
+            let cause = would_fall();
+            std::thread::spawn(move || {
+                let own = WOULD_FALL.get();
+                let given = with_cause(cause, || WOULD_FALL.get());
+                (own, given, WOULD_FALL.get())
+            })
+            .join()
+            .expect("the other thread")
+        });
+        assert_eq!(seen, (None, Some(2), None));
+        assert_eq!(would_fall(), None);
     }
 
     /// A copy is counted under its reservation when there is one, and under

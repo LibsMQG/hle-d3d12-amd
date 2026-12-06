@@ -4580,11 +4580,18 @@ impl Shadow {
             }
         }
         let this = std::ptr::from_ref(self) as usize;
+        // (`HLE_CHANGED_BYTES`) Where the update's copies fall as the intent
+        // not kept is held by this thread: the parts others take hold it too.
+        #[cfg(feature = "diagnostics")]
+        let cause = crate::changed::would_fall();
         wide_each(parts.len(), move |i| {
             // SAFETY: `wide_each` returns when every part is done, before
             // the borrow of `self` ends. The parts lie apart.
             let this = unsafe { &*(this as *const Shadow) };
             let (from, to, known) = parts[i];
+            #[cfg(feature = "diagnostics")]
+            crate::changed::with_cause(cause, || this.take(from, to, known));
+            #[cfg(not(feature = "diagnostics"))]
             this.take(from, to, known);
         });
         bytes
