@@ -743,6 +743,94 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
 pub(crate) const AHEAD_GAP: usize = (8 << 20) / PAGE;
 /// The most one asking covers (its answer needs 8 bytes per 4 KiB page).
 pub(crate) const AHEAD_MAX: usize = (1 << 30) / PAGE;
+
+/// Whether a submission's ranges are asked about together only across gaps
+/// of `HLE_ASK_NARROW_KB` (1024 if not given) instead of [`AHEAD_GAP`]'s
+/// 8 MiB: `HLE_ASK_NARROW=1`, or its phases of `HLE_AB=<s>,HLE_ASK_NARROW`
+/// (diagnostics); off by default.
+///
+/// Why: the submissions' one
+/// askings walk ~1,586 MB a frame in the cell (160 calls, 4.6 ms, 1,630
+/// pages of 4 KiB found written), and an asking costs by the MB it walks
+/// (~0.8 us a MB alone, ~1.5 with eight threads at work) and by the written
+/// pages it resets (~1.6-13 us each with other threads at work: the reset
+/// reaches their processors). A gap asked is MB walked, and written pages of
+/// it reset that no range of the submission holds; another call costs 2-40
+/// us. How much of the 1,586 MB are gaps was not known (the line of
+/// [`levers_line`] says it). Nothing is seen later than before: every range
+/// is still asked, together or alone ([`ask_rest`]).
+fn ask_narrow() -> bool {
+    #[cfg(feature = "diagnostics")]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("HLE_ASK_NARROW")) {
+            return crate::ab::on(bit);
+        }
+    }
+    #[cfg(test)]
+    if let Some(on) = ASK_NARROW_IN_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_ASK_NARROW").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`ask_narrow`], for what this thread does (`None`: as the process).
+    pub(crate) static ASK_NARROW_IN_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The gap, in pages, across which a submission's ranges are asked about
+/// together: [`AHEAD_GAP`], or with [`ask_narrow`] `HLE_ASK_NARROW_KB`.
+fn ahead_gap() -> usize {
+    if !ask_narrow() {
+        return AHEAD_GAP;
+    }
+    static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *GAP.get_or_init(|| {
+        let kb = std::env::var("HLE_ASK_NARROW_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1024);
+        kb.saturating_mul(1 << 10) / PAGE
+    })
+}
+
+/// Counts since the last line (diagnostics), of the submissions' one
+/// askings ([`ask_once`]): kernel calls, those of them for a range alone,
+/// pages (64 KiB) asked, pages of the submissions' ranges, and the 4 KiB
+/// found written in the ranges and in the gaps between them.
+#[cfg(feature = "diagnostics")]
+static NARROW: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+#[cfg(feature = "diagnostics")]
+const N_CALLS: usize = 0;
+#[cfg(feature = "diagnostics")]
+const N_LONE: usize = 1;
+#[cfg(feature = "diagnostics")]
+const N_ASKED: usize = 2;
+#[cfg(feature = "diagnostics")]
+const N_RANGES: usize = 3;
+#[cfg(feature = "diagnostics")]
+const N_IN: usize = 4;
+#[cfg(feature = "diagnostics")]
+const N_GAPS: usize = 5;
+
+#[cfg(feature = "diagnostics")]
+fn narrow_count(what: usize, n: u64) {
+    NARROW[what].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Page ranges in order of their starts, those that overlap or touch made
+/// one (diagnostics).
+#[cfg(feature = "diagnostics")]
+fn merged(pieces: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(pieces.len());
+    for &(a, b) in pieces {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
 /// Asks the kernel about many ranges `(start, end)` at once, before the
 /// [`writes`] of each: ranges close together are one asking, and `writes`
 /// then answers from the journal until [`ask_ahead_done`]. The world's
@@ -781,13 +869,14 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
     pieces.sort_unstable();
     let _all = (!held).then(Asking::hold_all);
     let (mut asked, mut written) = (Vec::new(), Vec::new());
+    let gap = ahead_gap();
     let mut i = 0;
     while i < pieces.len() {
         let first = pieces[i].0;
         let mut last = pieces[i].1;
         let mut k = i + 1;
         while k < pieces.len()
-            && pieces[k].0 <= last + AHEAD_GAP
+            && pieces[k].0 <= last + gap
             && last.max(pieces[k].1) - first <= AHEAD_MAX
         {
             last = last.max(pieces[k].1);
@@ -795,6 +884,25 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         }
         ask_run(&pieces[i..k], &mut asked, &mut written);
         i = k;
+    }
+    #[cfg(feature = "diagnostics")]
+    if held {
+        // What was walked and found, against the ranges (C8).
+        let union = merged(&pieces);
+        let (mut inside, mut between) = (0, 0);
+        for &(page, parts) in &written {
+            let i = union.partition_point(|r| r.0 <= page);
+            let n = u64::from(parts.count_ones());
+            if i > 0 && page < union[i - 1].1 {
+                inside += n;
+            } else {
+                between += n;
+            }
+        }
+        narrow_count(N_CALLS, asked.len() as u64);
+        narrow_count(N_ASKED, asked.iter().map(|r| (r.1 - r.0) as u64).sum());
+        narrow_count(N_IN, inside);
+        narrow_count(N_GAPS, between);
     }
     note_hot(&written);
     if port_journal() {
@@ -1055,6 +1163,13 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     if !once() {
         return;
     }
+    #[cfg(feature = "diagnostics")]
+    {
+        // The pages of the submission's ranges (C8), before anything is held.
+        let mut pieces: Vec<(usize, usize)> = ranges.iter().filter(|r| r.0 < r.1).map(|&(s, e)| (s / PAGE, e.div_ceil(PAGE))).collect();
+        pieces.sort_unstable();
+        narrow_count(N_RANGES, merged(&pieces).iter().map(|r| (r.1 - r.0) as u64).sum());
+    }
     ask_once_end();
     // Both parts under one hold of everything: no other
     // asking comes between the two, so none can take the kernel's answer for
@@ -1098,6 +1213,14 @@ fn ask_rest(ranges: &[(usize, usize)], held: bool) {
         }
     }
     ahead = held_ahead.take();
+    #[cfg(feature = "diagnostics")]
+    if held {
+        // Ranges asked alone: all of what was found is in them (C8).
+        narrow_count(N_CALLS, asked.len() as u64);
+        narrow_count(N_LONE, asked.len() as u64);
+        narrow_count(N_ASKED, asked.iter().map(|r| (r.1 - r.0) as u64).sum());
+        narrow_count(N_IN, written.iter().map(|w| u64::from(w.1.count_ones())).sum());
+    }
     ahead.extend(asked);
     note_hot(&written);
     // A number of its own, and the one this asking stands under: between
@@ -1501,6 +1624,33 @@ pub(crate) fn nothing_new_short(why: Short) {
     notes_counts::short(why);
     #[cfg(not(feature = "diagnostics"))]
     let _ = why;
+}
+
+/// The line of the submissions' one askings ([`ask_narrow`], C8), per frame
+/// (diagnostics); none while nothing was asked.
+pub(crate) fn levers_line(frames: f64) {
+    #[cfg(feature = "diagnostics")]
+    {
+        let n: [f64; 6] = std::array::from_fn(|i| NARROW[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+        if n[N_CALLS] == 0.0 {
+            return;
+        }
+        let mb = |pages: f64| pages * PAGE as f64 / (1 << 20) as f64;
+        tracing::info!(
+            "the submissions' one askings per frame (HLE_ASK_NARROW, now {}, gap {} KiB): {:.1} kernel calls, {:.1} of them for a \
+             range alone; {:.1} MB asked for {:.1} MB of ranges; {:.0} pages of 4 KiB found written in the ranges, {:.0} between them",
+            if ask_narrow() { "on" } else { "off" },
+            (ahead_gap() * PAGE) >> 10,
+            n[N_CALLS],
+            n[N_LONE],
+            mb(n[N_ASKED]),
+            mb(n[N_RANGES]),
+            n[N_IN],
+            n[N_GAPS],
+        );
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = frames;
 }
 
 /// [`nothing_new`]'s line of the frame lines, per frame (diagnostics).
@@ -5190,6 +5340,41 @@ mod tests {
         let last = journal().notes.range(p / PAGE + 1, p / PAGE + 2).first().map(|n| n.1);
         ask_once_end();
         assert!(last.is_some_and(|last| last > copied), "{last:?} is not after {copied}");
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// `HLE_ASK_NARROW` ([`ask_narrow`]): a submission's two ranges 4 MiB
+    /// apart are asked about together, across the gap, with the 8 MiB of
+    /// [`AHEAD_GAP`], and each alone with 1 MiB; both are held by the asking
+    /// either way, the gap only the first.
+    #[test]
+    fn a_narrow_asking_leaves_the_gap() {
+        let _serial = crate::watch::serial_test();
+        const MIB: usize = 1 << 20;
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), 8 * MIB, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) } as usize;
+        assert_ne!(p, 0);
+        let (a, b, gap) = ((p, p + PAGE), (p + 4 * MIB, p + 4 * MIB + PAGE), (p + 2 * MIB, p + 2 * MIB + PAGE));
+        let held = |r: (usize, usize)| asked(r.0, r.1).is_some();
+        for narrow in [false, true] {
+            ASK_NARROW_IN_TEST.set(Some(narrow));
+            assert_eq!(ahead_gap(), if narrow { MIB / PAGE } else { AHEAD_GAP });
+            // (Again if another test's submission ended it.)
+            let mut gap_held = None;
+            for _ in 0..100 {
+                ask_once(&[a, b]);
+                if held(a) && held(b) {
+                    gap_held = Some(held(gap));
+                    if held(a) && held(b) {
+                        break;
+                    }
+                }
+            }
+            ask_once_end();
+            assert_eq!(gap_held, Some(!narrow), "narrow {narrow}: the gap held");
+        }
+        ASK_NARROW_IN_TEST.set(None);
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
     }
