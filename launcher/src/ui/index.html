@@ -292,6 +292,8 @@ let planWanted = true;    // counted with the next facts: at the opening, after 
 let ffxGet = null;        // Get AMD's DLLs: { busy, text, level }
 let ffxFromStart = false;
 let shortcutSay = null;   // { text, level }
+let shortcutThere = null; // the desktop shortcut's path when it is there (init, then each answer)
+let shortcutBusy = false;
 let modal = null;         // a question or a list over the page
 // The Output tab: the start's output from its file, as far as it was read (`to`).
 const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idle: false, running: false, got: false };
@@ -641,7 +643,7 @@ function renderHome() {
   }
 
   const home = h('div', { class: 'home' }, hero,
-    h('div', { class: 'mid' }, h('div', { class: 'col left' }, left), h('div', { class: 'col right' }, preloadCard(), lastCard())),
+    h('div', { class: 'mid' }, h('div', { class: 'col left' }, left), h('div', { class: 'col right' }, preloadCard(), lastCard(), shortcutCard())),
     bottom());
   return home;
 }
@@ -699,6 +701,26 @@ function busyWhy() {
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
   if (emptying) return 'Emptying the caches…';
   return '';
+}
+
+// The desktop shortcut: Make it while it is not there; once it is, the button is off and says so.
+function shortcutButton(id) {
+  const there = !!shortcutThere;
+  return h('button', { class: 'ghost' + (there ? ' small' : ''), id, disabled: there || shortcutBusy,
+    title: there ? shortcutThere : 'Makes hle-d3d12-amd.lnk on the desktop',
+    onclick: () => { shortcutBusy = true; render(); post('shortcut'); } },
+    there ? '✓ Made' : shortcutBusy ? 'Making it…' : 'Make it');
+}
+
+function shortcutCard() {
+  const there = !!shortcutThere;
+  return h('div', { class: 'card tile', id: 'shortcut-home', style: 'flex:none' },
+    h('div', { class: 'round', style: 'background:' + (there ? '#15291E' : '#1A1F27') + ';color:var(--' + (there ? 'ok' : 'mute2') + ')' }, icon('home')),
+    h('div', { class: 'body' }, h('div', { class: 'title' }, 'Desktop shortcut'),
+      h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: shortcutThere || '' },
+        there ? 'On the desktop: it opens this window.' : 'Not on the desktop yet.'),
+      shortcutSay && shortcutSay.level === 'bad' ? h('div', { class: 'note', style: 'color:var(--bad)' }, shortcutSay.text) : null),
+    shortcutButton('make-shortcut-home'));
 }
 
 function lastCard() {
@@ -978,7 +1000,7 @@ function factRow(k) {
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'Desktop shortcut'),
         h('div', { class: 'note' }, 'hle-d3d12-amd.lnk on the desktop: it opens this window.'), say(shortcutSay)),
-      h('button', { class: 'ghost', id: 'make-shortcut', onclick: () => post('shortcut') }, 'Make it'));
+      shortcutButton('make-shortcut'));
   }
   const logs = k === '#logs';
   return h('div', { class: 'row' },
@@ -1323,6 +1345,7 @@ function onMessage(m) {
       }
       if (m.running) run = { preload: false, since: Date.now(), progress: null, cachesDone: true };
       if (m.last) last = m.last;
+      shortcutThere = m.shortcut || null;
       render();
       if (m.repo) {
         askFacts();
@@ -1430,6 +1453,8 @@ function onMessage(m) {
       break;
     case 'shortcut':
       shortcutSay = { text: m.text || '', level: m.level || '' };
+      shortcutBusy = false;
+      if (m.there) shortcutThere = m.there;
       render();
       break;
     case 'list':

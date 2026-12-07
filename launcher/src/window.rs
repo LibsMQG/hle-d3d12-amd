@@ -680,13 +680,14 @@ fn hello() {
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"shot":{shot},"running":{running},"last":{last}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
         json_path(&p.logs),
         json_str(&view),
         json_str(env!("CARGO_PKG_VERSION")),
+        shortcut_there().as_deref().map_or("null".to_string(), json_path),
     ));
 }
 
@@ -1375,22 +1376,48 @@ fn pick(hwnd: HWND, key: &str, current: &str) -> Option<String> {
     }
 }
 
-/// The desktop shortcut, hle-d3d12-amd.lnk (as scripts\setup.ps1 names it): it opens this program.
+/// The desktop shortcut's name (as scripts\setup.ps1 names it).
+const SHORTCUT: &str = "hle-d3d12-amd.lnk";
+
+/// The desktop shortcut when it is there (Home shows it made, and does not make it again).
+fn shortcut_there() -> Option<PathBuf> {
+    desktop().map(|d| d.join(SHORTCUT)).filter(|lnk| lnk.is_file())
+}
+
+/// The desktop shortcut, hle-d3d12-amd.lnk: it opens this program, on the choices file this window was
+/// opened on (`-Settings`) when it was given one. Not written again when it is there.
 fn shortcut() -> String {
+    if let Some(lnk) = shortcut_there() {
+        return format!(
+            r#"{{"kind":"shortcut","level":"ok","there":{},"text":{}}}"#,
+            json_path(&lnk),
+            json_str(&format!("Already there: {}.", lnk.display()))
+        );
+    }
     let made = || -> std::result::Result<PathBuf, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let desktop = desktop().ok_or_else(|| "the desktop folder was not found".to_string())?;
-        let lnk = desktop.join("hle-d3d12-amd.lnk");
+        let lnk = desktop.join(SHORTCUT);
         let dir = paths().repo.clone().or_else(|| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
-        write_shortcut(&lnk, &exe, &dir).map_err(|e| e.message())?;
+        let arguments = shortcut_arguments(args().settings.as_deref());
+        write_shortcut(&lnk, &exe, &dir, &arguments).map_err(|e| e.message())?;
         Ok(lnk)
     };
     match made() {
         Ok(lnk) => format!(
-            r#"{{"kind":"shortcut","level":"ok","text":{}}}"#,
+            r#"{{"kind":"shortcut","level":"ok","there":{},"text":{}}}"#,
+            json_path(&lnk),
             json_str(&format!("Made: {}. It opens this window.", lnk.display()))
         ),
-        Err(e) => format!(r#"{{"kind":"shortcut","level":"bad","text":{}}}"#, json_str(&format!("Not made: {e}."))),
+        Err(e) => format!(r#"{{"kind":"shortcut","level":"bad","there":null,"text":{}}}"#, json_str(&format!("Not made: {e}."))),
+    }
+}
+
+/// The shortcut's arguments: `-Settings "<file>"` for a window opened on its own choices file, else none.
+fn shortcut_arguments(settings: Option<&Path>) -> String {
+    match settings {
+        Some(file) => format!("-Settings \"{}\"", std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()).display()),
+        None => String::new(),
     }
 }
 
@@ -1399,13 +1426,14 @@ fn desktop() -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok().map(|p| PathBuf::from(take_string(p))) }
 }
 
-/// A shortcut `lnk` to `target`, started in `dir`; COM must be on in this thread.
-fn write_shortcut(lnk: &Path, target: &Path, dir: &Path) -> Result<()> {
-    let (lnk, target, dir) = (HSTRING::from(lnk), HSTRING::from(target), HSTRING::from(dir));
+/// A shortcut `lnk` to `target` with `arguments`, started in `dir`; COM must be on in this thread.
+fn write_shortcut(lnk: &Path, target: &Path, dir: &Path, arguments: &str) -> Result<()> {
+    let (lnk, target, dir, arguments) = (HSTRING::from(lnk), HSTRING::from(target), HSTRING::from(dir), HSTRING::from(arguments));
     // SAFETY: the shell's own shortcut object, with strings that live through the calls.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(PCWSTR(target.as_ptr()))?;
+        link.SetArguments(PCWSTR(arguments.as_ptr()))?;
         link.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?;
         link.SetDescription(w!("hle-d3d12-amd: the start window (hle-launcher.exe)"))?;
         link.cast::<IPersistFile>()?.Save(PCWSTR(lnk.as_ptr()), true)
@@ -1465,9 +1493,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let lnk = dir.join("test.lnk");
         let exe = std::env::current_exe().unwrap();
-        write_shortcut(&lnk, &exe, &dir).unwrap();
+        write_shortcut(&lnk, &exe, &dir, &shortcut_arguments(Some(Path::new(r"C:\x\choices.ini")))).unwrap();
         let bytes = fs::read(&lnk).unwrap();
         let _ = fs::remove_dir_all(&dir);
+        assert_eq!(shortcut_arguments(Some(Path::new(r"C:\x\choices.ini"))), r#"-Settings "C:\x\choices.ini""#);
+        assert_eq!(shortcut_arguments(None), "");
         // A shell link starts with its header's size, 0x4C.
         assert!(bytes.len() > 0x4C && bytes[..4] == [0x4C, 0, 0, 0], "not a shortcut: {} bytes", bytes.len());
     }
