@@ -62,6 +62,13 @@ pub(crate) struct Pending {
     /// before the render phases): made and kept, since the world draws it
     /// within seconds ([`created`]).
     world: AtomicBool,
+    /// Created by the title in play (after its render phases), warmed and
+    /// released at the menu: made and kept now, ahead of its first draw
+    /// (`HLE_PLAY_AHEAD`, [`created`]).
+    ahead: AtomicBool,
+    /// When its last making began (`crate::host::now_ms`, plus one; 0 never):
+    /// a long wait for it is the making since then plus its time in the queue.
+    make_began_ms: AtomicU64,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -104,6 +111,8 @@ impl Pending {
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
+            ahead: AtomicBool::new(false),
+            make_began_ms: AtomicU64::new(0),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -125,6 +134,8 @@ impl Pending {
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
+            ahead: AtomicBool::new(false),
+            make_began_ms: AtomicU64::new(0),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -208,8 +219,12 @@ impl Pending {
         // One the title created during its world's load (`HLE_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
         // commit guard as the drawn ones and the quad mask variants.
+        // So is one the title created in play (`HLE_PLAY_AHEAD`, [`created`]).
         let world = !compute
-            && kept_under_commit_guard(self.world.load(Ordering::Relaxed), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+            && kept_under_commit_guard(
+                self.world.load(Ordering::Relaxed) || self.ahead.load(Ordering::Relaxed),
+                DRAWN_COMMIT_LOW.load(Ordering::Relaxed),
+            );
         let keep_resident = (compute && !defer_compute) || keep_quad || keep_graphics_pipelines() || keep_drawn || world;
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
@@ -658,6 +673,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             // The next start keeps it resident once made ([`drawn_before`]).
             super::created::note_drawn(&p.key);
         }
+        if p.ahead.load(Ordering::Relaxed) {
+            note_play_ahead_asked(p.made.get().is_some());
+        }
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
@@ -688,9 +706,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     // Keep synchronous waits for every compute and skin-bake
                     // pipeline (`lasting()`) and during initial world load
                     // (`!PHASES_DONE` or `< 120` gameplay frames). Once in
-                    // gameplay, non-lasting graphics pipelines allow a bounded
-                    // 1-frame miss (`dropped_once`, or repeated async skips when
-                    // `HLE_ASYNC_PIPELINES=1`) so background workers compile them
+                    // gameplay, non-lasting graphics pipelines skip their draws
+                    // while they are made (one frame only with
+                    // `HLE_ASYNC_PIPELINES=once`) so background workers make them
                     // without multi-second driving stalls.
                     // `HLE_ASYNC_PIPELINES=0` keeps every wait (as
                     // before PR #2673), and each skip is counted in the log.
@@ -815,10 +833,12 @@ pub(crate) fn world_loaded() -> bool {
     PHASES_DONE.load(Ordering::Relaxed) && GAMEPLAY_FRAMES.load(Ordering::Relaxed) >= 120
 }
 
-/// `HLE_ASYNC_PIPELINES`: unset (or anything else) one skipped wait a
-/// pipeline after the world is loaded (PR #2673's default); `1`/`on`/`true`/
-/// `yes` repeated skips while it is made; `0`/`off`/`false`/`no` every wait
-/// kept, as before PR #2673 (each fix can be turned off alone).
+/// `HLE_ASYNC_PIPELINES`: unset (or anything else) repeated skips while a
+/// pipeline is made, after the world is loaded: with one skip only, the next
+/// frame waited for the whole making, up to 1.3 s on a mesh pipeline drawn for
+/// the first time (5 such freezes in a run, none with repeated skips);
+/// `once` one skipped wait a pipeline (PR #2673's default); `0`/`off`/`false`/
+/// `no` every wait kept, as before PR #2673 (each fix can be turned off alone).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AsyncPipelines {
     Off,
@@ -828,9 +848,9 @@ enum AsyncPipelines {
 
 fn async_pipelines_from(value: Option<&str>) -> AsyncPipelines {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "true" | "yes" | "on") => AsyncPipelines::Repeat,
+        Some("once") => AsyncPipelines::Once,
         Some("0" | "false" | "no" | "off") => AsyncPipelines::Off,
-        _ => AsyncPipelines::Once,
+        _ => AsyncPipelines::Repeat,
     }
 }
 
@@ -913,22 +933,39 @@ mod world_load_tests {
     fn pending_non_lasting_pipeline_bounds_drops_unless_opted_in() {
         assert!(!should_skip_wait_in_play(false, false, false, false));
         assert!(!should_skip_wait_in_play(true, true, false, true));
-        // Default: bounded to first miss (dropped_once == false), waits on second use.
+        // `once`: bounded to first miss (dropped_once == false), waits on second use.
         assert!(should_skip_wait_in_play(false, true, false, false));
         assert!(!should_skip_wait_in_play(false, true, true, false));
-        // Opt-in (HLE_ASYNC_PIPELINES=1): allows repeated async misses while pending.
+        // Default (repeat): allows repeated async misses while pending.
         assert!(should_skip_wait_in_play(false, true, true, true));
     }
 
     #[test]
     fn the_switch_reads_off_once_and_repeat() {
         use super::{AsyncPipelines, async_pipelines_from};
-        assert_eq!(async_pipelines_from(None), AsyncPipelines::Once);
-        assert_eq!(async_pipelines_from(Some("")), AsyncPipelines::Once);
+        assert_eq!(async_pipelines_from(None), AsyncPipelines::Repeat);
+        assert_eq!(async_pipelines_from(Some("")), AsyncPipelines::Repeat);
+        assert_eq!(async_pipelines_from(Some(" Once ")), AsyncPipelines::Once);
         assert_eq!(async_pipelines_from(Some(" 0 ")), AsyncPipelines::Off);
         assert_eq!(async_pipelines_from(Some("OFF")), AsyncPipelines::Off);
         assert_eq!(async_pipelines_from(Some("1")), AsyncPipelines::Repeat);
         assert_eq!(async_pipelines_from(Some("on")), AsyncPipelines::Repeat);
+    }
+
+    /// `HLE_PLAY_AHEAD` is on unless turned off; one made ahead is queued
+    /// even though it was warmed and released at the menu; the making's own
+    /// time is told from when it began.
+    #[test]
+    fn play_ahead_reads_on_by_default_and_queues_a_warmed_one() {
+        use super::{making_ms, parse_play_ahead, queue_skips_warmed};
+        assert!(parse_play_ahead(None));
+        assert!(parse_play_ahead(Some("1")));
+        assert!(!parse_play_ahead(Some(" 0 ")));
+        assert!(!parse_play_ahead(Some("Off")));
+        assert!(queue_skips_warmed(true, false));
+        assert!(!queue_skips_warmed(true, true));
+        assert_eq!(making_ms(0, 500), 0);
+        assert_eq!(making_ms(101, 350), 250);
     }
 }
 
@@ -1094,6 +1131,10 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
             let (from_blob, compiled) = super::blobs::in_play_counts();
             tracing::info!(
                 ms = waited.as_millis() as u64,
+                // Its making alone (the rest of `ms` it stood in the queue or
+                // behind the worker's priority), and whether it was made ahead.
+                make_ms = making_ms(p.make_began_ms.load(Ordering::Relaxed), crate::host::now_ms()),
+                ahead = p.ahead.load(Ordering::Relaxed),
                 made_by_this_thread = here,
                 compute = p.computes(),
                 lasting = p.lasting(),
@@ -1125,6 +1166,12 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     } else {
         IN_WAIT.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// How long the making that began at `began` (`make_began_ms`) has taken by
+/// `now`, in ms; 0 when none began.
+fn making_ms(began: u64, now: u64) -> u64 {
+    if began == 0 { 0 } else { now.saturating_sub(began - 1) }
 }
 
 /// A wait for a pipeline long enough to be seen as a hitch.
@@ -1326,6 +1373,7 @@ fn claim(p: &Pending) -> bool {
 /// ([`super::blobs::in_play`]).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
+    p.make_began_ms.store(crate::host::now_ms() + 1, Ordering::Relaxed);
     super::blobs::in_play(|| p.make());
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
@@ -1473,7 +1521,10 @@ fn queue(p: &Arc<Pending>) {
     // One made and released already has its blob: its first draw makes it,
     // unless the title created it during its world's load: a blob on disk
     // is not a live pipeline, so that one is made and kept now.
-    if queue_skips_warmed(p.warmed.load(Ordering::Relaxed), p.world.load(Ordering::Relaxed)) {
+    if queue_skips_warmed(
+        p.warmed.load(Ordering::Relaxed),
+        p.world.load(Ordering::Relaxed) || p.ahead.load(Ordering::Relaxed),
+    ) {
         return;
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
@@ -1511,6 +1562,21 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
         && world_load_admits(&p)
     {
         p.world.store(true, Ordering::Relaxed);
+    }
+    // In play (`HLE_PLAY_AHEAD`): a creation of one warmed and released at
+    // the menu is made and kept now, ahead of its first draw. Left alone, its
+    // first draw made it whole (translation, root signature, the driver's
+    // object from its blob) while the frame waited: 0.8 to 1.3 s each in one
+    // run on an RX 7900 XTX, five times in six minutes of play.
+    if play_ahead()
+        && !p.computes()
+        && PHASES_DONE.load(Ordering::Relaxed)
+        && p.made.get().is_none()
+        && !p.ahead.load(Ordering::Relaxed)
+        && p.asked.load(Ordering::Relaxed) == u64::MAX
+        && play_ahead_admits()
+    {
+        p.ahead.store(true, Ordering::Relaxed);
     }
     queue(&p);
     // `HLE_QUAD_PREWARM`: a creation before the render phases (the menu's
@@ -1569,6 +1635,63 @@ fn world_load_admits(p: &Pending) -> bool {
 /// [`world_load_admits`] for `marked` creations so far and the commit guard.
 fn world_load_may_mark(marked: u64, commit_low: bool) -> bool {
     kept_under_commit_guard(marked < WORLD_LOAD_MAX, commit_low)
+}
+
+/// `HLE_PLAY_AHEAD`: a graphics pipeline the title creates in play, warmed
+/// and released at the menu, is made and kept at its creation ([`created`]).
+/// On unless `0`/`off`/`false`/`no`.
+fn parse_play_ahead(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
+}
+
+fn play_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_play_ahead(std::env::var("HLE_PLAY_AHEAD").ok().as_deref());
+        tracing::info!(on, max = PLAY_AHEAD_MAX, "pipelines: those the title creates in play are made ahead of their first draw (HLE_PLAY_AHEAD)");
+        on
+    })
+}
+
+/// The most in-play creations made ahead and kept: one run created 544 in
+/// six minutes of play; this bounds what a long session holds extra.
+const PLAY_AHEAD_MAX: u64 = 8192;
+
+/// In-play creations marked to make ahead ([`play_ahead_admits`]).
+static PLAY_AHEAD_MARKED: AtomicU64 = AtomicU64::new(0);
+/// Of those, at their first draw or dispatch: made already, and not yet.
+static PLAY_AHEAD_READY: AtomicU64 = AtomicU64::new(0);
+static PLAY_AHEAD_LATE: AtomicU64 = AtomicU64::new(0);
+
+/// Whether one more in-play creation may be made ahead and kept: not past
+/// [`PLAY_AHEAD_MAX`], and not once Windows commit headroom is low (the
+/// drawn pipelines' 4 GiB floor).
+fn play_ahead_admits() -> bool {
+    let marked = PLAY_AHEAD_MARKED.load(Ordering::Relaxed);
+    if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
+        refresh_drawn_commit_guard();
+    }
+    if !kept_under_commit_guard(marked < PLAY_AHEAD_MAX, DRAWN_COMMIT_LOW.load(Ordering::Relaxed)) {
+        return false;
+    }
+    PLAY_AHEAD_MARKED.fetch_add(1, Ordering::Relaxed) < PLAY_AHEAD_MAX
+}
+
+/// At the first draw or dispatch of one made ahead ([`ready`]): whether it
+/// was made by then, said at the 1st, 2nd, 4th, ... first draw.
+fn note_play_ahead_asked(made: bool) {
+    let (counter, other) = if made { (&PLAY_AHEAD_READY, &PLAY_AHEAD_LATE) } else { (&PLAY_AHEAD_LATE, &PLAY_AHEAD_READY) };
+    let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    let all = n + other.load(Ordering::Relaxed);
+    if all.is_power_of_two() {
+        tracing::info!(
+            marked = PLAY_AHEAD_MARKED.load(Ordering::Relaxed),
+            drawn = all,
+            ready = PLAY_AHEAD_READY.load(Ordering::Relaxed),
+            late = PLAY_AHEAD_LATE.load(Ordering::Relaxed),
+            "pipelines (HLE_PLAY_AHEAD): created in play and made ahead; at their first draw, made already (ready) or not yet (late)"
+        );
+    }
 }
 
 /// Whether `HLE_KEEP_WORLD_LOAD` keeps the pipelines made for the world's
@@ -2375,6 +2498,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
                 // If the compiler crashes in here this thread never
                 // returns: `lost` accounts for what follows for it.
                 let _compile = Compile::begin(slot, &p);
+                p.make_began_ms.store(crate::host::now_ms() + 1, Ordering::Relaxed);
                 p.make();
             }
             BUSY.fetch_sub(1, Ordering::Relaxed);
