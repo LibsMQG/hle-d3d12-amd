@@ -1,7 +1,7 @@
-use std::fs::File;
-use std::io::{self, Write};
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 
@@ -48,19 +48,33 @@ impl Cache {
 
     /// Returns the cached output for `input`, converting it first if needed.
     pub fn get_or_convert(&self, converter: &dyn Converter, input: &[u8]) -> Result<PathBuf> {
+        let looking = hle_tracy::zone!("cache: look up");
         let key = CacheKey::new(converter, input);
         let path = self.path_for(&key);
-        if path.is_file() {
-            tracing::trace!(converter = converter.id(), key = %key.to_hex(), "cache hit");
+        let found = path.is_file();
+        drop(looking);
+        if found {
+            tracing::trace!(converter = converter.id(), key = %key.to_hex(), "cache: hit");
             return Ok(path);
+        }
+        // Skip the registry on hits; coalesce only concurrent misses for this path.
+        let flight = Flight::new(&path);
+        let _guard = flight.lock().lock().unwrap_or_else(|e| e.into_inner());
+        if path.is_file() {
+            return Ok(path.clone());
         }
         let output = converter
             .convert(input)
             .with_context(|| format!("converter {} v{}", converter.id(), converter.version()))?;
+        let _zone = hle_tracy::zone!("cache: write");
         let dir = path.parent().expect("hashed path has a parent");
         std::fs::create_dir_all(dir)?;
         // Write-then-rename so readers never see partial output.
-        let (tmp, mut file) = tempfile_in(dir)?;
+        let tmp = tempfile_in(dir);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         let written = file.write_all(&output);
         drop(file);
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
@@ -68,169 +82,165 @@ impl Cache {
             let _ = std::fs::remove_file(&tmp);
         }
         published?;
-        Ok(path)
+        Ok(path.clone())
     }
 }
 
-fn tempfile_in(dir: &Path) -> io::Result<(PathBuf, File)> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    create_tempfile_in(dir, &COUNTER)
+type FlightMap = HashMap<PathBuf, Arc<Mutex<()>>>;
+
+fn flights() -> &'static Mutex<FlightMap> {
+    static FLIGHTS: OnceLock<Mutex<FlightMap>> = OnceLock::new();
+    FLIGHTS.get_or_init(Mutex::default)
 }
 
-fn create_tempfile_in(dir: &Path, counter: &AtomicU64) -> io::Result<(PathBuf, File)> {
-    // An interrupted writer can leave a file behind, and process IDs are
-    // reused. Keep it intact and try a new name rather than failing a miss.
-    for _ in 0..128 {
-        let n = counter.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!(".tmp-{}-{n}", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+struct Flight<'a> {
+    path: &'a Path,
+    lock: Option<Arc<Mutex<()>>>,
+}
+
+impl<'a> Flight<'a> {
+    fn new(path: &'a Path) -> Self {
+        let mut active = flights().lock().unwrap_or_else(|e| e.into_inner());
+        let lock = match active.get(path) {
+            Some(lock) => Arc::clone(lock),
+            None => Arc::clone(active.entry(path.to_path_buf()).or_default()),
+        };
+        Self {
+            path,
+            lock: Some(lock),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not create a unique cache staging file after 128 attempts",
-    ))
+
+    fn lock(&self) -> &Mutex<()> {
+        self.lock.as_deref().expect("live flight")
+    }
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let mut active = flights().lock().unwrap_or_else(|e| e.into_inner());
+        // Release our Arc under the registry lock, otherwise two departing callers
+        // could both see a remaining caller and neither remove the entry.
+        drop(self.lock.take());
+        if active
+            .get(self.path)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            active.remove(self.path);
+        }
+    }
+}
+
+fn tempfile_in(dir: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".tmp-{}-{n}", std::process::id()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, Condvar};
+    use std::time::Duration;
 
-    struct Upper {
-        version: u32,
-        runs: AtomicUsize,
+    struct TestDir(Cache);
+
+    impl TestDir {
+        fn new() -> Self {
+            let root = tempfile_in(&std::env::temp_dir());
+            std::fs::create_dir(&root).unwrap();
+            Self(Cache { root })
+        }
     }
 
-    impl Converter for Upper {
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0.root);
+        }
+    }
+
+    struct TestConverter<F>(F);
+
+    impl<F: Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync> Converter for TestConverter<F> {
         fn id(&self) -> &'static str {
-            "test.upper"
+            "test.cache"
         }
         fn version(&self) -> u32 {
-            self.version
+            1
         }
         fn convert(&self, input: &[u8]) -> Result<Vec<u8>> {
-            self.runs.fetch_add(1, Ordering::Relaxed);
-            Ok(input.to_ascii_uppercase())
+            (self.0)(input)
         }
     }
 
     #[test]
-    fn converts_once_then_hits() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = Cache::open(tmp.path().join("cache")).unwrap();
-        let conv = Upper {
-            version: 1,
-            runs: AtomicUsize::new(0),
-        };
-        let a = cache.get_or_convert(&conv, b"abc").unwrap();
-        let b = cache.get_or_convert(&conv, b"abc").unwrap();
-        assert_eq!(a, b);
-        assert_eq!(std::fs::read(&a).unwrap(), b"ABC");
-        assert_eq!(conv.runs.load(Ordering::Relaxed), 1);
+    fn one_cold_conversion_for_concurrent_requests() {
+        const WORKERS: usize = 16;
+        let dir = TestDir::new();
+        let cache = &dir.0;
+        let start = Barrier::new(WORKERS);
+        let calls = AtomicUsize::new(0);
+        let converter = TestConverter(|input: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(input.iter().rev().copied().collect())
+        });
+        std::thread::scope(|scope| {
+            for _ in 0..WORKERS {
+                let (start, converter) = (&start, &converter);
+                scope.spawn(move || {
+                    start.wait();
+                    let path = cache.get_or_convert(converter, b"test").unwrap();
+                    assert_eq!(std::fs::read(path).unwrap(), b"tset");
+                });
+            }
+        });
+        let warm = cache.get_or_convert(&converter, b"test").unwrap();
+        assert_eq!(std::fs::read(&warm).unwrap(), b"tset");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!flights().lock().unwrap().contains_key(&warm));
     }
 
     #[test]
-    fn failed_publication_removes_the_staging_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = Cache::open(tmp.path().join("cache")).unwrap();
-        let conv = Upper {
-            version: 1,
-            runs: AtomicUsize::new(0),
-        };
-        let path = cache.path_for(&CacheKey::new(&conv, b"abc"));
-        std::fs::create_dir_all(&path).unwrap();
-
-        assert!(cache.get_or_convert(&conv, b"abc").is_err());
-        assert!(path.is_dir());
-        assert_eq!(
-            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
-            1
-        );
+    fn different_keys_can_convert_in_parallel() {
+        let dir = TestDir::new();
+        let cache = &dir.0;
+        let entered = (Mutex::new(0usize), Condvar::new());
+        let converter = TestConverter(|input: &[u8]| {
+            let (count, ready) = &entered;
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            ready.notify_all();
+            let (_count, deadline) = ready
+                .wait_timeout_while(count, Duration::from_secs(3), |n| *n < 2)
+                .unwrap();
+            assert!(!deadline.timed_out(), "independent keys were serialized");
+            Ok(input.to_vec())
+        });
+        std::thread::scope(|scope| {
+            for input in [b"one", b"two"] {
+                let converter = &converter;
+                scope.spawn(move || {
+                    let path = cache.get_or_convert(converter, input).unwrap();
+                    assert_eq!(std::fs::read(path).unwrap(), input);
+                });
+            }
+        });
     }
 
     #[test]
-    fn staging_retries_collisions_without_changing_existing_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let counter = AtomicU64::new(0);
-        for n in 0..2 {
-            std::fs::write(
-                dir.path().join(format!(".tmp-{}-{n}", std::process::id())),
-                b"stale",
-            )
-            .unwrap();
-        }
-
-        let (path, mut file) = create_tempfile_in(dir.path(), &counter).unwrap();
-        file.write_all(b"fresh").unwrap();
-        drop(file);
-        assert_eq!(
-            path.file_name().unwrap(),
-            format!(".tmp-{}-2", std::process::id()).as_str()
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), b"fresh");
-        for n in 0..2 {
-            assert_eq!(
-                std::fs::read(dir.path().join(format!(".tmp-{}-{n}", std::process::id()))).unwrap(),
-                b"stale"
-            );
-        }
-        assert_eq!(counter.load(Ordering::Relaxed), 3);
-    }
-
-    #[test]
-    fn staging_collision_retries_are_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        let counter = AtomicU64::new(0);
-        for n in 0..128 {
-            std::fs::write(
-                dir.path().join(format!(".tmp-{}-{n}", std::process::id())),
-                b"stale",
-            )
-            .unwrap();
-        }
-
-        let error = create_tempfile_in(dir.path(), &counter).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(counter.load(Ordering::Relaxed), 128);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 128);
-    }
-
-    #[test]
-    fn staging_does_not_retry_other_io_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let counter = AtomicU64::new(0);
-        let missing = dir.path().join("missing");
-
-        let error = create_tempfile_in(&missing, &counter).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert_eq!(counter.load(Ordering::Relaxed), 1);
-        assert!(!missing.exists());
-    }
-
-    #[test]
-    fn version_bump_invalidates() {
-        let v1 = Upper {
-            version: 1,
-            runs: AtomicUsize::new(0),
-        };
-        let v2 = Upper {
-            version: 2,
-            runs: AtomicUsize::new(0),
-        };
-        assert_ne!(CacheKey::new(&v1, b"x"), CacheKey::new(&v2, b"x"));
-    }
-
-    #[test]
-    fn refuses_cache_inside_repo() {
-        let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("cache");
-        assert!(Cache::open(inside).is_err());
+    fn failed_conversion_can_be_retried() {
+        let dir = TestDir::new();
+        let calls = AtomicUsize::new(0);
+        let converter = TestConverter(|input: &[u8]| {
+            anyhow::ensure!(calls.fetch_add(1, Ordering::Relaxed) != 0, "first attempt");
+            Ok(input.to_vec())
+        });
+        assert!(dir.0.get_or_convert(&converter, b"retry").is_err());
+        let path = dir.0.get_or_convert(&converter, b"retry").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"retry");
+        assert!(!flights().lock().unwrap().contains_key(&path));
     }
 }

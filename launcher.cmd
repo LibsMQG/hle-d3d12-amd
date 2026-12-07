@@ -3,8 +3,8 @@ rem  launcher.cmd -- double-click: the start window, target\release\hle-launcher
 rem  a start, kept for the next time in %LOCALAPPDATA%\hle\launcher.ini, and Start. Every choice is a
 rem  switch of scripts\play.ps1; Start runs it through scripts\launcher.ps1 with no console window
 rem  (the window's Output tab shows what it prints; its Files tab makes a desktop shortcut).
-rem  Not built yet: scripts\launcher.ps1 builds it first, here (cargo build --release -p hle-launcher,
-rem  a minute or two once). hle.exe itself is built by start.cmd once, or README.md, "How to run it".
+rem  Not built yet: scripts\launcher.ps1 builds it first, here (cargo build --locked --release in
+rem  launcher\, its own workspace; a minute or two once). hle.exe itself: README.md, "Build".
 rem  Run it from a normal window, not as administrator: the driver keeps its shader cache
 rem  elsewhere for administrators.
 setlocal

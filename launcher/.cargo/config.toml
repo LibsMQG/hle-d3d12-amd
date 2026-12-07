@@ -1,0 +1,3 @@
+# The exe goes to the repository's own target folder, where launcher.cmd and scripts\launcher.ps1 look.
+[build]
+target-dir = "../target"

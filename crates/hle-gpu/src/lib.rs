@@ -15,156 +15,205 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
-#[cfg(windows)]
-mod ambient;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod capture;
-#[cfg(windows)]
-mod compose;
+mod submitzones;
+pub mod framewaits;
+#[cfg(feature = "aftermath")]
+mod aftermath;
+mod allocators;
+mod askwhy;
+mod texheap;
+mod barriers;
+mod byteviews;
+mod pix;
+mod made;
+mod heaps;
+mod sparse;
+// Every time between presents, for benchmarks (`HLE_FRAMETIMES`).
+mod frametimes;
+// The card as DXGI describes it, for the generic preset.
+pub mod cardscan;
+// The switch for leaving out empty host lists, from the menu too.
+pub mod emptylists;
+pub mod cardmem;
+mod hostmem;
+mod poolheap;
+mod ownedslab;
+pub mod heapfeed;
+/// What ends the host's render passes, counted.
+#[cfg(feature = "diagnostics")]
+mod passes;
+pub mod pager;
+pub mod pieces;
+/// Streamed mip levels on the card, under handles (in the title's memory's place).
+pub mod mips;
+mod bufobj;
+/// The title's freed view slots, held back from its pool while lists in flight can name them.
+pub mod slotfree;
+/// Diagnostics: what each host descriptor shows, and those that show a destroyed object.
+mod shows;
+/// Diagnostics: the slots a material's texture-index table names, by what each names.
+#[cfg(feature = "diagnostics")]
+pub mod tableslots;
+pub mod bvh;
+pub mod dlss;
+pub mod dlssfg;
+/// The programs of the title's depth of field, listed; nothing acts on them yet.
+pub mod dof;
+pub mod mfg;
+pub mod slfg;
+pub mod ffx;
+pub mod fsr;
+mod fsrfg;
+mod mvfg;
+pub mod capture;
 pub mod console;
-#[cfg(all(windows, feature = "diagnostics"))]
+pub mod antilag;
+pub mod copyback;
+#[cfg(feature = "diagnostics")]
+mod constcheck;
+#[cfg(feature = "diagnostics")]
+pub mod passrec;
+#[cfg(feature = "diagnostics")]
 mod copystat;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod faultbook;
-#[cfg(windows)]
-mod cores;
-#[cfg(windows)]
-mod cpu_stats;
-#[cfg(windows)]
-mod mem_owners;
+/// The diagnostics build's counting allocator, for the binary to wrap its
+/// own in.
+#[cfg(feature = "diagnostics")]
+pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
-#[cfg(windows)]
 mod draw;
+mod perf_flags;
 pub mod dxgi;
-// A host library's work in a title list (AMD FidelityFX for PC).
-#[cfg(windows)]
-pub mod external;
 pub mod fence;
-#[cfg(windows)]
-mod framegen;
 pub mod frame;
-pub mod chunks; // F21 arena chunk meter (HLE_CHUNK_METER)
-#[cfg(windows)] pub mod framelog; // frame log, HLE_FRAME_LOG
-pub mod hangwatch; // HLE_HANG_WATCH_S
-pub mod hlehooks; // runtime notes with no GPU function yet (title_memory_unmapped)
-#[cfg(windows)] pub mod shell; // caption text and the game's logo icons
-#[cfg(all(windows, feature = "diagnostics"))]
-mod book;
-#[cfg(windows)]
+mod finals;
+pub mod cardzones;
+mod fillclose;
+mod formatviews;
+mod halves;
+pub mod hdr;
+pub(crate) mod hudless;
 mod host;
-#[cfg(windows)]
+pub mod nvapi;
 mod indirect;
-#[cfg(windows)]
-mod inplace;
-#[cfg(windows)]
-pub mod intent; // HLE_INTENT_COUNT / HLE_INTENT (off): memory by the title's declared CPU access
-#[cfg(windows)]
-mod kept; // HLE_SHRINK_KEPT=1 (off): room only a burst needed, given back
-#[cfg(windows)]
-mod port;
-#[cfg(windows)]
-mod port_cbv;
-#[cfg(windows)]
-mod port_journal;
-#[cfg(windows)]
-pub mod port_descriptors;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod port_trace;
-#[cfg(windows)]
-mod land;
 pub mod list;
+#[cfg(feature = "diagnostics")]
+mod loopreport;
 pub mod object;
+pub mod overlay;
+mod output_mode;
 pub mod pipeline;
-#[cfg(windows)]
-mod picked;
-#[cfg(windows)]
-mod pool;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod popwatch;
-#[cfg(windows)]
 mod primitive;
 pub mod query;
 pub mod queue;
-#[cfg(all(windows, feature = "diagnostics"))]
-pub mod replay;
-#[cfg(windows)]
+mod queues;
+pub mod reflex;
+pub mod regions;
 mod residency;
 pub mod resource;
 pub mod root;
-#[cfg(windows)]
-mod safecopy;
-#[cfg(windows)]
+pub mod rootsize;
+mod rt;
 mod sampler;
-#[cfg(windows)]
 pub mod shader_cache;
-#[cfg(windows)]
+pub mod shader_replace;
+pub mod sharpen;
 mod memory;
-#[cfg(windows)]
 mod shadow;
-#[cfg(windows)]
-mod tiles;
+mod safecopy;
+mod staging;
+#[cfg(feature = "diagnostics")]
+mod nullviews;
+#[cfg(feature = "diagnostics")]
+mod skinstat;
 pub mod signature;
-mod switch;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod ab;
-#[cfg(windows)]
+pub mod texevents;
+#[cfg(feature = "diagnostics")]
+mod pickwatch;
+#[cfg(feature = "diagnostics")]
+mod texlevels;
 mod tdr;
-#[cfg(windows)]
 mod texture;
-pub mod timeline;
-#[cfg(windows)]
-pub mod titlewrite;
-#[cfg(windows)]
-mod upload;
-#[cfg(windows)]
+mod titleviews;
+pub mod planes;
+mod stall;
+pub mod streamed;
+pub mod tablefill;
+mod vmcalls;
 mod watch;
-#[cfg(windows)]
-mod texback;
-#[cfg(windows)]
-mod wcskip; // HLE_SKIP_WC_BACK=1 (off), HLE_SKIP_WC_MIN_KB=1024
-#[cfg(windows)]
-mod windowpool; // HLE_WINDOW_POOL_MB (off): buffers of windows that went, for the next of their size
-// F11 texture detail meter (HLE_TEXTURE_DETAIL, off by default).
-#[cfg(all(windows, feature = "diagnostics"))]
-mod texdetail;
+pub mod wcheap;
+pub mod wcdemand;
+#[cfg(feature = "diagnostics")]
+mod writers;
 
-#[cfg(windows)]
-pub use host::{early as host_early, on_failure, prepare as prepare_host};
-
-/// Whether `switch` is on now, if it is one of those `HLE_AB` turns on and
-/// off while the title runs (`ab`).
-#[cfg(all(windows, feature = "diagnostics"))]
-pub fn switched(switch: &str) -> Option<bool> {
-    ab::pick(switch)
+pub use host::{alt_enter, on_alt_enter, on_every_report, on_failure, on_frame_thread, on_report, set_borderless};
+pub use output_mode::{set_default_present_cap, set_present_size};
+pub use hostmem::title_wc_heap;
+pub use titleviews::title_memory_view;
+/// For the runtime's changes of mapping (`hle-system` xmem): `f`, a call
+/// that maps (`unmap` false) or takes away (true) a view of title memory,
+/// timed with our own memory-map calls in diagnostics builds.
+pub fn mapping_call<T>(unmap: bool, f: impl FnOnce() -> T) -> T {
+    let _zone = if unmap {
+        hle_tracy::zone!("title memory: unmap a view")
+    } else {
+        hle_tracy::zone!("title memory: map a view")
+    };
+    vmcalls::timed(f, |_| if unmap { vmcalls::Vm::Unmap } else { vmcalls::Vm::Map })
 }
-
-/// What the frame is at (`copystat::phase`), for the sampling profiler.
-#[cfg(all(windows, feature = "diagnostics"))]
-pub fn frame_phase() -> u32 {
-    copystat::phase()
+/// The runtime's memory-map calls other than mapping a view into a
+/// placeholder and taking one away ([`mapping_call`]).
+#[derive(Clone, Copy)]
+pub enum MappingCall {
+    /// Splitting a placeholder around a range before mapping a view there,
+    /// or joining the placeholders a range lies over.
+    Split,
 }
-#[cfg(all(windows, feature = "diagnostics"))]
-mod changed;
-/// The title reserved `[at, at + size)` asking for protection `protect`,
-/// the console's bits included: for `HLE_SKIP_WC_BACK` (`wcskip`), and in
-/// diagnostics builds for `HLE_CHANGED_BYTES`.
-#[cfg(windows)]
-pub fn title_memory_reserved(at: usize, size: usize, protect: u32) {
-    wcskip::reserved(at, size, protect);
+/// For the runtime's other memory-map calls: `f`, a call of kind `kind`,
+/// timed with our own memory-map calls in diagnostics builds; `ok` says
+/// whether it did what it was asked (a split that failed is counted apart).
+pub fn mapping_call_of<T>(kind: MappingCall, f: impl FnOnce() -> T, ok: impl FnOnce(&T) -> bool) -> T {
+    let _zone = match kind {
+        MappingCall::Split => hle_tracy::zone!("title memory: split a placeholder"),
+    };
+    vmcalls::timed(f, |r| match kind {
+        MappingCall::Split if ok(r) => vmcalls::Vm::Split,
+        MappingCall::Split => vmcalls::Vm::SplitFailed,
+    })
+}
+/// Diagnostics, for the runtime's changes of mapping: counts `n` under
+/// `what` (0 scattered mappings, 1 their pages, 2 their runs of addresses
+/// that follow one another, 3 pages mapped where they are shown already,
+/// 4 placeholder splits not made as the range was known to be one
+/// placeholder, 5 of those mappings failing all the same).
+pub fn mapping_note(what: usize, n: u64) {
     #[cfg(feature = "diagnostics")]
-    changed::reserved(at, size, protect);
+    vmcalls::mapping_note(what, n);
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (what, n);
 }
-#[cfg(windows)]
-pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
-#[cfg(windows)]
+/// Where a change of title memory's mapping comes from ([`mapping_change`]).
+#[derive(Clone, Copy)]
+pub enum MappingOrigin {
+    /// `XMemMapPhysicalPages` called by `XMemMapPhysicalPagesScatter`, page
+    /// by page.
+    Scatter,
+    /// `XMemMapPhysicalPages` called by the title, returning to `at`; the
+    /// title's image is at `image` (0 unknown).
+    Title { at: usize, image: usize },
+}
+/// Diagnostics: one change of title memory's mapping from `origin`, mapping
+/// (`map`) or clearing `pages` pages.
+pub fn mapping_change(origin: MappingOrigin, map: bool, pages: u64) {
+    #[cfg(feature = "diagnostics")]
+    vmcalls::mapping_change(origin, map, pages);
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (origin, map, pages);
+}
 pub use watch::{
-    kernel_will_write, kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading,
-    title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
+    ViewShort, kernel_write_begins, kernel_wrote, title_memory_reading, title_memory_remapped,
+    title_memory_remapping,
+    title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
-// (`HLE_SOFT_VIEWS`) Views of the page-mapping copies kept in the runtime's books alone.
-#[cfg(windows)]
-pub use watch::{
-    SOFT_BY_OUR_FAULT, SOFT_BY_OUR_WRITE, SOFT_BY_TITLE_CALL, SOFT_BY_TITLE_FAULT, SoftViews, soft_make_real,
-    soft_view_counts, soft_view_gone, soft_view_noted, soft_view_real, soft_view_would, use_soft_views,
-};
+
+pub mod hud_layout;

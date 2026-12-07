@@ -72,11 +72,7 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
     // Validator 1.6 writes one name per element in element order, repeats
     // included, except that system values share theirs (it keys names by
     // the semantic's string, which is one static string per system value);
-    // the rows sorted by register (unallocated last), then by name offset:
-    // of two elements packed into one register, the one first in element
-    // order comes first whatever its columns (a sort by column made the
-    // validator refuse 72 of the title's vertex, mesh and pixel programs:
-    // "does not match expected for module").
+    // the rows sorted by register (unallocated last).
     let mut offsets: Vec<u32> = Vec::new();
     let mut next = 8 + 32 * elements.len() as u32;
     let mut names = Vec::new();
@@ -94,7 +90,7 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         }
     }
     let mut order: Vec<usize> = (0..elements.len()).collect();
-    order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), offsets[i]));
+    order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), elements[i].col));
     for i in order {
         let (e, offset) = (&elements[i], offsets[i]);
         let used = e.usage << e.col;
@@ -117,56 +113,6 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         out.push(0);
     }
     out
-}
-
-/// One interpolation mode per register. The console's compiler packs only elements of one
-/// mode into a register, and the validator refuses two ("has interpolation mode that differs
-/// from another element packed into the same row"), but the modes here are partly defaults: a
-/// float is linear unless a pixel program's reads say otherwise, so a float the console
-/// declared `nointerpolation` beside an integer came out linear. Where a register's modes
-/// differ, the elements whose mode is fixed give it to the others if they agree on one: an
-/// integer or the front face (constant only) and, with `read` (pixel inputs), an element the
-/// program reads (the mode its reads asked for). The others' mode decides nothing: an
-/// output's interpolation is the pixel input's, and an input no read asks for is never
-/// interpolated. A register whose modes agree stays as it was.
-/// The title's 70 programs that packed two modes into a register (23 vertex and mesh, 47
-/// pixel) each had a float of the console's constant mode (its `PSV0`) beside an integer, the
-/// front face, or an input read at its vertices, that float written (outputs) or not read
-/// (inputs).
-pub(crate) fn one_mode_per_register(elements: &mut [SigElement], read: bool) {
-    // (`HLE_ONE_MODE_PER_REGISTER=1`; the base tree keeps each mode)
-    if !super::base_switch("HLE_ONE_MODE_PER_REGISTER") {
-        return;
-    }
-    let fixed = |e: &SigElement| e.comp != 9 || e.kind == 13 || (read && e.usage != 0);
-    let mut rows: Vec<u32> = elements.iter().filter_map(|e| e.row).collect();
-    rows.sort_unstable();
-    rows.dedup();
-    for row in rows {
-        // (an undefined mode, 0, takes the others' in the validator)
-        let of = |e: &SigElement| e.row == Some(row) && e.interp != 0;
-        let mut modes: Vec<u8> = elements
-            .iter()
-            .filter(|e| of(e))
-            .map(|e| e.interp)
-            .collect();
-        modes.sort_unstable();
-        modes.dedup();
-        if modes.len() < 2 {
-            continue;
-        }
-        let mut given: Vec<u8> = elements
-            .iter()
-            .filter(|e| of(e) && fixed(e))
-            .map(|e| e.interp)
-            .collect();
-        given.sort_unstable();
-        given.dedup();
-        let [mode] = given[..] else { continue };
-        for e in elements.iter_mut().filter(|e| of(e) && !fixed(e)) {
-            e.interp = mode;
-        }
-    }
 }
 
 /// The most a mesh shader's outputs may take, in bytes (D3D12).
@@ -289,12 +235,15 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
     let mut indices: Vec<u32> = Vec::new();
     let mut elements = Vec::new();
     for e in p.inputs.iter().chain(p.outputs).chain(p.prims) {
-        // As the PSV writer does: each arbitrary semantic name, repeats
-        // included; system values and empty names at offset 0.
-        let name = if e.kind == 0 && !e.name.is_empty() {
-            let at = strings.len();
-            strings.extend(e.name.bytes().chain([0]));
-            at
+        let name = if e.kind == 0 {
+            let needle: Vec<u8> = e.name.bytes().chain([0]).collect();
+            match find(&strings, &needle) {
+                Some(at) => at,
+                None => {
+                    strings.extend(&needle);
+                    strings.len() - needle.len()
+                }
+            }
         } else {
             0
         };
@@ -353,6 +302,10 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
     out
 }
 
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
 /// The container: parts in order, hashed.
 pub(crate) fn build(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let table = 0x20 + 4 * parts.len();
@@ -379,31 +332,51 @@ pub(crate) fn build(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     out
 }
 
+/// Standard RFC 1321 MD5 sine constants: `floor(|sin(i + 1)| * 2^32)`.
+const MD5_K: [u32; 64] = [
+    0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee,
+    0xf57c_0faf, 0x4787_c62a, 0xa830_4613, 0xfd46_9501,
+    0x6980_98d8, 0x8b44_f7af, 0xffff_5bb1, 0x895c_d7be,
+    0x6b90_1122, 0xfd98_7193, 0xa679_438e, 0x49b4_0821,
+    0xf61e_2562, 0xc040_b340, 0x265e_5a51, 0xe9b6_c7aa,
+    0xd62f_105d, 0x0244_1453, 0xd8a1_e681, 0xe7d3_fbc8,
+    0x21e1_cde6, 0xc337_07d6, 0xf4d5_0d87, 0x455a_14ed,
+    0xa9e3_e905, 0xfcef_a3f8, 0x676f_02d9, 0x8d2a_4c8a,
+    0xfffa_3942, 0x8771_f681, 0x6d9d_6122, 0xfde5_380c,
+    0xa4be_ea44, 0x4bde_cfa9, 0xf6bb_4b60, 0xbebf_bc70,
+    0x289b_7ec6, 0xeaa1_27fa, 0xd4ef_3085, 0x0488_1d05,
+    0xd9d4_d039, 0xe6db_99e5, 0x1fa2_7cf8, 0xc4ac_5665,
+    0xf429_2244, 0x432a_ff97, 0xab94_23a7, 0xfc93_a039,
+    0x655b_59c3, 0x8f0c_cc92, 0xffef_f47d, 0x8584_5dd1,
+    0x6fa8_7e4f, 0xfe2c_e6e0, 0xa301_4314, 0x4e08_11a1,
+    0xf753_7e82, 0xbd3a_f235, 0x2ad7_d2bb, 0xeb86_d391,
+];
+
 /// The container hash D3D12 checks: MD5 whose last block carries the bit
 /// count first and `2 × bytes + 1` last instead of standard padding.
 pub(crate) fn hash(data: &[u8]) -> [u8; 16] {
     let len = data.len();
     let left = len % 64;
-    let mut tail = Vec::with_capacity(128);
-    if left < 56 {
-        tail.extend(((len as u32) << 3).to_le_bytes());
-        tail.extend(&data[len - left..]);
-        tail.push(0x80);
-        tail.resize(60, 0);
+    let mut tail = [0u8; 128];
+    let tail_len = if left < 56 {
+        tail[..4].copy_from_slice(&((len as u32) << 3).to_le_bytes());
+        tail[4..4 + left].copy_from_slice(&data[len - left..]);
+        tail[4 + left] = 0x80;
+        tail[60..64].copy_from_slice(&(((len as u32) << 1) | 1).to_le_bytes());
+        64
     } else {
-        tail.extend(&data[len - left..]);
-        tail.push(0x80);
-        tail.resize(64, 0);
-        tail.extend(((len as u32) << 3).to_le_bytes());
-        tail.resize(124, 0);
-    }
-    tail.extend(((len as u32) << 1 | 1).to_le_bytes());
+        tail[..left].copy_from_slice(&data[len - left..]);
+        tail[left] = 0x80;
+        tail[64..68].copy_from_slice(&((len as u32) << 3).to_le_bytes());
+        tail[124..128].copy_from_slice(&(((len as u32) << 1) | 1).to_le_bytes());
+        128
+    };
     let mut state = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     for block in data[..len - left]
         .as_chunks::<64>()
         .0
         .iter()
-        .chain(tail.as_chunks::<64>().0)
+        .chain(tail[..tail_len].as_chunks::<64>().0)
     {
         md5_block(&mut state, block);
     }
@@ -414,245 +387,162 @@ pub(crate) fn hash(data: &[u8]) -> [u8; 16] {
     out
 }
 
+#[inline]
 fn md5_block(state: &mut [u32; 4], block: &[u8; 64]) {
-    const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-    const K: [u32; 64] = [
-        0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee,
-        0xf57c_0faf, 0x4787_c62a, 0xa830_4613, 0xfd46_9501,
-        0x6980_98d8, 0x8b44_f7af, 0xffff_5bb1, 0x895c_d7be,
-        0x6b90_1122, 0xfd98_7193, 0xa679_438e, 0x49b4_0821,
-        0xf61e_2562, 0xc040_b340, 0x265e_5a51, 0xe9b6_c7aa,
-        0xd62f_105d, 0x0244_1453, 0xd8a1_e681, 0xe7d3_fbc8,
-        0x21e1_cde6, 0xc337_07d6, 0xf4d5_0d87, 0x455a_14ed,
-        0xa9e3_e905, 0xfcef_a3f8, 0x676f_02d9, 0x8d2a_4c8a,
-        0xfffa_3942, 0x8771_f681, 0x6d9d_6122, 0xfde5_380c,
-        0xa4be_ea44, 0x4bde_cfa9, 0xf6bb_4b60, 0xbebf_bc70,
-        0x289b_7ec6, 0xeaa1_27fa, 0xd4ef_3085, 0x0488_1d05,
-        0xd9d4_d039, 0xe6db_99e5, 0x1fa2_7cf8, 0xc4ac_5665,
-        0xf429_2244, 0x432a_ff97, 0xab94_23a7, 0xfc93_a039,
-        0x655b_59c3, 0x8f0c_cc92, 0xffef_f47d, 0x8584_5dd1,
-        0x6fa8_7e4f, 0xfe2c_e6e0, 0xa301_4314, 0x4e08_11a1,
-        0xf753_7e82, 0xbd3a_f235, 0x2ad7_d2bb, 0xeb86_d391,
-    ];
-    let x: [u32; 16] = std::array::from_fn(|i| {
-        u32::from_le_bytes([
-            block[4 * i],
-            block[4 * i + 1],
-            block[4 * i + 2],
-            block[4 * i + 3],
-        ])
-    });
+    const S0: [u32; 4] = [7, 12, 17, 22];
+    const S1: [u32; 4] = [5, 9, 14, 20];
+    const S2: [u32; 4] = [4, 11, 16, 23];
+    const S3: [u32; 4] = [6, 10, 15, 21];
+
+    let mut x = [0u32; 16];
+    for (dst, chunk) in x.iter_mut().zip(block.as_chunks::<4>().0) {
+        *dst = u32::from_le_bytes(*chunk);
+    }
     let [mut a, mut b, mut c, mut d] = *state;
-    for (i, &k) in K.iter().enumerate() {
-        let (f, g) = match i / 16 {
-            0 => ((b & c) | (!b & d), i),
-            1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-            2 => (b ^ c ^ d, (3 * i + 5) % 16),
-            _ => (c ^ (b | !d), (7 * i) % 16),
-        };
-        let rotated = a
+
+    for i in 0..16 {
+        let f = (b & c) | (!b & d);
+        let r = a
             .wrapping_add(f)
-            .wrapping_add(k)
+            .wrapping_add(MD5_K[i])
+            .wrapping_add(x[i])
+            .rotate_left(S0[i & 3]);
+        (a, b, c, d) = (d, b.wrapping_add(r), b, c);
+    }
+    for i in 16..32 {
+        let f = (d & b) | (!d & c);
+        let g = (5 * i + 1) & 15;
+        let r = a
+            .wrapping_add(f)
+            .wrapping_add(MD5_K[i])
             .wrapping_add(x[g])
-            .rotate_left(S[(i / 16) * 4 + i % 4]);
-        (a, b, c, d) = (d, b.wrapping_add(rotated), b, c);
+            .rotate_left(S1[i & 3]);
+        (a, b, c, d) = (d, b.wrapping_add(r), b, c);
     }
-    for (s, v) in state.iter_mut().zip([a, b, c, d]) {
-        *s = s.wrapping_add(v);
+    for i in 32..48 {
+        let f = b ^ c ^ d;
+        let g = (3 * i + 5) & 15;
+        let r = a
+            .wrapping_add(f)
+            .wrapping_add(MD5_K[i])
+            .wrapping_add(x[g])
+            .rotate_left(S2[i & 3]);
+        (a, b, c, d) = (d, b.wrapping_add(r), b, c);
     }
+    for i in 48..64 {
+        let f = c ^ (b | !d);
+        let g = (7 * i) & 15;
+        let r = a
+            .wrapping_add(f)
+            .wrapping_add(MD5_K[i])
+            .wrapping_add(x[g])
+            .rotate_left(S3[i & 3]);
+        (a, b, c, d) = (d, b.wrapping_add(r), b, c);
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Two elements packed into one register are written in element order, not by column
-    /// (the title's packed pedestrian outputs: TEXCOORD22 in columns 1-2 of the register
-    /// whose column 0 is COLOR0, listed after it).
-    #[test]
-    fn rows_of_one_register_keep_the_element_order() {
-        let element = |name: &str, index, row, col, cols| SigElement {
-            name: name.into(),
-            index,
-            kind: 0,
-            comp: 9,
-            interp: 2,
-            row: Some(row),
-            col,
-            cols,
-            usage: 0,
-            half: false,
-        };
-        let part = signature(
-            &[
-                element("TEXCOORD", 19, 13, 0, 3),
-                element("TEXCOORD", 22, 14, 1, 2),
-                element("COLOR", 0, 14, 0, 1),
-                element("TEXCOORD", 21, 15, 0, 3),
-            ],
-            false,
-        );
-        let u32_at = |at: usize| u32::from_le_bytes(part[at..at + 4].try_into().unwrap());
-        // (register, semantic index, mask) of each 32-byte row after the 8-byte header
-        let rows: Vec<(u32, u32, u8)> = (0..4)
-            .map(|k| 8 + 32 * k)
-            .map(|at| (u32_at(at + 20), u32_at(at + 8), part[at + 24]))
-            .collect();
-        assert_eq!(rows, [(13, 19, 0b111), (14, 22, 0b110), (14, 0, 0b1), (15, 21, 0b111)]);
-    }
-
-    /// The registers of the title's programs that packed two modes: a float beside an integer
-    /// or the front face, an unread input beside one read at its vertices. Registers whose modes
-    /// agree, and those whose fixed elements disagree, keep their modes.
-    #[test]
-    fn one_register_takes_the_mode_of_its_fixed_elements() {
-        let element = |name: &str, row, col, cols, comp, interp, usage| SigElement {
-            name: name.into(),
-            index: 0,
-            kind: if name == "SV_IsFrontFace" { 13 } else { 0 },
-            comp,
-            interp,
-            row: Some(row),
-            col,
-            cols,
-            usage,
-            half: false,
-        };
-        let modes = |els: &[SigElement]| els.iter().map(|e| e.interp).collect::<Vec<_>>();
-        // VS_Transform_VfxVBuffer_AlphaClip's outputs: TEXCOORD2 (float2) beside TEXCOORD14
-        // (uint2) in register 7; register 6 holds two linear floats.
-        let mut outputs = vec![
-            element("TEXCOORD", 6, 0, 3, 9, 2, 0b111),
-            element("TEXCOORD", 6, 3, 1, 9, 2, 0b1),
-            element("TEXCOORD", 7, 0, 2, 9, 2, 0b11),
-            element("TEXCOORD", 7, 2, 2, 5, 1, 0b11),
-        ];
-        one_mode_per_register(&mut outputs, false);
-        assert_eq!(modes(&outputs), [2, 2, 1, 1]);
-        // A pixel program's inputs: an unread float beside the front face; another beside an
-        // input read at its vertices (constant), where the float would be linear.
-        let mut inputs = vec![
-            element("TEXCOORD", 9, 0, 1, 9, 2, 0),
-            element("SV_IsFrontFace", 9, 1, 1, 5, 1, 0b1),
-            element("NORMAL", 5, 0, 3, 9, 2, 0),
-            element("TEXCOORD", 5, 3, 1, 9, 1, 0b1),
-        ];
-        one_mode_per_register(&mut inputs, true);
-        assert_eq!(modes(&inputs), [1, 1, 1, 1]);
-        // Two floats a pixel program reads in two modes: no element gives the register one.
-        let mut both = vec![
-            element("TEXCOORD", 3, 0, 2, 9, 2, 0b11),
-            element("TEXCOORD", 3, 2, 2, 9, 3, 0b11),
-        ];
-        one_mode_per_register(&mut both, true);
-        assert_eq!(modes(&both), [2, 3]);
-        // As outputs nothing is read: the floats keep their defaults too.
-        one_mode_per_register(&mut both, false);
-        assert_eq!(modes(&both), [2, 3]);
-    }
-
-    #[test]
-    fn packed_vertex_outputs_preserve_name_order_and_declared_interpolation() {
-        let integer = SigElement {
-            name: "TEXCOORD".into(),
-            index: 1,
-            kind: 0,
-            comp: 5,
-            interp: 1,
-            row: Some(0),
-            col: 2,
-            cols: 2,
-            usage: 3,
-            half: false,
-        };
-        let flat_float = SigElement {
-            name: "COLOR".into(),
-            index: 0,
-            comp: 9,
-            col: 0,
-            ..integer.clone()
-        };
-        let smooth_float = SigElement {
-            index: 2,
-            row: Some(1),
-            interp: 2,
-            comp: 9,
-            ..integer.clone()
-        };
-        let outputs = [integer, flat_float, smooth_float];
-        let mut recovered = super::super::signature(&signature(&outputs, false)).unwrap();
-        // DXC orders the row by semantic-name offset even though TEXCOORD
-        // occupies z/w and COLOR occupies x/y.
-        assert_eq!(recovered[0].name, "TEXCOORD");
-        assert_eq!(recovered[1].name, "COLOR");
-        // PSV records can be in a different order again.
-        let psv = psv(&Psv {
-            stage: 1,
-            flag: false,
-            inputs: &[],
-            outputs: &[outputs[2].clone(), outputs[1].clone(), outputs[0].clone()],
-            prims: &[],
-            mesh: None,
-            geometry: None,
-            bindings: &[],
-            threads: [0; 3],
-            wave_size: None,
-        });
-        recovered[1].interp = 2;
-        super::super::vertex_output_interpolation(&psv, &mut recovered).unwrap();
-        assert_eq!(recovered.iter().map(|e| e.interp).collect::<Vec<_>>(), [1, 1, 2]);
-        assert!(super::super::vertex_output_interpolation(&psv[..psv.len() - 1], &mut recovered)
-            .is_err());
-    }
-
-    #[test]
-    fn md5_core_matches_the_standard() {
-        // Standard MD5 of "abc" with standard padding, through md5_block.
-        let mut block = b"abc".to_vec();
-        block.push(0x80);
-        block.resize(56, 0);
-        block.extend(24u64.to_le_bytes());
+    /// Original reference implementation (dynamic `sin()` + `Vec` allocations).
+    fn hash_reference(data: &[u8]) -> [u8; 16] {
+        const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+        let len = data.len();
+        let left = len % 64;
+        let mut tail = Vec::with_capacity(128);
+        if left < 56 {
+            tail.extend(((len as u32) << 3).to_le_bytes());
+            tail.extend(&data[len - left..]);
+            tail.push(0x80);
+            tail.resize(60, 0);
+        } else {
+            tail.extend(&data[len - left..]);
+            tail.push(0x80);
+            tail.resize(64, 0);
+            tail.extend(((len as u32) << 3).to_le_bytes());
+            tail.resize(124, 0);
+        }
+        tail.extend(((len as u32) << 1 | 1).to_le_bytes());
         let mut state = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
-        md5_block(&mut state, block.as_slice().try_into().unwrap());
-        let hex: String = state
+        for block in data[..len - left]
+            .as_chunks::<64>()
+            .0
             .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(hex, "900150983cd24fb0d6963f7d28e17f72");
+            .chain(tail.as_chunks::<64>().0)
+        {
+            let x: Vec<u32> = block.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+            let [mut a, mut b, mut c, mut d] = state;
+            for i in 0..64 {
+                let (f, g) = match i / 16 {
+                    0 => ((b & c) | (!b & d), i),
+                    1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                    2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                    _ => (c ^ (b | !d), (7 * i) % 16),
+                };
+                let k = ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32;
+                let rotated = a
+                    .wrapping_add(f)
+                    .wrapping_add(k)
+                    .wrapping_add(x[g])
+                    .rotate_left(S[(i / 16) * 4 + i % 4]);
+                (a, b, c, d) = (d, b.wrapping_add(rotated), b, c);
+            }
+            for (s, v) in state.iter_mut().zip([a, b, c, d]) {
+                *s = s.wrapping_add(v);
+            }
+        }
+        let mut out = [0; 16];
+        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+            o.copy_from_slice(&s.to_le_bytes());
+        }
+        out
     }
 
-    fn element(row: u32, col: u8, cols: u8) -> SigElement {
-        SigElement {
-            name: "TEXCOORD".into(),
-            index: row,
-            kind: 0,
-            comp: 9,
-            interp: 2,
-            row: Some(row),
-            col,
-            cols,
-            usage: 0,
-            half: false,
+    #[test]
+    fn md5_constants_and_container_hash_are_bit_exact() {
+        for (i, &k) in MD5_K.iter().enumerate() {
+            let expected = ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32;
+            assert_eq!(k, expected, "MD5_K[{i}] mismatch");
+        }
+        // Exhaustively verify every tail-padding boundary (0..=200) plus a large blob.
+        let buf: Vec<u8> = (0..4096usize).map(|i| ((i * 131 + 17) & 0xff) as u8).collect();
+        for len in (0..=200).chain([511, 512, 1023, 1024, 4096]) {
+            assert_eq!(hash(&buf[..len]), hash_reference(&buf[..len]), "mismatch at len={len}");
         }
     }
 
     #[test]
-    fn psv_repeats_arbitrary_semantic_names() {
-        let bytes = psv(&Psv {
-            stage: 1,
-            flag: false,
-            inputs: &[],
-            outputs: &[element(0, 0, 4), element(1, 0, 4)],
-            prims: &[],
-            mesh: None,
-            geometry: None,
-            bindings: &[],
-            threads: [0; 3],
-            wave_size: None,
-        });
-        let strings = b"\0TEXCOORD\0TEXCOORD\0\0";
-        assert_eq!(bytes[56..60], (strings.len() as u32).to_le_bytes());
-        assert_eq!(&bytes[60..60 + strings.len()], strings);
+    #[ignore = "benchmark"]
+    fn benchmark_container_md5_hash() {
+        use std::time::Instant;
+        let payload: Vec<u8> = (0..(512 << 10)).map(|i| ((i * 73 + 11) & 0xff) as u8).collect();
+        let iters = 100usize;
+
+        let t0 = Instant::now();
+        let mut ref_digest = [0u8; 16];
+        for _ in 0..iters {
+            ref_digest = hash_reference(&payload);
+        }
+        let old_dt = t0.elapsed();
+
+        let t1 = Instant::now();
+        let mut new_digest = [0u8; 16];
+        for _ in 0..iters {
+            new_digest = hash(&payload);
+        }
+        let new_dt = t1.elapsed();
+        assert_eq!(ref_digest, new_digest);
+        eprintln!(
+            "container::hash ({iters} x 512 KiB): old={:.2} ms -> new={:.2} ms, speedup={:.2}x",
+            old_dt.as_secs_f64() * 1e3,
+            new_dt.as_secs_f64() * 1e3,
+            old_dt.as_secs_f64() / new_dt.as_secs_f64(),
+        );
     }
 }

@@ -7,9 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, QUEUE, S_OK, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
 
-#[cfg(windows)]
-mod behind;
-
 const QUEUE_IIDS: [Iid; 4] = [
     guid(
         0x0ec870a6,
@@ -31,6 +28,12 @@ pub(crate) struct QueueDesc {
     nodes: u32,
 }
 
+static NEXT_PIX_OWNER: AtomicU64 = AtomicU64::new(1);
+
+fn next_pix_owner() -> u64 {
+    NEXT_PIX_OWNER.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The title reads the list type right after the header.
 #[repr(C)]
 struct Queue {
@@ -39,97 +42,249 @@ struct Queue {
     desc: QueueDesc,
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
-    #[cfg(windows)]
     held: std::sync::Mutex<Vec<Held>>,
+    /// Unique ID of this title queue so shared host queues can unwind and
+    /// re-open scopes safely across interleaved `BeginEvent` / `EndEvent`
+    /// and queue drops.
+    pix_owner: u64,
+    /// Set once [`crate::pix::QueueEventStack`] holds tracked scope or
+    /// rejected-overflow state for this queue on its host queue.
+    pix_active: AtomicBool,
 }
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
+impl Queue {
+    fn record_pix_begin(&self, begin: impl FnOnce(u64) -> crate::pix::BeginOutcome) {
+        if begin(self.pix_owner).is_tracked() {
+            self.pix_active.store(true, Ordering::Release);
+        }
+    }
+
+    fn record_pix_end(&self, end: impl FnOnce(u64)) {
+        if self.pix_active.load(Ordering::Acquire) {
+            end(self.pix_owner);
+        }
+    }
+
+    fn drop_pix_owner(&mut self, drop_owner: impl FnOnce(u64, u32)) {
+        if std::mem::replace(self.pix_active.get_mut(), false) {
+            drop_owner(self.pix_owner, self.kind);
+        }
+    }
+
+    fn drop_pix_with_cell(&mut self, cell: &std::sync::OnceLock<Option<crate::host::Host>>) {
+        self.drop_pix_owner(|owner, kind| {
+            if let Some(host) = crate::host::initialized(cell) {
+                host.queue_pix_drop_owner(kind, owner);
+            }
+        });
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.drop_pix_with_cell(crate::host::host_cell());
+    }
+}
+
+/// One queued PIX operation on a waiting title queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PixOp {
+    SetMarker(String),
+    BeginEvent(String),
+    EndEvent,
+}
+
 /// One thing a waiting queue holds back.
-#[cfg(windows)]
 enum Held {
-    /// The queue waits for the fence to reach the value.
-    Wait(crate::fence::FenceRef, u64),
+    /// The queue waits for the fence (its address) to reach the value.
+    Wait(usize, u64),
     /// A list of the next submission waits for a memory value.
     Value(crate::list::ValueWait),
     /// A submission: the lists' host sides, taken from the title's lists
-    /// (which it may reset meanwhile), and the order they run in.
-    Run(Vec<crate::list::Detached>, Vec<usize>),
+    /// (which it may reset meanwhile), and the order they run in; and per
+    /// host queue (`crate::queues`) the fence value from which the card has
+    /// run what came before the bottom-of-pipe write that met a wait before
+    /// it ([`value_met`]; 0: none).
+    Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
-    Signal(crate::fence::FenceRef, u64),
+    Signal(usize, u64),
+    /// A PIX marker/event operation ordered behind held waits/submissions.
+    Pix(PixOp),
 }
 
-/// The queues that hold something (their addresses).
-#[cfg(windows)]
+/// The queues that hold something (their addresses). A queue is taken off
+/// it and freed with this lock and [`RELEASING`] held ([`release`]): who
+/// reads a queue through it holds one of the two.
 static WAITING: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(windows)]
+/// One pass of [`release_held`] at a time. A queue's own submissions keep
+/// their order without it: a pass holds the queue's `held` lock from
+/// taking a submission off its front until the submission is sent, so a
+/// second pass cannot send the one behind it first. What it orders is the
+/// pass's last word, [`STANDS_AT_VALUE`]: each pass says whether a queue
+/// is left standing at an unmet memory value, and with two passes at once
+/// an older pass's "no" could land after a newer pass's "yes", and the
+/// watcher ([`watch_values`]) would sleep while a queue stands at the gate.
+/// It is held for the whole pass, waits for the card included, and is not
+/// narrowed: every wait for the card inside a pass is also under the host's
+/// submission lock (a submission sent or waited for, a settle for a value
+/// wait), which any caller that could send work needs as well, so a
+/// narrower lock would free no one to send. It also keeps a queue from
+/// being freed while a pass reads it from its copy of [`WAITING`]
+/// ([`release`]).
+static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Set when a speculative `release_held(false, _)` sees `RELEASING` busy and
+/// returns without blocking; the current holder re-checks after its pass.
+static RECHECK: AtomicBool = AtomicBool::new(false);
+
+/// Who waits to take [`RELEASING`] ([`RELEASE_WAITED`]'s places).
+#[derive(Clone, Copy)]
+pub(crate) enum Releaser {
+    /// The title's queue calls: a submission, a wait, the release of a
+    /// queue.
+    Queue = 0,
+    /// The title's present.
+    Present = 1,
+    /// A fence set at once by a signal (`crate::fence`): the title's
+    /// signal on the fence, or a queue's that nothing holds back.
+    Fence = 2,
+    /// The thread that looks at the queues after a landing
+    /// (`crate::host`).
+    Helper = 3,
+    /// The thread that watches the memory value a queue stands at
+    /// ([`watch_values`]).
+    Watcher = 4,
+}
+
+/// Since the last frame-rate line: microseconds spent waiting to take
+/// [`RELEASING`], by [`Releaser`].
+static RELEASE_WAITED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// [`RELEASING`], taken for `by`, its wait counted.
+fn releasing(by: Releaser) -> std::sync::MutexGuard<'static, ()> {
+    let waiting = std::time::Instant::now();
+    let one = lock(&RELEASING);
+    RELEASE_WAITED[by as usize].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+    one
+}
+
+/// For the frame-rate line: [`RELEASE_WAITED`] since the last one, and
+/// zeroed.
+pub(crate) fn release_waited() -> [u64; 5] {
+    RELEASE_WAITED.each_ref().map(|w| w.swap(0, Ordering::Relaxed))
+}
+
+/// Whether a queue stands at a wait for a memory value that is not met
+/// ([`release_held`] says so each time it has looked), and the word for the
+/// thread that watches such memory ([`watch_values`]).
+static STANDS_AT_VALUE: (std::sync::Mutex<bool>, std::sync::Condvar) =
+    (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// How often the memory of a value wait a queue stands at is read.
+const VALUE_WATCH: std::time::Duration = std::time::Duration::from_micros(100);
+
+/// The thread that reads the memory value a queue stands at, while one
+/// does, and has the queues looked at once it is met.
+///
+/// A queue's wait for a memory value is the card's on the console: the
+/// card goes on when the value is there, whoever stored it. The title
+/// stores one such value with its CPU, with no call of ours behind the
+/// store: its CPU gate word, by a job that nothing on its CPU waits for.
+/// Everything else that
+/// looks at the queues is a call of the title's or a landing of ours
+/// ([`release_held`]'s callers), and the title need not make one: its
+/// render thread, in a synchronous texture read-back, submits and then
+/// spins on its fence's memory, the signal of which the queue holds behind
+/// the gate's wait. With the store after the last look, no frame followed
+/// (five runs, the first frame of the world at a cap of
+/// 60).
+fn watch_values() {
+    crate::host::frame_thread();
+    loop {
+        {
+            let mut stands = lock(&STANDS_AT_VALUE.0);
+            while !*stands {
+                let _noted = crate::stall::doing(crate::stall::Doing::Idle, 0);
+                stands = STANDS_AT_VALUE.1.wait(stands).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        std::thread::sleep(VALUE_WATCH);
+        // Without a wait for a lock a looker holds: it looks itself.
+        let met = WAITING.try_lock().is_ok_and(|waiting| {
+            waiting.iter().any(|&q| {
+                // SAFETY: a live queue: one is freed and taken off the list with the list locked ([`release`]).
+                let held = unsafe { &(*(q as *const Queue)).held };
+                held.try_lock().is_ok_and(|held| matches!(held.first(), Some(Held::Value(wait)) if wait.met()))
+            })
+        });
+        if met {
+            static SEEN: AtomicU64 = AtomicU64::new(0);
+            let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+            if seen <= 4 || seen.is_power_of_two() {
+                tracing::debug!(
+                    times = seen,
+                    "queues: a memory value a queue stood at was stored with no call behind it; the queues are looked at"
+                );
+            }
+            release_held(false, Releaser::Watcher);
+        }
+    }
+}
+
+/// Says whether a queue stands at an unmet wait for a memory value
+/// ([`STANDS_AT_VALUE`]), and starts the thread that watches for it.
+fn stands_at_value(stands: bool) {
+    let mut now = lock(&STANDS_AT_VALUE.0);
+    if *now == stands {
+        return;
+    }
+    *now = stands;
+    drop(now);
+    if stands {
+        static WATCHER: std::sync::Once = std::sync::Once::new();
+        WATCHER.call_once(|| {
+            if let Err(e) = std::thread::Builder::new().name("hle-value-wait".into()).spawn(watch_values) {
+                tracing::warn!(error = %e, "queues: no thread to watch the memory values they wait for");
+            }
+        });
+        STANDS_AT_VALUE.1.notify_one();
+    }
+}
+
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether queues wait for fences. `HLE_QUEUE_WAIT=0`: they do not,
-/// and every submission runs when it is made (as before).
-#[cfg(windows)]
-fn waits() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("HLE_QUEUE_WAIT").is_none_or(|v| v != "0"))
-}
+// Queues wait for fences, and a list is cut into host lists at its waits
+// for memory values (`crate::list::cut`): a queue runs a submission part by
+// part ([`submit_cut`]), standing at each wait until the value is in
+// memory, with everything recorded before the wait run and its
+// bottom-of-pipe writes done, as on the console.
+//
+// Holding a submission whole made the title's queues wait for each other:
+// a graphics submission was held for a value a compute list writes, and
+// that compute list for a value an earlier list of the same graphics
+// submission writes. Nothing moved until the present forced it, and the
+// title reached its present only after waiting about 2.5 s, every frame
+// (four runs: 2.4-2.9 s from the last submission to the present call,
+// 13-32 ms before waits were honoured; the frame's main graphics
+// submissions, 88 lists, ran forced, the compute lists before them).
+// Held list by list a wait still held its whole list: the title's lists
+// are chains of jobs, each behind a wait for a value another queue's list
+// writes in the middle of its own chain (one frame: a compute
+// list of 433 commands with 13 waits; graphics lists of the form "341
+// dispatches, wait, draws"), so two lists each waited for a write behind
+// the other's wait and only the present moved them, in the wrong order.
+//
+// A present runs what queues still hold: a wait is not kept across frames.
 
-/// Whether a submission is held list by list: the lists before the first
-/// one whose wait for a memory value is not met run at once, and each list
-/// that waits is held with the lists after it, behind its own waits.
-/// Holding a submission whole made the title's queues wait for each other:
-/// a graphics submission was held for a value a compute list writes, and
-/// that compute list for a value an earlier list of the same graphics
-/// submission writes. Nothing moved until the present forced it, and the
-/// title reached its present only after waiting about 2.5 s, every frame
-/// (runs 27-30: 2.4-2.9 s from the last submission to the present call,
-/// 13-32 ms before waits were honoured; the frame's main graphics
-/// submissions, 88 lists, ran forced, the compute lists before them).
-/// On by default; `HLE_SPLIT_WAITS=0` holds whole submissions, as
-/// before.
-#[cfg(windows)]
-fn split() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("HLE_SPLIT_WAITS").is_none_or(|v| v != "0"))
-}
-
-/// Whether a list is cut into host lists at its waits for memory values
-/// (`crate::list::cut`), and a queue runs a submission part by part: it
-/// stands at each wait until the value is in memory, with everything
-/// recorded before the wait run and its bottom-of-pipe writes done, as on
-/// the console. Held list by list ([`split`]) a wait still held its whole
-/// list: the title's lists are chains of jobs, each behind a wait for a
-/// value another queue's list writes in the middle of its own chain
-/// (frame 858 of run 33: a compute list of 433 commands with 13 waits;
-/// graphics lists of the form "341 dispatches, wait, draws"), so two lists
-/// each waited for a write behind the other's wait and only the present
-/// moved them, in the wrong order.
-/// On by default where waits are honoured list by list;
-/// `HLE_CUT_WAITS=0` holds whole lists, as before.
-#[cfg(windows)]
-pub(crate) fn cuts() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    waits() && split() && *ON.get_or_init(|| std::env::var_os("HLE_CUT_WAITS").is_none_or(|v| v != "0"))
-}
-
-/// Whether a present runs what queues still hold (on by default: a wait
-/// is not kept across frames). `HLE_WAIT_FORCE=0` keeps it held: for
-/// finding out whether the title's waits reach across its presents; a
-/// wait nothing ever meets then stops the title for good.
-#[cfg(windows)]
-fn forces() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("HLE_WAIT_FORCE").is_none_or(|v| v != "0"))
-}
-
-/// A submission to a queue whose lists are cut at their waits ([`cuts`]).
+/// A submission to a queue whose lists are cut at their waits.
 /// The lists before the first one that waits run at once if the queue
 /// holds nothing; the rest goes behind what the queue holds, part by part
 /// (`crate::list::detach_parts`): the waits of a part, then its host
 /// lists. [`release_held`] runs the queue's line as far as the values are
 /// there, now and whenever a submission has run.
-#[cfg(windows)]
 fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
@@ -162,38 +317,42 @@ fn submit_cut(this: This, lists: &[This]) {
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
         let (taken, order) = crate::list::detach(&lists[..first]);
-        host.execute_late(taken, order);
+        host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
     } else if first > 0 {
         let now: Vec<_> = lists[..first]
             .iter()
-            .filter_map(|&l| crate::list::host_list(l))
+            .flat_map(|&l| crate::list::host_lists_of(l))
             .collect();
         host.execute(&now);
         // They have run: their descriptor tables' slots are free again, as
         // on the path without cuts ([`execute`]). This path replaced that
         // one without the call, so the lists that run at once kept their
         // slots until the title's reset and the ring ran out as before
-        // (run 45: 3,143 of 15,942 tables refused in one frame).
+        // (one run: 3,143 of 15,942 tables refused in one frame).
         crate::list::tables_done(&lists[..first]);
     }
+    // An upscaler dispatch among them is the one the next present's frame
+    // generation goes by, whether its list runs now or is held at a wait:
+    // the present runs what the queues still hold before it shows anything.
+    crate::dlssfg::submitted(lists);
     if first < lists.len() {
         let parts = crate::list::detach_parts(&lists[first..]);
         static SEEN: AtomicU64 = AtomicU64::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
-            tracing::info!(
+            tracing::debug!(
                 kind = queue(this).kind,
                 lists = lists.len(),
                 run_at_once = first,
                 parts = parts.len(),
                 waits = parts.iter().map(|p| p.0.len()).sum::<usize>(),
-                "a submission is given to its queue part by part (its lists wait for memory values)"
+                "queues: a submission is given to its queue part by part (its lists wait for memory values)"
             );
         }
         {
             let mut held = lock(&queue(this).held);
             for (waits, taken, order) in parts {
                 held.extend(waits.into_iter().map(Held::Value));
-                held.push(Held::Run(taken, order));
+                held.push(Held::Run(taken, order, [0; 2]));
             }
         }
         let mut waiting = lock(&WAITING);
@@ -203,94 +362,11 @@ fn submit_cut(this: This, lists: &[This]) {
     }
     // What ran may be what another queue waits for, and what was just
     // given to the queue may be free to run already.
-    release_held(false);
-}
-
-/// A submission to a queue that honours waits, list by list ([`split`]).
-/// shortcut: a wait still holds its whole list, not only the commands
-/// after it; and lists named twice among those held stay in one piece.
-#[cfg(windows)]
-fn submit_split(this: This, lists: &[This]) {
-    let Some(host) = crate::host::host() else {
-        return;
-    };
-    let by = crate::list::waits_by_list(lists);
-    // Behind what the queue already holds, nothing runs now.
-    let cut = if lock(&queue(this).held).is_empty() {
-        (0..lists.len())
-            .find(|&i| by[i].iter().any(|w| !w.met()))
-            .unwrap_or(lists.len())
-    } else {
-        0
-    };
-    #[cfg(feature = "diagnostics")]
-    crate::capture::op(this as usize, || {
-        let named: Vec<String> = lists
-            .iter()
-            .map(|&l| match crate::list::host_list(l) {
-                Some(h) => format!("{:#x}", std::ptr::from_ref(h) as usize),
-                None => format!("title {l:?}"),
-            })
-            .collect();
-        format!(
-            "SUBMIT queue kind {:?} held {} lists {named:?} (the first {cut} run at once)",
-            Some(queue(this).kind),
-            cut < lists.len()
-        )
-    });
-    if cut > 0 {
-        let now: Vec<_> = lists[..cut]
-            .iter()
-            .filter_map(|&l| crate::list::host_list(l))
-            .collect();
-        host.execute(&now);
-    }
-    if cut < lists.len() {
-        static SEEN: AtomicU64 = AtomicU64::new(0);
-        if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
-            tracing::info!(
-                kind = queue(this).kind,
-                lists = lists.len(),
-                run_at_once = cut,
-                waits = ?by[cut],
-                "lists of a submission are held for a memory value"
-            );
-        }
-        let rest = &lists[cut..];
-        // A list's host side can be taken once.
-        let twice = rest.iter().enumerate().any(|(i, l)| rest[..i].contains(l));
-        let mut pieces: Vec<Held> = Vec::new();
-        let mut from = cut;
-        while from < lists.len() {
-            // Up to the next list that waits for anything (met or not: it
-            // is looked at again when its turn comes).
-            let to = if twice {
-                lists.len()
-            } else {
-                (from + 1..lists.len())
-                    .find(|&i| !by[i].is_empty())
-                    .unwrap_or(lists.len())
-            };
-            let waits: Vec<crate::list::ValueWait> = by[from..to].concat();
-            pieces.extend(waits.into_iter().map(Held::Value));
-            let (taken, order) = crate::list::detach(&lists[from..to]);
-            pieces.push(Held::Run(taken, order));
-            from = to;
-        }
-        lock(&queue(this).held).extend(pieces);
-        let mut waiting = lock(&WAITING);
-        if !waiting.contains(&(this as usize)) {
-            waiting.push(this as usize);
-        }
-    }
-    // What ran may be what another queue waits for, and what was just held
-    // may be free to run already.
-    release_held(false);
+    release_held(false, Releaser::Queue);
 }
 
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
 /// for a fence): whether it was added.
-#[cfg(windows)]
 fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     if this.is_null() {
         return false;
@@ -303,65 +379,71 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     true
 }
 
-/// One caller of [`release_held`] at a time, so a queue's submissions keep
-/// their order; also serializes queue teardown in [`release`] so a queue
-/// present in `WAITING` cannot be freed while [`release_held`] iterates it.
-/// Lock order: `RELEASING` -> `WAITING`.
-#[cfg(windows)]
-static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn drain_held(all: bool) {
+    drain_held_with(all, emit_pix_op);
+}
 
-/// Runs what waiting queues hold as far as their fences have been reached
-/// (`all`: all of it), each queue's in the order it was given. Called
-/// where a fence may have moved: after a signal and after a submission (a
-/// list's bottom-of-pipe write may be into a fence), never from inside
-/// one.
-#[cfg(windows)]
-pub(crate) fn release_held(all: bool) {
-    if behind::on() {
-        // What queues stand at is looked at by the thread that runs them.
-        behind::wake();
-        return;
-    }
-    if lock(&WAITING).is_empty() {
-        return;
-    }
-    let _looking = crate::timeline::span("looking at what queues hold");
-    let _one = lock(&RELEASING);
+fn drain_held_with(all: bool, mut on_pix: impl FnMut(&Queue, PixOp)) {
+    // Whether a queue is left standing at a memory value: the last pass
+    // over the queues says (it moves nothing).
+    let mut at_value;
     loop {
+        at_value = false;
         let queues = lock(&WAITING).clone();
         let mut moved = false;
         for q in queues {
-            // SAFETY: a live queue: one released is taken off the list.
+            // SAFETY: a live queue: one is freed and taken off the list
+            // only with `RELEASING` held, which this pass holds
+            // ([`release`]).
             let held = unsafe { &(*(q as *const Queue)).held };
             let mut held = lock(held);
             loop {
-                match held.first() {
+                let met = match held.first() {
                     None => break,
-                    Some(Held::Wait(fence, value))
-                        if !all && crate::fence::completed(fence.as_this()) < *value =>
+                    Some(&Held::Wait(fence, value))
+                        if !all && crate::fence::value(fence as This) < value =>
                     {
                         break;
                     }
-                    Some(Held::Value(wait)) if !all && !value_met(wait) => break,
-                    Some(_) => {}
-                }
+                    Some(Held::Value(wait)) => match value_met(wait) {
+                        None if !all => {
+                            at_value = true;
+                            break;
+                        }
+                        met => met,
+                    },
+                    Some(_) => None,
+                };
                 match held.remove(0) {
                     Held::Wait(..) => {}
                     Held::Value(wait) => {
+                        // The part behind the wait goes behind the write
+                        // that meets it, on whichever host queue.
+                        if let Some(after) = met
+                            && let Some(Held::Run(_, _, behind)) = held.iter_mut().find(|h| matches!(h, Held::Run(..)))
+                        {
+                            for (b, a) in behind.iter_mut().zip(after) {
+                                *b = (*b).max(a);
+                            }
+                        }
                         // Passed at a present without being met: what the
                         // queue stood at.
-                        if all && !value_met(&wait) {
+                        if all && met.is_none() {
                             static SEEN: AtomicU64 = AtomicU64::new(0);
                             if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
                                 tracing::warn!(
                                     queue = format_args!("{q:#x}"),
                                     ?wait,
-                                    "a wait for a memory value was not met at a present: the queue runs on"
+                                    "queues: a wait for a memory value was not met at a present; the queue runs on"
                                 );
                             }
                         }
                     }
-                    Held::Run(lists, order) => {
+                    Held::Run(lists, order, after) => {
+                        // Diagnostics: the fed heap's check names the
+                        // lists a released part (`crate::heapfeed::Released`).
+                        #[cfg(feature = "diagnostics")]
+                        let _released = crate::heapfeed::Released::part();
                         #[cfg(feature = "diagnostics")]
                         crate::capture::op(q, || {
                             format!(
@@ -388,8 +470,11 @@ pub(crate) fn release_held(all: bool) {
                         {
                             // Not waited for: the host keeps the lists
                             // until they are settled.
-                            host.execute_late(lists, order);
+                            // SAFETY: a live queue, as above.
+                            let kind = unsafe { (*(q as *const Queue)).kind };
+                            host.execute_late(lists, order, crate::queues::for_kind(kind), after);
                         } else {
+                            let _ = after;
                             let ran = {
                                 let runs: Vec<&crate::host::HostList> =
                                     order.iter().map(|&i| lists[i].host()).collect();
@@ -412,7 +497,7 @@ pub(crate) fn release_held(all: bool) {
                             static ONCE: AtomicBool = AtomicBool::new(false);
                             if !ONCE.swap(true, Ordering::Relaxed) {
                                 tracing::warn!(
-                                    "a queue still held a submission at a present: its fence was not reached"
+                                    "queues: a queue still held a submission at a present; its fence was not reached"
                                 );
                             }
                         }
@@ -420,9 +505,14 @@ pub(crate) fn release_held(all: bool) {
                     // Behind what was sent to the card and not waited
                     // for, if anything was.
                     Held::Signal(fence, value) => {
-                        if let Err(fence) = crate::host::late_signal(fence, value) {
-                            crate::fence::set(fence.as_this(), value);
+                        if !crate::host::late_signal(fence, value) {
+                            crate::fence::set(fence as This, value);
                         }
+                    }
+                    Held::Pix(op) => {
+                        // SAFETY: `q` is a live `Queue` kept alive while `drain_held` runs.
+                        let q_ref = unsafe { &*(q as *const Queue) };
+                        on_pix(q_ref, op);
                     }
                 }
                 moved = true;
@@ -435,57 +525,135 @@ pub(crate) fn release_held(all: bool) {
             break;
         }
     }
+    stands_at_value(at_value);
 }
 
-/// Before a submission of ours that is waited for, or a wait for flights by
-/// a thread of the title's: what the title gave its queues before goes to the
-/// card first ([`behind`]).
-#[cfg(windows)]
-pub(crate) fn before_sync() {
-    if behind::on() {
-        behind::drain();
+/// Runs what waiting queues hold as far as their fences have been reached
+/// (`all`: all of it), each queue's in the order it was given. Called
+/// where a fence may have moved: after a signal and after a submission (a
+/// list's bottom-of-pipe write may be into a fence), never from inside
+/// one. `by` says who calls, for the count of waits to take
+/// [`RELEASING`].
+pub(crate) fn release_held(all: bool, by: Releaser) {
+    if lock(&WAITING).is_empty() {
+        return;
+    }
+    let opt = crate::perf_flags::opt_release_held();
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
+    // Only speculative queue/helper/watcher passes may return on contention;
+    // fence signals stay synchronous so a rapid fence rewind cannot hide an
+    // intermediate signal value, and present drains synchronously.
+    let mut guard = if opt && !all && !matches!(by, Releaser::Fence | Releaser::Present) {
+        RECHECK.store(true, Ordering::SeqCst);
+        match RELEASING.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
+    } else {
+        releasing(by)
+    };
+    loop {
+        RECHECK.store(false, Ordering::SeqCst);
+        drain_held(all);
+        drop(guard);
+        if !crate::perf_flags::opt_release_held() || !RECHECK.load(Ordering::SeqCst) {
+            break;
+        }
+        guard = match RELEASING.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => break,
+        };
     }
 }
 
-/// Whether submissions go into the line of a thread of ours ([`behind`]).
-#[cfg(windows)]
-pub(crate) fn line_on() -> bool {
-    behind::on()
-}
-
-/// Lists in the line may have been translated ([`crate::list::thin`]).
-#[cfg(windows)]
-pub(crate) fn line_moved() {
-    behind::wake();
-}
-
-/// This thread does work the line waits for: it does not wait for the line.
-#[cfg(windows)]
-pub(crate) fn no_drain_here() {
-    behind::no_drain_here();
-}
-
-/// Submissions the title made that the host has not begun ([`behind`]).
-#[cfg(windows)]
-pub(crate) fn queued() -> u64 {
-    behind::queued()
-}
-
-/// For the frame-rate line.
-#[cfg(windows)]
-pub(crate) fn behind_line(frames: f64) {
-    if behind::on() {
-        crate::list::thin::line(frames);
-        behind::line(frames);
+/// At a present: runs the normal pass (when `late`) and then the forced pass
+/// under a single `RELEASING` guard so a ready producer is always submitted
+/// before any consumer is forced past an unmet wait.
+fn release_held_at_present(late: bool) {
+    if lock(&WAITING).is_empty() {
+        return;
     }
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
+    let guard = releasing(Releaser::Present);
+    RECHECK.store(false, Ordering::SeqCst);
+    if late {
+        drain_held(false);
+    }
+    drain_held(true);
+    drop(guard);
+    if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
+        release_held(false, Releaser::Present);
+    }
+}
+
+/// What each waiting queue holds, for the stall report (`crate::stall`):
+/// its kind, what it stands at with the value there now, and what is
+/// behind that. A title thread that waits for a fence a queue holds a
+/// signal of, before the present that would run the queue on, waits for
+/// good (the title's synchronous texture read-back does, in three runs).
+/// Looks without waiting: a lock found held is said.
+pub(crate) fn held_report() -> Vec<String> {
+    let Ok(waiting) = WAITING.try_lock() else {
+        return vec!["queues: the list of waiting queues is locked".into()];
+    };
+    let mut lines = Vec::new();
+    for &q in waiting.iter() {
+        // SAFETY: a live queue: one is freed and taken off the list with the list locked ([`release`]).
+        let queue = unsafe { &*(q as *const Queue) };
+        let Ok(held) = queue.held.try_lock() else {
+            lines.push(format!("queue {q:#x} kind {}: what it holds is locked", queue.kind));
+            continue;
+        };
+        let stands = match held.first() {
+            None => "nothing".to_string(),
+            Some(&Held::Wait(fence, value)) => {
+                format!("a wait for the fence {fence:#x} to reach {value} (now {})", crate::fence::value(fence as This))
+            }
+            Some(Held::Value(wait)) => format!("{wait:?} (in memory now: {:?})", wait.now()),
+            Some(Held::Run(_, order, _)) => format!("a submission of {} lists", order.len()),
+            Some(&Held::Signal(fence, value)) => format!("a signal of the fence {fence:#x} to {value}"),
+            Some(Held::Pix(op)) => match op {
+                PixOp::SetMarker(name) => format!("a PIX marker ({name})"),
+                PixOp::BeginEvent(name) => format!("a PIX event ({name})"),
+                PixOp::EndEvent => "a PIX event end".to_string(),
+            },
+        };
+        let count = |f: fn(&Held) -> bool| held.iter().filter(|h| f(h)).count();
+        let signals: Vec<String> = held
+            .iter()
+            .filter_map(|h| match h {
+                &Held::Signal(fence, value) => {
+                    Some(format!("{fence:#x} to {value} (now {})", crate::fence::value(fence as This)))
+                }
+                _ => None,
+            })
+            .take(4)
+            .collect();
+        lines.push(format!(
+            "queue {q:#x} kind {} stands at {stands}; behind it {} fence waits, {} value waits, {} submissions, {} signals {signals:?}",
+            queue.kind,
+            count(|h| matches!(h, Held::Wait(..))),
+            count(|h| matches!(h, Held::Value(_))),
+            count(|h| matches!(h, Held::Run(..))),
+            count(|h| matches!(h, Held::Signal(..))),
+        ));
+    }
+    lines
 }
 
 /// Whether a queue may pass `wait`: memory holds the value, or, with
 /// submissions sent to the card without a wait (`crate::host::late`), it
-/// will once those in the air have run.
-#[cfg(windows)]
-fn value_met(wait: &crate::list::ValueWait) -> bool {
-    wait.met() || (crate::host::late() && crate::host::late_met(wait))
+/// will once those in the air have run. If it may, per host queue the
+/// fence value from which the card has run what came before the
+/// bottom-of-pipe write that meets it (0: none), which the part behind the
+/// wait goes behind.
+fn value_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
+    if wait.met() {
+        return Some([0; 2]);
+    }
+    if crate::host::late() { crate::host::late_met(wait) } else { None }
 }
 
 fn queue<'a>(this: This) -> &'a Queue {
@@ -503,7 +671,7 @@ pub(crate) extern "system" fn create(
     let Some(&desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
-    tracing::debug!(?desc, "command queue");
+    tracing::debug!(?desc, "queues: command queue made");
     let queue = Box::new(Queue {
         object: if crate::device::newer() {
             Object::new(&NEWER_FUNCTIONS)
@@ -512,8 +680,9 @@ pub(crate) extern "system" fn create(
         },
         kind: desc.kind,
         desc,
-        #[cfg(windows)]
         held: Default::default(),
+        pix_owner: next_pix_owner(),
+        pix_active: AtomicBool::new(false),
     });
     object::hand_out(QUEUE, queue, iid, &QUEUE_IIDS, out)
 }
@@ -541,7 +710,7 @@ pub(crate) extern "system" fn create_x(
     let Some(&x) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
-    tracing::debug!(desc = ?x, "console command queue");
+    tracing::debug!(desc = ?x, "queues: console command queue made");
     let desc = QueueDesc {
         kind: x.kind,
         priority: 0,
@@ -559,14 +728,29 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
         out,
     )
 }
+/// The title's release of a queue reference. The last one frees the queue,
+/// which may still be in [`WAITING`]; whoever reads a queue through that
+/// list holds [`RELEASING`] (a pass of [`release_held`], from its copy of
+/// the list to its end) or the list's own lock (the memory value watcher,
+/// the stall report). So the last release takes both, in a pass's order,
+/// takes the queue off the list and frees it before either is let go: no
+/// one finds it there freed. A release that leaves a reference takes
+/// neither.
 extern "system" fn release(this: This) -> u32 {
-    object::release_boxed_with::<Queue>(this, || {
-        #[cfg(windows)]
-        {
-            let _one = lock(&RELEASING);
-            lock(&WAITING).retain(|&q| q != this as usize);
-        }
-    })
+    let mut held_releasing = false;
+    let count = object::release_boxed_held::<Queue, _>(this, || {
+        let one = releasing(Releaser::Queue);
+        held_releasing = true;
+        let mut waiting = lock(&WAITING);
+        waiting.retain(|&q| q != this as usize);
+        (one, waiting)
+    });
+    // Hand off any speculative rescan that saw `RELEASING` busy while this
+    // queue was being destroyed.
+    if held_releasing && RECHECK.load(Ordering::SeqCst) {
+        release_held(false, Releaser::Queue);
+    }
+    count
 }
 
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
@@ -575,58 +759,25 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if lists.is_null() {
         return;
     }
-    let _site = crate::hangwatch::at(&"title call: ExecuteCommandLists (queue::execute)");
-    // The title's submit calls, for the frame log.
-    #[cfg(windows)]
-    struct Timed(std::time::Instant);
-    #[cfg(windows)]
-    impl Drop for Timed {
-        fn drop(&mut self) {
-            let us = self.0.elapsed().as_micros() as u64;
-            crate::framelog::add(crate::framelog::T::ExecuteUs, us);
-            crate::framelog::here(crate::framelog::H::ExecuteUs, us);
-        }
-    }
-    #[cfg(windows)]
-    let _timed = Timed(std::time::Instant::now());
-    let _called = crate::timeline::span("the title's ExecuteCommandLists");
-    #[cfg(all(windows, feature = "diagnostics"))]
-    crate::timeline::title_thread();
-    #[cfg(windows)]
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
-        if behind::on() && !this.is_null() {
-            behind::submit(this, lists);
-            return;
-        }
-        if cuts() && !this.is_null() {
+        hle_tracy::title_thread_name("title: submits");
+        let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
+        #[cfg(feature = "diagnostics")]
+        crate::passes::submitted(
+            this as usize,
+            if this.is_null() { u32::MAX } else { queue(this).kind },
+            lists.iter().flat_map(|&l| crate::list::host_parts(l)),
+        );
+        if !this.is_null() {
             submit_cut(this, lists);
             return;
         }
-        if waits() && split() && !this.is_null() {
-            submit_split(this, lists);
-            return;
-        }
-        // A list that waits for a memory value not there yet: the queue
-        // holds the submission, as it does behind a fence.
-        if waits() && !this.is_null() {
-            let unmet = crate::list::unmet_waits(lists);
-            if !unmet.is_empty() {
-                static SEEN: AtomicU64 = AtomicU64::new(0);
-                if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
-                    tracing::info!(kind = queue(this).kind, ?unmet, "a submission is held for a memory value");
-                }
-                lock(&queue(this).held).extend(unmet.into_iter().map(Held::Value));
-                let mut waiting = lock(&WAITING);
-                if !waiting.contains(&(this as usize)) {
-                    waiting.push(this as usize);
-                }
-            }
-        }
         let kept = hold(this, || {
             let (taken, order) = crate::list::detach(lists);
-            Held::Run(taken, order)
+            Held::Run(taken, order, [0; 2])
         });
         // Diagnostics: the order submissions are made in, next to the
         // commands of the frame's `ops` file (which are in recording order).
@@ -648,65 +799,41 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         }
         let host_lists: Vec<_> = lists
             .iter()
-            .filter_map(|&l| crate::list::host_list(l))
+            .flat_map(|&l| crate::list::host_lists_of(l))
             .collect();
         host.execute(&host_lists);
         crate::list::tables_done(lists);
         // What the lists wrote at the bottom of the pipe may be a fence
         // another queue waits for.
-        release_held(false);
+        release_held(false, Releaser::Queue);
         return;
     }
     let _ = this;
     static ONCE: AtomicBool = AtomicBool::new(false);
     if !ONCE.swap(true, Ordering::Relaxed) {
-        tracing::warn!(count, "command lists submitted; no host GPU runs them");
+        tracing::warn!(count, "queues: command lists submitted with no host device to run them");
     }
 }
 
-/// The start of a present plane: frame token, then the plane's resources.
+/// A present's plane as the title fills it (`frame_submit_thread_main`,
+/// 72 bytes each): frame token, the plane's resources, then the part of
+/// each that is shown and where on the screen (the title gives the whole
+/// of one resource over the whole screen, `crate::planes`) and its colour
+/// space.
 #[repr(C)]
 pub(crate) struct Plane {
     token: u64,
     count: u32,
     resources: *const This,
+    _source: *const u8,
+    _placement: *const u8,
+    colour_space: u32,
+    _rest: [u32; 7],
 }
-/// Retail PresentX adds source-rectangle and destination pointers, a color
-/// space and seven option words after the common prefix. Older callers pass
-/// only the prefix for single-plane presents.
-#[cfg(windows)]
-#[repr(C)]
-struct RetailPlane {
-    prefix: Plane,
-    source_rects: *const (),
-    destination: *const (),
-    color_space: u32,
-    options: [u32; 7],
-}
-#[cfg(windows)]
-const _: () = assert!(size_of::<RetailPlane>() == 72);
-
-#[cfg(windows)]
-fn overlay_resource(parameters: *const Plane) -> Option<This> {
-    // Read only the second prefix at the 72-byte retail PresentX stride. A
-    // caller using a different layout can still present its base plane safely.
-    let second = parameters.cast::<RetailPlane>().wrapping_add(1).cast::<u8>();
-    let mut prefix = [0; size_of::<Plane>()];
-    if !crate::host::read_into(second, &mut prefix) {
-        return None;
-    }
-    // SAFETY: the prefix has the C layout above and its bytes were copied.
-    let plane = unsafe { prefix.as_ptr().cast::<Plane>().read_unaligned() };
-    let mut pointer = [0; size_of::<This>()];
-    if plane.count == 0
-        || plane.resources.is_null()
-        || !crate::host::read_into(plane.resources.cast(), &mut pointer)
-    {
-        return None;
-    }
-    let resource = usize::from_ne_bytes(pointer) as This;
-    crate::resource::is_resource(resource).then_some(resource)
-}
+const _: () = assert!(std::mem::size_of::<Plane>() == 72);
+/// The colour space a plane in HDR10 has: PQ over BT.2020
+/// (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`).
+const HDR10_COLOUR_SPACE: u32 = 12;
 /// Submission tagged with the frame it belongs to `(count, lists, frame
 /// token, flags)`; frames are paced elsewhere, so it runs as a plain one.
 extern "system" fn execute_x(this: This, count: u32, lists: *const This, _token: u64, _flags: u32) {
@@ -723,30 +850,119 @@ extern "system" fn signal2_x(
 ) -> HRESULT {
     signal(this, fence, value)
 }
-/// Markers and events only matter to profilers.
-extern "system" fn marker(_: This) {}
+fn pix_op_from(marker: crate::pix::DecodedMarker) -> PixOp {
+    match marker.kind {
+        crate::pix::EventKind::SetMarker => PixOp::SetMarker(marker.name),
+        crate::pix::EventKind::BeginEvent => PixOp::BeginEvent(marker.name),
+        crate::pix::EventKind::EndEvent => PixOp::EndEvent,
+    }
+}
+
+fn emit_pix_op(q: &Queue, op: PixOp) {
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    match op {
+        PixOp::SetMarker(name) => host.queue_pix_set_marker(q.kind, &name),
+        PixOp::BeginEvent(name) => {
+            q.record_pix_begin(|owner| host.queue_pix_begin_event(q.kind, owner, &name));
+        }
+        PixOp::EndEvent => {
+            q.record_pix_end(|owner| host.queue_pix_end_event(q.kind, owner));
+        }
+    }
+}
+
+fn apply_pix_marker(this: This, marker: crate::pix::DecodedMarker) {
+    apply_pix_marker_with(this, marker, crate::pix::forward_enabled(), emit_pix_op);
+}
+
+fn apply_pix_marker_with(
+    this: This,
+    marker: crate::pix::DecodedMarker,
+    forward: bool,
+    emit_now: impl FnOnce(&Queue, PixOp),
+) {
+    crate::pix::log_marker("queue", &marker);
+    if !forward || this.is_null() {
+        return;
+    }
+    let q = queue(this);
+    let op = pix_op_from(marker);
+    let mut held = lock(&q.held);
+    if !held.is_empty() {
+        held.push(Held::Pix(op));
+        return;
+    }
+    drop(held);
+    emit_now(q, op);
+}
+
+extern "system" fn set_marker(
+    this: This,
+    metadata: u32,
+    data: *const std::ffi::c_void,
+    size: u32,
+) {
+    // SAFETY: caller passes `data` readable for `size` bytes (or null/0) while queued.
+    if let Some(decoded) = unsafe {
+        crate::pix::decode_marker_ptr(crate::pix::EventKind::SetMarker, metadata, data, size)
+    } {
+        apply_pix_marker(this, decoded);
+    }
+}
+
+extern "system" fn begin_event(
+    this: This,
+    metadata: u32,
+    data: *const std::ffi::c_void,
+    size: u32,
+) {
+    // SAFETY: caller passes `data` readable for `size` bytes (or null/0) while queued.
+    if let Some(decoded) = unsafe {
+        crate::pix::decode_marker_ptr(crate::pix::EventKind::BeginEvent, metadata, data, size)
+    } {
+        apply_pix_marker(this, decoded);
+    }
+}
+
+extern "system" fn end_event(this: This) {
+    if crate::pix::enabled() {
+        apply_pix_marker(this, crate::pix::DecodedMarker::end_event());
+    }
+}
+
+extern "system" fn insert_gpu_marker(
+    this: This,
+    opcode: u8,
+    data: *const std::ffi::c_void,
+    size: u32,
+) {
+    // SAFETY: caller passes `data` readable for `size` bytes (or null/0) while queued.
+    if let Some(decoded) = unsafe { crate::pix::decode_gpu_marker_ptr(opcode, data, size) } {
+        apply_pix_marker(this, decoded);
+    }
+}
+
+extern "system" fn insert_timing_marker(_this: This, opcode: u8) {
+    if crate::pix::enabled() {
+        crate::pix::log_timing_marker("queue", opcode);
+    }
+}
 extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
-    let _site = crate::hangwatch::at(&"title call: queue Signal (queue::signal)");
     if fence.is_null() {
         return E_INVALIDARG;
     }
-    let _called = crate::timeline::span("the title's queue Signal");
-    #[cfg(windows)]
-    if behind::on() && !this.is_null() {
-        behind::signal(this, fence, value);
-        return S_OK;
-    }
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
+    crate::framewaits::signalled(fence as usize, value);
     // A queue that waits signals after what it holds.
-    #[cfg(windows)]
-    if hold(this, || Held::Signal(crate::fence::FenceRef::new(fence), value)) {
+    if hold(this, || Held::Signal(fence as usize, value)) {
         return S_OK;
     }
     // Behind the submissions sent to the card and not waited for: the
     // fence is set when they are settled.
-    #[cfg(windows)]
-    if crate::host::late()
-        && crate::host::late_signal(crate::fence::FenceRef::new(fence), value).is_ok()
-    {
+    if crate::host::late_signal(fence as usize, value) {
         return S_OK;
     }
     let _ = this;
@@ -760,48 +976,42 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
 /// ([`Held`]) until a signal or a list's bottom-of-pipe write gets the
 /// fence there.
 extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
-    let _site = crate::hangwatch::at(&"title call: queue Wait (queue::wait)");
     if fence.is_null() {
         return E_INVALIDARG;
     }
-    let _called = crate::timeline::span("the title's queue Wait");
-    #[cfg(windows)]
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
     if !this.is_null() {
-        let now = crate::fence::completed(fence);
+        let now = crate::fence::value(fence);
         // Whether the title uses this at all (the first calls).
         {
             static CALLS: AtomicU64 = AtomicU64::new(0);
             if CALLS.fetch_add(1, Ordering::Relaxed) < 8 {
-                tracing::info!(kind = queue(this).kind, now, value, "a queue is told to wait for a fence");
+                tracing::debug!(kind = queue(this).kind, now, value, "queues: a queue is told to wait for a fence");
             }
         }
         #[cfg(feature = "diagnostics")]
         crate::capture::op(this as usize, || format!("WAIT queue kind {} for fence {fence:?} value {value} (now {now})", queue(this).kind));
-        if behind::on() && waits() {
-            behind::wait(this, fence, value);
-            return S_OK;
-        }
         let behind = {
             let mut held = lock(&queue(this).held);
             let behind = !held.is_empty() || now < value;
-            if behind && waits() {
-                held.push(Held::Wait(crate::fence::FenceRef::new(fence), value));
+            if behind {
+                held.push(Held::Wait(fence as usize, value));
             }
             behind
         };
         if behind {
             static SEEN: AtomicU64 = AtomicU64::new(0);
             if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
-                tracing::info!(
+                tracing::debug!(
                     kind = queue(this).kind,
                     now,
                     value,
-                    held = waits(),
-                    "a queue waits for a fence not reached yet"
+                    "queues: a queue waits for a fence not reached yet"
                 );
             }
         }
-        if behind && waits() {
+        if behind {
             {
                 let mut waiting = lock(&WAITING);
                 if !waiting.contains(&(this as usize)) {
@@ -809,7 +1019,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
                 }
             }
             // The fence may have got there meanwhile.
-            release_held(false);
+            release_held(false, Releaser::Queue);
         }
     }
     let _ = (this, value);
@@ -835,25 +1045,56 @@ pub(crate) enum Written {
     GpuTimestamp,
     /// The CPU's performance counter.
     SystemTimestamp,
+    /// The qword at this address of a mapped host buffer the list keeps,
+    /// as the list's work left it (a host structure's compacted size).
+    Mapped(usize),
+    /// The answer of a title query at this address (`crate::query`), as
+    /// the lists that counted it left it.
+    Answer(usize),
+    /// Into the layer's own memory, not the title's (`crate::query`'s
+    /// answers): this value.
+    Own(u64),
+    /// Into the layer's own memory: the qword there plus the one at this
+    /// address of a mapped host buffer the list keeps (a host query's
+    /// count).
+    Add(usize),
 }
 
 impl Written {
     /// Stores the low `bytes` (4 or 8) of the value at `at`.
     pub(crate) fn write(self, at: *mut u8, bytes: usize) {
+        // The layer's own words: an aligned qword held while the list that
+        // writes it is.
+        let own = || {
+            // SAFETY: as above.
+            unsafe { &*at.cast::<std::sync::atomic::AtomicU64>() }
+        };
+        match self {
+            Written::Own(v) => {
+                own().store(v, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            Written::Add(from) => {
+                // SAFETY: a qword of a mapping the list keeps.
+                let n = unsafe { std::ptr::read_volatile(from as *const u64) };
+                own().fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            _ => {}
+        }
         let value = match self {
             Written::Value(v) => v,
             Written::GpuTimestamp => {
                 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
                 let elapsed = START.get_or_init(std::time::Instant::now).elapsed();
-                let now = (elapsed.as_nanos() / (1_000_000_000 / u128::from(TIMESTAMP_FREQUENCY))) as u64;
-                #[cfg(all(windows, feature = "diagnostics"))]
-                crate::host::spans::stamped(at as usize, now);
-                as_loaded(now, at as usize, gpu_load())
+                (elapsed.as_nanos() / (1_000_000_000 / u128::from(TIMESTAMP_FREQUENCY))) as u64
             }
             Written::SystemTimestamp => system_timestamp(),
+            // SAFETY: a mapped buffer the list keeps until its reset.
+            Written::Mapped(from) => unsafe { std::ptr::read_volatile(from as *const u64) },
+            Written::Answer(from) => crate::query::landed(from),
+            Written::Own(_) | Written::Add(_) => return,
         };
-        #[cfg(all(windows, feature = "diagnostics"))]
-        crate::timeline::told("written when its list had run", at as usize, value);
         // SAFETY: the title names writable GPU memory (unified with ours).
         unsafe {
             if bytes == 4 {
@@ -861,107 +1102,109 @@ impl Written {
             } else {
                 at.cast::<u64>().write_unaligned(value);
             }
-            #[cfg(windows)]
-            windows_sys::Win32::System::Threading::WakeByAddressAll(at.cast());
         }
-    }
-}
-
-/// What the title's GPU time is made to look like, in ticks
-/// (`HLE_GPU_LOAD_MS`; unset: as it is).
-///
-/// The title asks for four GPU timestamps a frame, in pairs of 16 bytes, the
-/// start in the second eight and the end in the first. All of them are written
-/// when the frame's last submissions land, within microseconds, so every pair
-/// says the card did nothing.
-fn gpu_load() -> u64 {
-    static LOAD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *LOAD.get_or_init(|| {
-        let ms = std::env::var("HLE_GPU_LOAD_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
-        ms * (TIMESTAMP_FREQUENCY / 1000)
-    })
-}
-
-/// The timestamp written at `at` when the clock says `now`, if a pair's start
-/// is to lie `load` ticks before its end.
-fn as_loaded(now: u64, at: usize, load: u64) -> u64 {
-    if at & 8 != 0 {
-        now.saturating_sub(load).max(1)
-    } else {
-        now
+        // Into a live piece's system copy: the piece does not see it
+        // (counted).
+        #[cfg(feature = "diagnostics")]
+        crate::pieces::ours(at as usize, bytes, crate::pieces::Ours::BottomOfPipe);
+        // Into the heap fed in the card's memory: likewise.
+        crate::heapfeed::layer_wrote(at as usize, bytes);
     }
 }
 
 fn system_timestamp() -> u64 {
-    #[cfg(windows)]
-    {
-        let mut count = 0;
-        // SAFETY: a valid out pointer.
-        unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut count) };
-        count as u64
-    }
-    #[cfg(not(windows))]
-    0
+    let mut count = 0;
+    // SAFETY: a valid out pointer.
+    unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut count) };
+    count as u64
 }
 
 /// Frames presented so far.
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "diagnostics")]
+/// What runs after each present, on the presenting thread, once the host's
+/// Present has returned (`hle-system` gameinput: the time from a change of
+/// pad state to the presents after it).
+static ON_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what runs after each present.
+pub fn on_present(hook: fn()) {
+    let _ = ON_PRESENT.set(hook);
+}
+
+/// Frames presented so far ([`FRAMES`]).
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
 }
 
-/// Shows the first plane's first resource in our window.
+/// The plane the others are laid over: the first in the HDR10 colour space
+/// that has a resource, else the first plane.
 ///
-/// shortcut: one plane, no scaling or placement, the source expected in
-/// the common state.
+/// Under its HDR output mode with an interface plane of its own (which a
+/// custom output size brings, through the legacy 4K interface flag), the
+/// title gives the interface first (sRGB, 8 bits) and its scene second
+/// (HDR10, 10 bits), and the console's display lays the interface over the
+/// scene. Taken as the base, the interface would set the swap chain's
+/// format (8 bits, so HDR10 never on) and the opaque scene would cover it.
+/// Otherwise (SDR, where the scene comes first, or a first plane in the
+/// HDR10 colour space) the first plane stays the base.
+fn base_plane(planes: &[Plane]) -> usize {
+    planes
+        .iter()
+        .position(|plane| {
+            plane.colour_space == HDR10_COLOUR_SPACE
+                && plane.count > 0
+                && !plane.resources.is_null()
+        })
+        .unwrap_or(0)
+}
+
+/// Shows the planes' first resources in our window, the others laid over
+/// the base plane ([`base_plane`], `crate::planes`).
+///
+/// shortcut: every plane whole over the whole window, whatever part and
+/// placement its parameters give; the sources expected in the common
+/// state.
 extern "system" fn present(
-    this: This,
+    _: This,
     planes: u32,
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
-    #[cfg(not(windows))]
-    let _ = this;
-    // The title's present call, for the frame log.
-    struct Presenting(std::time::Instant);
-    impl Drop for Presenting {
-        fn drop(&mut self) {
-            crate::framelog::add(crate::framelog::T::PresentUs, self.0.elapsed().as_micros() as u64);
-        }
-    }
-    let _presenting = Presenting(std::time::Instant::now());
-    let _site = crate::hangwatch::at(&"title call: Present (queue::present)");
-    #[cfg(all(windows, feature = "diagnostics"))]
+    hle_tracy::title_thread_name("title: presents");
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    #[cfg(feature = "diagnostics")]
     crate::copystat::present_begins();
-    let called = crate::timeline::span("the title's Present");
-    #[cfg(all(windows, feature = "diagnostics"))]
-    crate::timeline::title_thread();
-    // Submissions sent to the card and not waited for are settled first,
-    // and what that frees runs in its own order, before anything is forced.
-    #[cfg(windows)]
-    if behind::on() {
-        // The present goes into the line of what the queues were given.
-    } else if crate::host::late() && !crate::host::late_free_present() {
-        crate::host::settle_for_present();
-        release_held(false);
-        crate::host::settle_for_present();
-    } else if crate::host::late() {
-        // The present is sent ahead too: what waits for a value a flight
-        // will write runs behind that flight, and nothing is settled here.
-        release_held(false);
-    }
+    #[cfg(feature = "diagnostics")]
+    crate::passrec::present_begins();
+    // The present is sent ahead too: what waits for a value a flight will
+    // write runs behind that flight, and nothing is settled here; what a
+    // queue holds runs in its own order before anything is forced. Both the
+    // normal pass and the forced pass execute under one `RELEASING` guard.
+    //
     // shortcut: what a queue still holds at a present runs now, whatever
-    // its fence: a wait is not kept across frames.
-    #[cfg(windows)]
-    if !behind::on() {
-        release_held(forces());
-    }
+    // its fence or memory value: a wait is not kept across frames.
+    //
+    // On the console the queue that stands at a wait stays there, and the
+    // present, posted behind it on the same queue, waits with it. The one
+    // wait the title leaves to time is its CPU gate:
+    // the frame's
+    // graphics lists wait on the GPU for the gate word, which a write-back
+    // job stores, and nothing on the title's CPU waits for that job before
+    // the present of the same frame is posted. So only time orders the
+    // gate's store before the present; on the console the present simply
+    // runs once the queue has passed the gate. Serving that faithfully
+    // means a present held in the queue behind the wait and made by another
+    // thread once the queue reaches it. The layer instead runs, at the
+    // present, everything a queue still holds, the wait passed unmet. A
+    // run's log shows when it happens: "a wait for a memory value was not
+    // met at a present" (each wait passed so, the first 16) and "a queue
+    // still held a submission at a present" (once).
+    release_held_at_present(crate::host::late());
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
-    if frame.is_power_of_two() {
+    if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
-        #[cfg(windows)]
         let (drawn, dispatched) = {
             static DRAWN: AtomicU64 = AtomicU64::new(0);
             static DISPATCHED: AtomicU64 = AtomicU64::new(0);
@@ -971,168 +1214,84 @@ extern "system" fn present(
                 since(&DISPATCHED, crate::draw::dispatched()),
             )
         };
-        #[cfg(not(windows))]
-        let (drawn, dispatched) = (0, 0);
-        tracing::info!(
+        tracing::debug!(
             frame,
             draws,
             drawn,
             dispatches,
             dispatched,
-            "frame presented (since the last line: draws and dispatches, and those run on the host)"
+            "present: draws and dispatches since the last line, and those run on the host"
         );
-        #[cfg(windows)]
         if frame >= 256 {
             let (hits, misses) = crate::shader_cache::counts();
-            tracing::info!(hits, misses, "shaders from the cache and translated so far");
+            tracing::debug!(hits, misses, "shaders: from the cache and translated so far");
         }
     }
-    #[cfg(all(windows, feature = "diagnostics"))]
-    {
-        crate::capture::frame_drew(frame, crate::draw::drawn());
-        if crate::capture::listed(frame) {
-            before_sync();
-            crate::capture::dump_targets(frame);
-        }
+    crate::capture::frame_drew(frame, crate::draw::drawn());
+    #[cfg(feature = "diagnostics")]
+    if crate::capture::listed(frame) {
+        crate::capture::dump_targets(frame);
     }
-    #[cfg(windows)]
-    if behind::on() && !this.is_null() {
-        const COPY_SOURCE: u32 = 0x800;
-        let base_res = if planes > 0
-            // SAFETY: the title passes `planes` plane descriptions.
-            && let Some(plane) = unsafe { plane_parameters.as_ref() }
-            && plane.count > 0
-            && !plane.resources.is_null()
-        {
-            // SAFETY: the plane lists `count` resources.
-            Some(unsafe { *plane.resources })
-        } else {
-            None
-        };
-        let take_copy = |resource: This| {
-            crate::resource::host_copy(resource).map(|copy| {
-                let state = crate::resource::host_transition(resource, COPY_SOURCE).map_or(COPY_SOURCE, |(_, before)| before);
-                crate::resource::host_transition(resource, state);
-                // (Lists not translated yet leave it in no state yet: the
-                // one it is in when its turn in the line comes.)
-                let state = if crate::list::thin::wanted() { u32::MAX } else { state };
-                (resource as usize, copy, state)
-            })
-        };
-        let texture = base_res.and_then(take_copy);
-        let overlay = (planes > 1 && !plane_parameters.is_null())
-            .then(|| overlay_resource(plane_parameters))
-            .flatten()
-            .filter(|&over_res| base_res != Some(over_res))
-            .and_then(take_copy);
-        let resource = texture.as_ref().map_or(0, |t| t.0);
-        behind::present(
-            this,
-            texture.map(|(_, copy, state)| (copy, state)),
-            overlay.map(|(_, copy, state)| (copy, state)),
-            Shown { frame, resource },
-        );
-        called.end();
-        #[cfg(feature = "diagnostics")]
-        frame_ends();
-        crate::draw::heap_pass_ahead();
-        return S_OK;
-    }
-    #[cfg(windows)]
-    if planes > 0
+    let all: &[Plane] = if planes > 0 && !plane_parameters.is_null() {
         // SAFETY: the title passes `planes` plane descriptions.
-        && let Some(plane) = unsafe { plane_parameters.as_ref() }
+        unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) }
+    } else {
+        &[]
+    };
+    let base = base_plane(all);
+    if base != 0 {
+        static ONCE: AtomicBool = AtomicBool::new(false);
+        if !ONCE.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                base,
+                planes,
+                "present: the plane in the HDR10 colour space is the base, the others are laid over it (said once)"
+            );
+        }
+    }
+    if let Some(plane) = all.get(base)
         && plane.count > 0
         && !plane.resources.is_null()
         // SAFETY: the plane lists `count` resources.
         && let resource = unsafe { *plane.resources }
-        && let Some(texture) = crate::resource::host_resource(resource)
+        && let Some((texture, _)) = crate::resource::host_side(resource)
         && let Some(host) = crate::host::host()
     {
-        const COPY_SOURCE: u32 = 0x800;
-        let state = crate::resource::host_transition(resource, COPY_SOURCE)
-            .map_or(COPY_SOURCE, |(_, before)| before);
-        let overlay = (planes > 1)
-            .then(|| overlay_resource(plane_parameters))
-            .flatten()
-            .filter(|&over_res| over_res != resource)
-            .and_then(|over_res| {
-                crate::resource::host_resource(over_res).map(|over_tex| {
-                    let over_state = crate::resource::host_transition(over_res, COPY_SOURCE)
-                        .map_or(COPY_SOURCE, |(_, before)| before);
-                    (over_res, over_tex, over_state)
-                })
-            });
-        show_planes(
-            texture,
-            state,
-            overlay.as_ref().map(|(_, tex, st)| (*tex, *st)),
-            Shown { frame, resource: resource as usize },
-        );
-        crate::resource::host_transition(resource, state);
-        if let Some((over_res, _, over_state)) = overlay {
-            crate::resource::host_transition(over_res, over_state);
+        #[cfg(feature = "diagnostics")]
+        if crate::capture::listed(frame) {
+            tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
         }
-        let _ = host;
+        // The planes other than the base, in their order, each by its first
+        // resource.
+        let over: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|&(i, plane)| i != base && plane.count > 0 && !plane.resources.is_null())
+            // SAFETY: each plane lists `count` resources.
+            .filter_map(|(_, plane)| crate::resource::host_copy(unsafe { *plane.resources }))
+            .collect();
+        let reflex = crate::reflex::present_begin();
+        let shown = host.present(&texture, &over, frame);
+        crate::reflex::present_end(reflex);
+        #[cfg(feature = "diagnostics")]
+        blinks(frame, resource, shown);
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = shown;
     }
-    #[cfg(not(windows))]
-    let _ = (planes, plane_parameters);
-    called.end();
-    #[cfg(all(windows, feature = "diagnostics"))]
-    frame_ends();
+    // Diagnostics: the pass recorder's frame, triggers and saves.
+    #[cfg(feature = "diagnostics")]
+    crate::passrec::presented(frame);
+    if let Some(hook) = ON_PRESENT.get() {
+        hook();
+    }
+    // The profiler's frame: from present to present.
+    hle_tracy::frame_mark();
     S_OK
 }
-
-/// Diagnostics: the title's present is over.
-#[cfg(all(windows, feature = "diagnostics"))]
-fn frame_ends() {
-    crate::timeline::presented();
-    crate::faultbook::frame();
-    crate::ab::presented(|switch, was, will| {
-        if switch == "HLE_ASYNC_SUBMIT" && was && !will {
-            behind::leave();
-        }
-    });
-    // `HLE_CCD` in an in-run A/B: our threads are placed again when its
-    // phase changes.
-    if let Some(on) = crate::ab::pick("HLE_CCD") {
-        static WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if WAS.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
-            crate::cores::settle();
-        }
-    }
-}
-
-/// The frame a present shows, and the title's resource it shows.
-#[cfg(windows)]
-#[derive(Clone, Copy)]
-struct Shown {
-    frame: u64,
-    resource: usize,
-}
-
-/// Shows `texture` (with optional `overlay` plane blended over it) in our window.
-#[cfg(windows)]
-fn show_planes(
-    texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
-    state: u32,
-    overlay: Option<(&windows::Win32::Graphics::Direct3D12::ID3D12Resource, u32)>,
-    what: Shown,
-) {
-    let Some(host) = crate::host::host() else {
-        return;
-    };
-    let shown = host.present_planes(texture, state, overlay, what.frame);
-    #[cfg(feature = "diagnostics")]
-    blinks(what.frame, what.resource as This, state, shown);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = (shown, what.resource);
-}
-
 /// Diagnostics: logs a presented frame that is black after one that was
 /// not, with what was presented and how many draws ran since.
-#[cfg(all(windows, feature = "diagnostics"))]
-fn blinks(frame: u64, resource: This, state: u32, shown: Option<bool>) {
+#[cfg(feature = "diagnostics")]
+fn blinks(frame: u64, resource: This, shown: Option<bool>) {
     static LAST: std::sync::Mutex<(bool, u64, u64)> = std::sync::Mutex::new((false, 0, 0));
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let drawn = crate::draw::drawn();
@@ -1140,113 +1299,41 @@ fn blinks(frame: u64, resource: This, state: u32, shown: Option<bool>) {
     let draws = crate::draw::take_frame();
     if black && !last.0 {
         last.2 += 1;
-        tracing::warn!(
+        tracing::debug!(
             frame,
             resource = ?resource,
-            state = format_args!("{state:#x}"),
             draws = drawn - last.1,
             copied = shown.is_some(),
             black_frames = last.2,
             levels = ?crate::capture::recent_levels(),
-            "a black frame after a frame that was not"
+            "present: a black frame after a frame that was not"
         );
         for d in draws {
-            tracing::warn!("black frame {frame}: {d}");
+            tracing::trace!("present: black frame {frame}, draw: {d}");
         }
         AFTER.store(frame + 6, Ordering::Relaxed);
     }
     // Six frames on: the levels around it (a fade or a single drop).
     static AFTER: AtomicU64 = AtomicU64::new(0);
     if AFTER.load(Ordering::Relaxed) == frame {
-        tracing::warn!(frame, levels = ?crate::capture::recent_levels(), "levels after the black frame");
+        tracing::debug!(frame, levels = ?crate::capture::recent_levels(), "present: levels six frames after the black frame");
     }
     *last = (black, drawn, last.2);
 }
 
-/// A run of destination pages: how they are mapped (0 pool pages from
-/// `start` on, 1 pool page `start` each, 2 unmapped, 3 left as they are)
-/// and how many.
-#[repr(C)]
-pub(crate) struct PageRange {
-    kind: u32,
-    start: u32,
-    count: u32,
+/// Suspend (0xb8 in newer queues): the title calls it on its way to being
+/// suspended (window closed, `hle_system::modules::lifecycle`), at
+/// title+0x24900a5. It got `E_NOTIMPL` from the missing slot, logged as a
+/// warning on every exit. The submissions sent to the card are settled so
+/// the queue is idle, as a suspended one is; arguments are not read.
+extern "system" fn suspend(_: This) -> HRESULT {
+    crate::host::settle_for_suspend();
+    S_OK
 }
 
-/// The ranges mapped from a destination address on.
-#[repr(C)]
-pub(crate) struct PageBatch {
-    destination: u64,
-    count: u32,
-    ranges: *const PageRange,
-}
-
-/// Bytes per mapped page.
-const PAGE: u64 = 64 << 10;
-
-/// `CopyPageMappingsBatchX(count, batches, pool, pool pages, flags)`: maps
-/// pages of a pool (memory the title mapped physical pages into) at the
-/// batches' addresses. The title streams textures into pool pages
-/// and maps them into its tiled heap this way (title+0xf2c470, ranges of
-/// one constant page or of unmapped pages). Done at once: every earlier
-/// submission has run.
-extern "system" fn copy_page_mappings(
-    _: This,
-    count: u32,
-    batches: *const PageBatch,
-    pool: u64,
-    pool_pages: u32,
-    _flags: u32,
-) -> HRESULT {
-    let Some(map) = crate::resource::page_mapper() else {
-        return E_INVALIDARG;
-    };
-    if batches.is_null() && count > 0 {
-        return E_INVALIDARG;
-    }
-    let _called = crate::timeline::span("the title's CopyPageMappings");
-    let batches = (count > 0).then(|| {
-        // SAFETY: the title passes `count` batches.
-        unsafe { std::slice::from_raw_parts(batches, count as usize) }
-    });
-    let mut ok = true;
-    let many = crate::resource::many_page_mapper();
-    let mut gathered: Vec<(u64, u64, u64)> = Vec::new();
-    let mut map = |to: u64, from: u64, len: u64| match many {
-        Some(_) => {
-            gathered.push((to, from, len));
-            true
-        }
-        None => map(to, from, len),
-    };
-    for b in batches.into_iter().flatten() {
-        if b.ranges.is_null() {
-            continue;
-        }
-        // SAFETY: each batch holds `count` ranges.
-        let ranges = unsafe { std::slice::from_raw_parts(b.ranges, b.count as usize) };
-        let mut at = b.destination;
-        for r in ranges {
-            let len = u64::from(r.count) * PAGE;
-            let inside = |pages: u32| r.start.checked_add(pages).is_some_and(|e| e <= pool_pages);
-            let source = pool + u64::from(r.start) * PAGE;
-            ok &= match r.kind {
-                0 if inside(r.count) => map(at, source, len),
-                1 if inside(1) => (0..u64::from(r.count)).all(|k| map(at + k * PAGE, source, PAGE)),
-                2 => map(at, 0, len),
-                3 => true,
-                _ => false,
-            };
-            at += len;
-        }
-    }
-    if let Some(many) = many {
-        ok &= many(&gathered);
-    }
-    if !ok {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!(pool = format_args!("{pool:#x}"), "a page mapping failed"));
-    }
+/// Resume (0xc0 in newer queues): nothing was stopped by [`suspend`], so
+/// the queue takes work again at once.
+extern "system" fn resume(_: This) -> HRESULT {
     S_OK
 }
 
@@ -1260,238 +1347,525 @@ extern "system" fn desc(this: This, out: *mut QueueDesc) {
 /// The queue methods by their slot in older titles' queues (the 2020-era
 /// layout): IUnknown 3, object 4, device child 1, queue 26 (12 as on PC,
 /// then console ones).
-const METHODS: [(usize, *const ()); 15] = [
+const METHODS: [(usize, *const ()); 16] = [
     (0, query as *const ()),
     (2, release as *const ()),
     (7, object::parent_device as *const ()), // 0x38
     (10, execute as *const ()),              // 0x50
-    (11, marker as *const ()),               // 0x58 set marker
-    (12, marker as *const ()),               // 0x60 begin event
-    (13, marker as *const ()),               // 0x68 end event
+    (11, set_marker as *const ()),           // 0x58 set marker
+    (12, begin_event as *const ()),          // 0x60 begin event
+    (13, end_event as *const ()),            // 0x68 end event
     (14, signal as *const ()),               // 0x70
     (15, wait as *const ()),                 // 0x78
     (16, timestamp_frequency as *const ()),  // 0x80
+    (21, suspend as *const ()),              // 0xa8 (newer 0xb8)
+    (22, resume as *const ()),               // 0xb0 (newer 0xc0)
     (26, desc as *const ()),                 // 0xd0
-    (29, copy_page_mappings as *const ()),   // 0xe8 page mapping batch
+    // 29 (0xe8) `CopyPageMappingsBatchX`: the title's streaming pager calls
+    // it, and it does not run (`crate::pager`); a call is said by the
+    // slot's report.
     (30, present as *const ()),              // 0xf0
     (33, execute_x as *const ()),            // 0x108
     (32, signal2_x as *const ()),            // 0x100
 ];
 
-/// Newer titles' queues have two more methods before Signal, which moved
-/// from 0x70 to 0x80: every slot from 0x70 on is two later (taken here as
-/// starting exactly at 0x70, the methods before it kept in place).
-/// Inferred from the title's calls: Signal 0x80 `(fence,
-/// value)`, timestamp frequency 0x90 (title+0x24841a6), suspend and resume
-/// 0xb8/0xc0, PresentX 0x100, the frame-token submission 0x118 `(count,
-/// lists, token, flags)` (title+0x24821dd).
+/// Newer titles' queues (`ID3D12CommandQueue`) have two more methods after
+/// `SetMarker` (11 / 0x58), `BeginEvent` (12 / 0x60), and `EndEvent`
+/// (13 / 0x68) and before `Signal`: slot 14 (0x70) = `InsertGpuMarker` and
+/// slot 15 (0x78) = `InsertTimingMarker`, so every slot from 0x70 (`>= 14`)
+/// on is two later (the methods before it kept in place). Inferred from the
+/// title's calls: `Signal` 0x80 `(fence, value)`, timestamp frequency 0x90
+/// (title+0x24841a6), suspend and resume 0xb8/0xc0, `PresentX` 0x100, the
+/// frame-token submission 0x118 `(count, lists, token, flags)`
+/// (title+0x24821dd).
 const fn newer_slot(slot: usize) -> usize {
     if slot >= 14 { slot + 2 } else { slot }
 }
 
-const fn queue_table(newer: bool) -> [*const (); 36] {
-    let mut f = object::d3d12_object(object::missing_table::<QUEUE, 36>());
+/// Methods only present in newer title command queue vtables (`0x70`/`0x78`).
+const NEWER_METHODS: [(usize, *const ()); 2] = [
+    (14, insert_gpu_marker as *const ()),
+    (15, insert_timing_marker as *const ()),
+];
+
+/// The table has the newer queues' length, 38 methods (to 0x128): a call of
+/// one we do not have is answered and said, not a jump past the table.
+const fn queue_table(newer: bool) -> [*const (); 38] {
+    let mut f = object::d3d12_object(object::missing_table::<QUEUE, 38>());
     let mut i = 0;
     while i < METHODS.len() {
         let (slot, method) = METHODS[i];
         f[if newer { newer_slot(slot) } else { slot }] = method;
         i += 1;
     }
+    let mut i = 0;
+    while newer && i < NEWER_METHODS.len() {
+        f[NEWER_METHODS[i].0] = NEWER_METHODS[i].1;
+        i += 1;
+    }
     f
 }
 
-static FUNCTIONS: Table<36> = Table(queue_table(false));
-static NEWER_FUNCTIONS: Table<36> = Table(queue_table(true));
+static FUNCTIONS: Table<38> = Table(queue_table(false));
+static NEWER_FUNCTIONS: Table<38> = Table(queue_table(true));
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::slot;
 
-    /// Where a queue's signal is: newer layouts have it two slots later.
-    /// Another test may switch layouts while this one runs, so the queue's
-    /// own table decides.
-    fn signal_slot(q: This) -> usize {
-        // SAFETY: one of our queues; its first field is the table.
-        let table = unsafe { *q.cast::<*const *const ()>() };
-        if table == NEWER_FUNCTIONS.0.as_ptr() {
-            0x80
-        } else {
-            0x70
+    const SRGB: u32 = 0; // DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+
+    fn plane(colour_space: u32, resource: &This) -> Plane {
+        Plane {
+            token: 0,
+            count: 1,
+            resources: resource,
+            _source: std::ptr::null(),
+            _placement: std::ptr::null(),
+            colour_space,
+            _rest: [0; 7],
         }
     }
 
     #[test]
-    fn queue_signals_complete_at_once() {
-        let null = std::ptr::null();
+    fn the_first_plane_is_the_base_in_sdr() {
+        let resource: This = std::ptr::null();
+        // The scene, then the interface: both sRGB.
+        assert_eq!(
+            base_plane(&[plane(SRGB, &resource), plane(SRGB, &resource)]),
+            0
+        );
+        assert_eq!(base_plane(&[plane(SRGB, &resource)]), 0);
+    }
+
+    #[test]
+    fn the_hdr10_scene_is_the_base_when_the_interface_comes_first() {
+        let resource: This = std::ptr::null();
+        let planes = [plane(SRGB, &resource), plane(HDR10_COLOUR_SPACE, &resource)];
+        assert_eq!(base_plane(&planes), 1);
+    }
+
+    #[test]
+    fn an_hdr10_scene_given_first_stays_the_base() {
+        let resource: This = std::ptr::null();
+        let planes = [plane(HDR10_COLOUR_SPACE, &resource), plane(SRGB, &resource)];
+        assert_eq!(base_plane(&planes), 0);
+        assert_eq!(base_plane(&[plane(HDR10_COLOUR_SPACE, &resource)]), 0);
+    }
+
+    #[test]
+    fn an_hdr10_plane_without_a_resource_is_not_the_base() {
+        let resource: This = std::ptr::null();
+        let mut empty = plane(HDR10_COLOUR_SPACE, &resource);
+        empty.count = 0;
+        assert_eq!(base_plane(&[plane(SRGB, &resource), empty]), 0);
+        let mut unlisted = plane(HDR10_COLOUR_SPACE, &resource);
+        unlisted.resources = std::ptr::null();
+        assert_eq!(base_plane(&[plane(SRGB, &resource), unlisted]), 0);
+    }
+
+    #[test]
+    fn no_plane_gives_the_first() {
+        assert_eq!(base_plane(&[]), 0);
+    }
+
+    /// Suspend and resume answer where the title calls them in newer
+    /// queues (0xb8, 0xc0), and are a success.
+    #[test]
+    fn suspend_and_resume_are_in_the_newer_table() {
+        let newer = queue_table(true);
+        assert_eq!(newer[0xb8 / 8], suspend as *const ());
+        assert_eq!(newer[0xc0 / 8], resume as *const ());
+        assert_eq!(resume(std::ptr::null_mut()), S_OK);
+    }
+
+    #[test]
+    fn old_and_newer_queue_marker_slots_match_title_layout() {
+        let older = queue_table(false);
+        assert_eq!(older[11], set_marker as *const ());
+        assert_eq!(older[12], begin_event as *const ());
+        assert_eq!(older[13], end_event as *const ());
+        assert_eq!(older[14], signal as *const ());
+        assert_eq!(older[15], wait as *const ());
+
+        let newer = queue_table(true);
+        assert_eq!(newer[11], set_marker as *const ());
+        assert_eq!(newer[12], begin_event as *const ());
+        assert_eq!(newer[13], end_event as *const ());
+        assert_eq!(newer[14], insert_gpu_marker as *const ());
+        assert_eq!(newer[15], insert_timing_marker as *const ());
+        assert_eq!(newer[16], signal as *const ());
+        assert_eq!(newer[17], wait as *const ());
+    }
+
+    #[test]
+    fn two_same_kind_queues_interleave_pix_begin_end_and_drop_safely() {
         let desc = QueueDesc {
             kind: 0,
             priority: 0,
             flags: 0,
             nodes: 0,
         };
-        let mut q = null;
-        assert_eq!(create(null, &desc, &QUEUE_IIDS[0], &mut q), S_OK);
-        // SAFETY: the title reads the type at +0x10.
-        assert_eq!(unsafe { q.cast::<u8>().add(0x10).cast::<u32>().read() }, 0);
-        let mut fence = null;
-        let fence_iid = &crate::fence::FENCE_IIDS[0];
-        assert_eq!(
-            crate::fence::create(null, 0, 0, fence_iid, &mut fence),
-            S_OK
-        );
-        let signal = slot::<extern "system" fn(This, This, u64) -> HRESULT>(q, signal_slot(q));
-        assert_eq!(signal(q, fence, 7), S_OK);
-        assert_eq!(
-            slot::<extern "system" fn(This) -> u64>(fence, 0x40)(fence),
-            7
-        );
-        assert_eq!(slot::<extern "system" fn(This) -> u32>(q, 0x10)(q), 0);
-    }
-
-    /// The title's compute queue: `{COMPUTE, 0, pipe 1, queue 0}`.
-    #[test]
-    fn console_queues_are_created_as_on_pc() {
-        let null = std::ptr::null();
-        let desc = QueueDescX {
-            kind: 2,
-            flags: 0,
-            engine_or_pipe: 1,
-            queue: 0,
+        let mut q1 = Queue {
+            object: Object::new(&FUNCTIONS),
+            kind: desc.kind,
+            desc,
+            held: Default::default(),
+            pix_owner: next_pix_owner(),
+            pix_active: AtomicBool::new(false),
         };
-        let mut q = null;
-        assert_eq!(create_x(null, &desc, &QUEUE_IIDS[0], &mut q), S_OK);
-        assert_eq!(queue(q).desc.kind, 2);
-        let none = std::ptr::null();
-        assert_eq!(create_x(null, none, &QUEUE_IIDS[0], &mut q), E_INVALIDARG);
-    }
-
-    #[test]
-    fn newer_queues_have_their_methods_two_slots_later() {
-        let (old, new) = (queue_table(false), queue_table(true));
-        assert_eq!(old[10], new[10]); // submission stays at 0x50
-        assert_eq!(old[14], new[16]); // signal 0x70 → 0x80
-        assert_eq!(old[30], new[32]); // present 0xf0 → 0x100
-        assert_eq!(new[35], execute_x as *const ()); // 0x118
-    }
-
-    #[test]
-    fn a_pair_of_timestamps_shows_the_load_it_is_given() {
-        let (start, end) = (0x000d_0419_6698, 0x000d_0419_6690);
-        assert_eq!(as_loaded(5_000_000, end, 4_000_000) - as_loaded(5_000_000, start, 4_000_000), 4_000_000);
-        assert_eq!(as_loaded(5_000_000, start, 0), 5_000_000);
-        assert_eq!(as_loaded(5, start, 100), 1);
-    }
-
-    #[test]
-    fn timestamps_and_values_are_written() {
-        let mut at = [0u64; 2];
-        Written::Value(0x1_0000_0002).write(at.as_mut_ptr().cast(), 4);
-        assert_eq!(at[0], 2);
-        Written::GpuTimestamp.write(at[1..].as_mut_ptr().cast(), 8);
-        let first = at[1];
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        Written::GpuTimestamp.write(at[1..].as_mut_ptr().cast(), 8);
-        assert!(at[1] > first);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn release_waits_for_release_held_before_freeing_waiting_queue() {
-        let null = std::ptr::null();
-        let desc = QueueDesc {
-            kind: 0,
-            priority: 0,
-            flags: 0,
-            nodes: 0,
+        let mut q2 = Queue {
+            object: Object::new(&FUNCTIONS),
+            kind: desc.kind,
+            desc,
+            held: Default::default(),
+            pix_owner: next_pix_owner(),
+            pix_active: AtomicBool::new(false),
         };
-        let mut q = null;
-        assert_eq!(create(null, &desc, &QUEUE_IIDS[0], &mut q), S_OK);
-        let mut fence = null;
+        assert_eq!(q1.kind, 0);
+        assert_eq!(q2.kind, 0);
         assert_eq!(
-            crate::fence::create(null, 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence),
-            S_OK
+            crate::queues::for_kind(q1.kind),
+            crate::queues::for_kind(q2.kind)
         );
-        // Queue waits on an unsignaled fence, registering `q` in `WAITING`.
-        assert_eq!(wait(q, fence, 1), S_OK);
-        let q_addr = q as usize;
-        assert!(lock(&WAITING).contains(&q_addr));
+        assert_ne!(q1.pix_owner, q2.pix_owner);
 
-        // Hold `RELEASING` (as `release_held` does while iterating `WAITING`).
-        // Releasing the last reference to `q` must wait before freeing `q` and
-        // must remove `q` from `WAITING` before dropping its allocation.
-        let guard = lock(&RELEASING);
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let releaser = std::thread::spawn(move || {
-            let left = slot::<extern "system" fn(This) -> u32>(q_addr as This, 0x10)(q_addr as This);
-            let _ = done_tx.send(left);
+        let mut stack = crate::pix::QueueEventStack::default();
+        let emitted: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(Vec::new());
+        let on_begin = |n: &str| {
+            emitted.borrow_mut().push(match n {
+                "Frame" => "B:Frame",
+                "Compute" => "B:Compute",
+                "Shadows" => "B:Shadows",
+                _ => unreachable!(),
+            });
+        };
+        let on_end = || emitted.borrow_mut().push("E");
+
+        q1.record_pix_begin(|owner| stack.begin(owner, "Frame", on_begin));
+        q2.record_pix_begin(|owner| stack.begin(owner, "Compute", on_begin));
+        q1.record_pix_begin(|owner| stack.begin(owner, "Shadows", on_begin));
+        assert!(q1.pix_active.load(Ordering::Acquire));
+        assert!(q2.pix_active.load(Ordering::Acquire));
+
+        q2.record_pix_end(|owner| {
+            assert!(stack.end(owner, on_begin, on_end));
         });
-        assert!(
-            done_rx
-                .recv_timeout(std::time::Duration::from_millis(40))
-                .is_err(),
-            "queue::release freed queue while release_held lock was held"
+        assert_eq!(
+            *emitted.borrow(),
+            vec!["B:Frame", "B:Compute", "B:Shadows", "E", "E", "B:Shadows"]
         );
-        drop(guard);
-        let left = done_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("queue::release finished");
-        assert_eq!(left, 0);
-        assert!(!lock(&WAITING).contains(&q_addr));
-        releaser.join().unwrap();
-        assert_eq!(slot::<extern "system" fn(This) -> u32>(fence, 0x10)(fence), 0);
+        assert_eq!(stack.depth(), 2);
+
+        q2.record_pix_begin(|owner| stack.begin(owner, "Compute", on_begin));
+        assert_eq!(stack.depth(), 3);
+        let mut closed_q1 = 0;
+        q1.drop_pix_owner(|owner, _| {
+            closed_q1 = stack.drop_owner(owner, on_begin, on_end);
+        });
+        assert_eq!(closed_q1, 2);
+        assert_eq!(stack.depth(), 1);
+
+        let mut closed_q2 = 0;
+        q2.drop_pix_owner(|owner, _| {
+            closed_q2 = stack.drop_owner(
+                owner,
+                |_| unreachable!("no remaining scopes after q2 drops"),
+                on_end,
+            );
+        });
+        assert_eq!(closed_q2, 1);
+        assert_eq!(stack.depth(), 0);
+
+        let log = emitted.borrow();
+        let begins = log.iter().filter(|op| op.starts_with("B:")).count();
+        let ends = log.iter().filter(|op| **op == "E").count();
+        assert_eq!(begins, ends);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn held_wait_and_signal_retain_fences_until_released() {
-        use std::ffi::c_void;
-        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-
-        let null = std::ptr::null();
+    fn same_kind_queues_track_overflow_begin_end_and_drop_without_corrupting_peer_scopes() {
         let desc = QueueDesc {
             kind: 0,
             priority: 0,
             flags: 0,
             nodes: 0,
         };
-        let mut q = null;
-        assert_eq!(create(null, &desc, &QUEUE_IIDS[0], &mut q), S_OK);
-        let fence_iid = &crate::fence::FENCE_IIDS[0];
-        let mut f1 = null;
-        let mut f2 = null;
-        assert_eq!(crate::fence::create(null, 0, 0, fence_iid, &mut f1), S_OK);
-        assert_eq!(crate::fence::create(null, 0, 0, fence_iid, &mut f2), S_OK);
+        let mut q1 = Queue {
+            object: Object::new(&FUNCTIONS),
+            kind: desc.kind,
+            desc,
+            held: Default::default(),
+            pix_owner: next_pix_owner(),
+            pix_active: AtomicBool::new(false),
+        };
+        let mut q2 = Queue {
+            object: Object::new(&FUNCTIONS),
+            kind: desc.kind,
+            desc,
+            held: Default::default(),
+            pix_owner: next_pix_owner(),
+            pix_active: AtomicBool::new(false),
+        };
+        assert_eq!(q1.kind, 0);
+        assert_eq!(q2.kind, 0);
+        assert_eq!(
+            crate::queues::for_kind(q1.kind),
+            crate::queues::for_kind(q2.kind)
+        );
+        assert_ne!(q1.pix_owner, q2.pix_owner);
 
-        // SAFETY: manual-reset Win32 event for fence completion.
-        let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        assert!(!ev.is_null());
-        let set_event = slot::<extern "system" fn(This, u64, *mut c_void) -> HRESULT>(f2, 0x48);
-        assert_eq!(set_event(f2, 7, ev), S_OK);
+        let mut stack = crate::pix::QueueEventStack::default();
+        let host_begins = std::cell::Cell::new(0usize);
+        let host_ends = std::cell::Cell::new(0usize);
+        let on_begin = |_: &str| host_begins.set(host_begins.get() + 1);
+        let on_end = || host_ends.set(host_ends.get() + 1);
 
-        // Queue waits on f1 == 1, then holds a signal on f2 == 7.
-        assert_eq!(wait(q, f1, 1), S_OK);
-        assert_eq!(signal(q, f2, 7), S_OK);
+        // q1 fills the shared host queue stack to MAX_QUEUE_EVENT_DEPTH (1024).
+        for i in 0..crate::pix::MAX_QUEUE_EVENT_DEPTH {
+            let name = format!("q1-{i}");
+            q1.record_pix_begin(|owner| {
+                let out = stack.begin(owner, &name, on_begin);
+                assert_eq!(out, crate::pix::BeginOutcome::Pushed);
+                out
+            });
+        }
+        assert!(q1.pix_active.load(Ordering::Acquire));
+        assert!(!q2.pix_active.load(Ordering::Acquire));
+        assert_eq!(stack.depth(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(stack.top(), Some((q1.pix_owner, "q1-1023")));
+        assert_eq!(host_begins.get(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(host_ends.get(), 0);
 
-        // Title drops its reference on f2 immediately; Held::Signal keeps it alive.
-        let rel2 = slot::<extern "system" fn(This) -> u32>(f2, 0x10);
-        assert_eq!(rel2(f2), 1, "Held::Signal must retain a COM ref on f2");
+        // Single-owner overflow through q1's queue forwarding path: 1025th begin
+        // is absorbed and its matching end leaves all 1024 q1 scopes intact.
+        q1.record_pix_begin(|owner| {
+            let out = stack.begin(owner, "q1-overflow", on_begin);
+            assert_eq!(out, crate::pix::BeginOutcome::Overflowed);
+            out
+        });
+        assert_eq!(stack.overflow_count(q1.pix_owner), 1);
+        assert_eq!(host_begins.get(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        q1.record_pix_end(|owner| {
+            assert!(stack.end(owner, on_begin, on_end));
+        });
+        assert_eq!(stack.overflow_count(q1.pix_owner), 0);
+        assert_eq!(stack.depth(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(stack.top(), Some((q1.pix_owner, "q1-1023")));
+        assert_eq!(host_ends.get(), 0);
 
-        // Confirm Held::Wait retains a COM ref on f1 as well.
-        let add1 = slot::<extern "system" fn(This) -> u32>(f1, 0x08);
-        let rel1 = slot::<extern "system" fn(This) -> u32>(f1, 0x10);
-        assert_eq!(add1(f1), 3, "test + Held::Wait + add1");
-        assert_eq!(rel1(f1), 2);
+        // Cross-owner overflow: q2 (with 0 tracked scopes!) calls BeginEvent while
+        // q1 holds all 1024 slots. q2 becomes pix_active so its EndEvent / Drop
+        // consumes q2's overflow without touching q1 or emitting host EndEvent.
+        q2.record_pix_begin(|owner| {
+            let out = stack.begin(owner, "q2-overflow-1", on_begin);
+            assert_eq!(out, crate::pix::BeginOutcome::Overflowed);
+            out
+        });
+        assert!(q2.pix_active.load(Ordering::Acquire));
+        assert_eq!(stack.overflow_count(q2.pix_owner), 1);
+        assert_eq!(host_begins.get(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
 
-        // Satisfying f1 drains Held::Wait(f1, 1) and Held::Signal(f2, 7), setting
-        // the event and releasing both internal FenceRefs without UAF or leaks.
-        assert_eq!(crate::fence::signal(f1, 1), S_OK);
-        // SAFETY: valid Win32 event handle.
-        assert_eq!(unsafe { WaitForSingleObject(ev, 0) }, WAIT_OBJECT_0);
-        // SAFETY: closing the test event handle.
-        unsafe { CloseHandle(ev) };
-        assert_eq!(rel1(f1), 0, "f1 internal ref must drop after release_held");
-        assert_eq!(slot::<extern "system" fn(This) -> u32>(q, 0x10)(q), 0);
+        q2.record_pix_end(|owner| {
+            assert!(stack.end(owner, on_begin, on_end));
+        });
+        assert_eq!(stack.overflow_count(q2.pix_owner), 0);
+        assert_eq!(stack.overflow_owners(), 0);
+        assert_eq!(stack.depth(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(stack.top(), Some((q1.pix_owner, "q1-1023")));
+        assert_eq!(host_ends.get(), 0);
+
+        // q2 overflows again and drops before calling EndEvent: drop_owner clears
+        // q2's overflow count cleanly while leaving q1's 1024 scopes untouched.
+        for _ in 0..2 {
+            q2.record_pix_begin(|owner| {
+                let out = stack.begin(owner, "q2-overflow-leaked", on_begin);
+                assert_eq!(out, crate::pix::BeginOutcome::Overflowed);
+                out
+            });
+        }
+        assert_eq!(stack.overflow_count(q2.pix_owner), 2);
+        let mut closed_q2 = usize::MAX;
+        q2.drop_pix_owner(|owner, _| {
+            closed_q2 = stack.drop_owner(owner, on_begin, on_end);
+        });
+        assert_eq!(closed_q2, 0);
+        assert!(!q2.pix_active.load(Ordering::Acquire));
+        assert_eq!(stack.overflow_count(q2.pix_owner), 0);
+        assert_eq!(stack.overflow_owners(), 0);
+        assert_eq!(stack.depth(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(stack.top(), Some((q1.pix_owner, "q1-1023")));
+        assert_eq!(host_ends.get(), 0);
+
+        // Dropping q1 closes all 1024 tracked scopes and balances host begins/ends.
+        let mut closed_q1 = 0;
+        q1.drop_pix_owner(|owner, _| {
+            closed_q1 = stack.drop_owner(owner, on_begin, on_end);
+        });
+        assert_eq!(closed_q1, crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(stack.depth(), 0);
+        assert_eq!(host_begins.get(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+        assert_eq!(host_ends.get(), crate::pix::MAX_QUEUE_EVENT_DEPTH);
+    }
+
+    #[test]
+    fn dropping_pix_active_queue_without_host_never_initializes_d3d12() {
+        let empty: std::sync::OnceLock<Option<crate::host::Host>> = std::sync::OnceLock::new();
+        let desc = QueueDesc {
+            kind: 0,
+            priority: 0,
+            flags: 0,
+            nodes: 0,
+        };
+        let mut q = Queue {
+            object: Object::new(&FUNCTIONS),
+            kind: desc.kind,
+            desc,
+            held: Default::default(),
+            pix_owner: next_pix_owner(),
+            pix_active: AtomicBool::new(true),
+        };
+        q.drop_pix_with_cell(&empty);
+        assert!(empty.get().is_none());
+        assert!(!q.pix_active.load(std::sync::atomic::Ordering::Relaxed));
+        drop(q);
+    }
+
+    #[test]
+    fn held_pix_drains_in_strict_order_behind_fence_waits_and_signals() {
+        use crate::pix::{DecodedMarker, EventKind, MarkerColor};
+
+        let make_fence = |initial: u64| -> This {
+            let mut out: This = std::ptr::null();
+            assert_eq!(
+                crate::fence::create(
+                    std::ptr::null(),
+                    initial,
+                    0,
+                    &crate::fence::FENCE_IIDS[0],
+                    &mut out,
+                ),
+                S_OK
+            );
+            out
+        };
+        let release_com = |obj: This| {
+            let rel: extern "system" fn(This) -> u32 =
+                unsafe { std::mem::transmute(*(*obj).table().add(2)) };
+            rel(obj);
+        };
+
+        let desc = QueueDesc {
+            kind: 0,
+            priority: 0,
+            flags: 0,
+            nodes: 0,
+        };
+        let mut q: This = std::ptr::null();
+        assert_eq!(
+            create(std::ptr::null(), &raw const desc, &QUEUE_IIDS[0], &mut q),
+            S_OK
+        );
+        let gate1 = make_fence(0);
+        let gate2 = make_fence(0);
+        let progress = make_fence(0);
+
+        let mk = |kind: EventKind, name: &str| DecodedMarker {
+            kind,
+            name: name.to_owned(),
+            color: MarkerColor::None,
+            timestamp: 0,
+        };
+
+        // Queue stands at `gate1 == 1`; subsequent PIX ops and signals queue in `held`.
+        assert_eq!(wait(q, gate1, 1), S_OK);
+        apply_pix_marker_with(q, mk(EventKind::BeginEvent, "Frame"), true, |_, _| {
+            panic!("must be held behind gate1");
+        });
+        assert_eq!(signal(q, progress, 10), S_OK);
+        apply_pix_marker_with(q, mk(EventKind::SetMarker, "AfterTen"), true, |_, _| {
+            panic!("must be held behind gate1");
+        });
+        assert_eq!(wait(q, gate2, 2), S_OK);
+        apply_pix_marker_with(q, DecodedMarker::end_event(), true, |_, _| {
+            panic!("must be held behind gate2");
+        });
+        assert_eq!(signal(q, progress, 20), S_OK);
+
+        let mut drained: Vec<(PixOp, u64)> = Vec::new();
+        {
+            let _guard = releasing(Releaser::Fence);
+
+            // While gate1 is still 0, nothing drains.
+            drain_held_with(false, |_, op| {
+                drained.push((op, crate::fence::value(progress)));
+            });
+            assert!(drained.is_empty());
+            assert_eq!(crate::fence::value(progress), 0);
+
+            // Satisfy gate1 -> drains BeginEvent("Frame") (progress==0), Signal(10),
+            // SetMarker("AfterTen") (progress==10), then stops at gate2 == 2.
+            crate::fence::set(gate1, 1);
+            drain_held_with(false, |_, op| {
+                drained.push((op, crate::fence::value(progress)));
+            });
+            assert_eq!(
+                drained,
+                vec![
+                    (PixOp::BeginEvent("Frame".to_owned()), 0),
+                    (PixOp::SetMarker("AfterTen".to_owned()), 10),
+                ]
+            );
+            assert_eq!(crate::fence::value(progress), 10);
+
+            // Satisfy gate2 -> drains EndEvent (progress==10), then Signal(20),
+            // leaving the queue empty and off WAITING.
+            crate::fence::set(gate2, 2);
+            drain_held_with(false, |_, op| {
+                drained.push((op, crate::fence::value(progress)));
+            });
+        }
+
+        assert_eq!(
+            drained,
+            vec![
+                (PixOp::BeginEvent("Frame".to_owned()), 0),
+                (PixOp::SetMarker("AfterTen".to_owned()), 10),
+                (PixOp::EndEvent, 10),
+            ]
+        );
+        assert_eq!(crate::fence::value(progress), 20);
+        assert!(!lock(&WAITING).contains(&(q as usize)));
+
+        release_com(q);
+        release_com(gate1);
+        release_com(gate2);
+        release_com(progress);
+    }
+
+    /// Suspend returns only once what was sent to the card has landed: with
+    /// a flight being landed, it waits for the landing to end.
+    #[test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn suspend_returns_once_the_flights_in_the_air_have_landed() {
+        use std::time::{Duration, Instant};
+        const LANDING: Duration = Duration::from_millis(150);
+        crate::host::host().expect("a D3D12 device");
+        assert!(crate::host::late(), "flights are settled only with late submission (HLE_GPU_TIMING unset)");
+        crate::host::set_line_landing(true);
+        let landed = std::thread::spawn(|| {
+            std::thread::sleep(LANDING);
+            crate::host::set_line_landing(false);
+        });
+        let asked = Instant::now();
+        assert_eq!(suspend(std::ptr::null_mut()), S_OK);
+        assert!(asked.elapsed() >= LANDING, "suspend returned while a flight was still landing");
+        landed.join().unwrap();
+        // Nothing in the air: it does not wait (a wait with nothing to land
+        // would never end, so a loose bound tells; a tight one could fail
+        // on a busy machine).
+        let asked = Instant::now();
+        assert_eq!(suspend(std::ptr::null_mut()), S_OK);
+        assert!(asked.elapsed() < Duration::from_secs(2));
     }
 }

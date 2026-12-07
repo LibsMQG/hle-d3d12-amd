@@ -10,18 +10,9 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 zlib-rs.workspace = true
-
-[features]
-# Host D3D12 pipeline checks (`emit::host`).
-host = ["dep:windows"]
-# Debugging switches (emitted-module dumps and the like).
-diagnostics = []
-
-[[bench]]
-name = "guard_runs"
-harness = false
-
-[target.'cfg(windows)'.dependencies]
+# Keys of the rules for single programs (`emit::by_hash`).
+blake3.workspace = true
+hle-tracy.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 windows = { workspace = true, optional = true, features = [
     "Win32_Foundation",
@@ -31,6 +22,8 @@ windows = { workspace = true, optional = true, features = [
     "Win32_Graphics_Dxgi_Common",
 ] }
 
+# The tests that run translations on the host GPU (`emit::buffer_tests`),
+# through `emit::host`.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
@@ -39,6 +32,12 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
 ] }
+
+[features]
+# Host D3D12 pipeline checks (`emit::host`).
+host = ["dep:windows"]
+# Debugging switches (emitted-module dumps and the like).
+diagnostics = []
 
 [lints]
 workspace = true

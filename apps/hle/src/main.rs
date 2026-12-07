@@ -3,36 +3,76 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+mod advisor;
+mod agility;
 mod census;
+mod copyback;
+mod heap_events;
+mod hooks;
+mod host_name;
+mod hud_virtual;
 mod inspect;
-mod progress;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod replay;
+mod mips;
+mod mods;
+#[cfg(windows)]
+mod nvprofile;
+mod pieces;
+// The generic preset by the PC's hardware.
+mod preset;
 mod run;
 mod shader;
+mod subrender;
 mod translate;
-#[cfg(windows)]
-mod warm;
+mod ziplogs;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// The process's allocator: mimalloc v3 (3.3.2, as the `mimalloc` crate
+/// bundles it with its default features), whose per-thread heaps keep the
+/// translation workers and the recording threads from queueing on the
+/// system heap's locks. It replaces no `malloc`: only what goes through
+/// Rust's global allocator comes from mimalloc (ours, and the blocks
+/// `XMemAllocDefault` takes with `std::alloc::alloc`), while the title's
+/// CRT `malloc`, `XMemVirtualAlloc`, the graphics runtime and the driver
+/// keep the system's heaps and `VirtualAlloc`, and no block is freed by an
+/// allocator other than its own. Its memory comes from `VirtualAlloc` with
+/// no fixed address, only a hint from 2 TiB up that falls back to an
+/// address the OS picks when that range is taken, so its blocks normally
+/// lie above 2^40 as the system heap's do: the same exposure, not a
+/// guarantee. Freed pages are scheduled for decommit once
+/// `MIMALLOC_PURGE_DELAY` (1000 ms by default) has passed, and that expiry
+/// is checked while the allocator runs or collects, so idle time alone
+/// does not promise the memory back.
+#[cfg(not(feature = "diagnostics"))]
+#[global_allocator]
+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// In diagnostics builds every block of ours is counted on its way to
+/// mimalloc (`hle_gpu` `copystat`'s memory lines). Only this binary's own
+/// `diagnostics` feature selects it: other binaries and the tests, and a
+/// build that turns on just `hle-gpu/diagnostics` (feature unification
+/// included), leave their allocator uncounted and those counters at zero.
+#[cfg(feature = "diagnostics")]
+#[global_allocator]
+static HEAP: hle_gpu::Counting<mimalloc::MiMalloc> = hle_gpu::Counting(mimalloc::MiMalloc);
+
 #[derive(Parser)]
 #[command(
     name = "hle",
-    version = concat!(env!("CARGO_PKG_VERSION"), " (hle-d3d12-amd by libs)"),
-    author = "libs",
-    about = "Run a console title's x64 executable natively on Windows"
+    version,
+    about = "Run a console title natively on Windows"
 )]
 struct Cli {
+    /// Display language (e.g. en, de, fr, es, it, pl, pt-BR, ru, tr, zh-CN, zh-TW, auto).
+    #[arg(long, global = true, value_name = "TAG")]
+    lang: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
-// Parsed once at start: the size of its largest variant does not matter.
-#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
@@ -46,8 +86,8 @@ enum Command {
         exports: bool,
     },
     /// Aggregate the imports of every PE image under the given paths and
-    /// show which ones our runtime covers. Defaults to the configured
-    /// game and test-title directories.
+    /// show which ones our runtime covers. Defaults to the game directory
+    /// (`HLE_GAME_DIR`).
     Census {
         paths: Vec<PathBuf>,
         /// Do not count host pass-through as covered.
@@ -91,74 +131,7 @@ enum Command {
         list: bool,
         /// Worker threads (default: every logical core).
         #[arg(long)]
-        jobs: Option<usize>,
-        /// Warm the run's shader cache: a file of shader hashes (the 16
-        /// hex digits a run's log names a shader by, anywhere in a line);
-        /// the containers with those hashes are translated into the
-        /// cache and nothing else is done. Set `HLE_HOST_WAVE` and
-        /// `HLE_VIEW_LIMIT` to what the run's log says of the host.
-        #[arg(long)]
-        warm: Option<PathBuf>,
-    },
-    /// Translate every shader found (as `translate` finds them) into the
-    /// shader cache, so that no run has to: a few minutes, once per change
-    /// of the translator.
-    Shaders {
-        paths: Vec<PathBuf>,
-        /// Worker threads (default: every logical core).
-        #[arg(long)]
-        jobs: Option<usize>,
-        /// Only when the cache key differs from the last complete pass's
-        /// (a new translator, other settings or another card): nothing is
-        /// read otherwise.
-        #[arg(long)]
-        if_new: bool,
-        /// A line on what is done as soon as it changes, at most ten a second,
-        /// and every half second (`progress step=...`), for scripts\play.ps1
-        /// to show.
-        #[arg(long)]
-        progress: bool,
-    },
-    /// Make the host pipelines of every pipeline the title ever created
-    /// (runs with `HLE_PIPELINE_BOOK=1` write them down), so that the
-    /// driver's cache on disk has them before a run needs one: once per change
-    /// of the translator or the driver. Goes on where it was stopped.
-    #[cfg(windows)]
-    Warm {
-        /// Processes at once (default: two thirds of the logical cores).
-        #[arg(long)]
-        jobs: Option<usize>,
-        /// At most this many pipelines.
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Those made before too.
-        #[arg(long)]
-        again: bool,
-        /// Only the pipelines earlier runs drew with; then those an earlier
-        /// run or warm took 1 s or more to make (slow-pipelines.txt), also
-        /// when no run drew with them, heaviest first.
-        #[arg(long)]
-        used: bool,
-        /// With --used: then also those within this many places of one of
-        /// them in the order the title created them, nearest first (it
-        /// creates a family of pipelines together).
-        #[arg(long, default_value_t = 0)]
-        near: usize,
-        /// With --used: start none of the heavy or near ones after this many
-        /// minutes; the next warm goes on from there (0: none of them).
-        #[arg(long)]
-        minutes: Option<f64>,
-        /// A line on what is done as soon as it changes, at most ten a second,
-        /// and every half second (`progress step=...`), for scripts\play.ps1
-        /// to show.
-        #[arg(long)]
-        progress: bool,
-        /// (What the processes it starts are given.)
-        #[arg(long, hide = true)]
-        these: Option<String>,
-        /// (With --these: start none after this time, ms since 1970.)
-        #[arg(long, hide = true)]
-        stop_at: Option<u64>,
+        jobs: Option<std::num::NonZeroUsize>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -172,20 +145,48 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
-        console: Console,
+        /// The console model the title sees (device type, memory). Without
+        /// it, the one chosen in the settings menu, else the generic preset's
+        /// by the card's memory (Series S below 14 GiB; `HLE_PRESET=off`:
+        /// Series X).
+        #[arg(long, value_enum)]
+        console: Option<Console>,
+        /// The title's budget for streamed memory (texture levels and
+        /// geometry) in MB, in place of the one it sets for the console it
+        /// sees: for a card with less memory than that console. Lower
+        /// only; the title drops levels to fit.
+        #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
+        stream_budget: Option<u64>,
+        /// The budget of the card's memory the layer goes by, in MB, in
+        /// place of the system's where it is lower: for a card other
+        /// programs share, or to run as a smaller card.
+        #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
+        card_budget: Option<u64>,
         /// Arguments for the title, after `--` (it reads the whole command
         /// line; a title that relaunches itself passes some).
         #[arg(last = true)]
         title_args: Vec<String>,
     },
-    /// Run a captured frame's GPU work again (diagnostics builds; see
-    /// docs/replay.md).
-    #[cfg(all(windows, feature = "diagnostics"))]
-    Replay(replay::Replay),
-    /// Show the resolved configuration and check it.
+    /// Show the paths the environment gives (`HLE_GAME_DIR`,
+    /// `HLE_CACHE_DIR`, `HLE_DATA_DIR`) and check them.
     Config,
+    /// Bundle the latest logs and settings into a `.zip` with the Windows
+    /// username stripped out for safe bug reports.
+    ZipLogs,
+    /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
+    /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
+    #[cfg(windows)]
+    NvProfile {
+        /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
+        #[arg(long, value_name = "MB")]
+        mb: Option<u32>,
+        /// Remove the "Hle (shader heap)" profile (requires Administrator).
+        #[arg(long, conflicts_with_all = ["mb", "exes"])]
+        remove: bool,
+        /// Extra executable names to include alongside `hle.exe`.
+        #[arg(long = "exe", value_name = "EXE")]
+        exes: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -194,21 +195,34 @@ enum Unimplemented {
     Zero,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Console {
     SeriesX,
     SeriesS,
 }
 
-fn main() -> Result<()> {
-    hle_core::legacy::adopt_old_env();
-    hle_core::logging::init("info");
-    // The audio recorder `run` starts for `HLE_AUDIO_CAPTURE`.
-    #[cfg(all(windows, feature = "diagnostics"))]
-    if hle_system::modules::audio::capture::child() {
-        return Ok(());
+const MAX_BUDGET_MB: u64 = 1_048_576;
+
+fn parse_budget_mb(value: &str) -> Result<u64, String> {
+    let mb = value
+        .parse::<u64>()
+        .map_err(|_| format!("budget must be a positive integer in MB (1..={MAX_BUDGET_MB})"))?;
+    if (1..=MAX_BUDGET_MB).contains(&mb) {
+        Ok(mb)
+    } else {
+        Err(format!(
+            "budget must be a positive integer in MB (1..={MAX_BUDGET_MB})"
+        ))
     }
+}
+
+fn main() -> Result<()> {
+    agility::choose();
+    hle_core::logging::init();
+    hle_tracy::thread_name("hle-main");
+    hle_tracy::wait_for_profiler();
     let cli = Cli::parse();
+    hle_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
         Command::Inspect {
             file,
@@ -232,27 +246,13 @@ fn main() -> Result<()> {
             pipelines,
             list,
             jobs,
-            warm,
         } => {
             // `HLE_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
-            if let Some(n) = std::env::var("HLE_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
-                hle_shader::emit::set_view_heap_limit(n);
+            // there, with the end of the title's slots that follows from it.
+            if let Some(n) = view_limit_from_env(std::env::var("HLE_VIEW_LIMIT").ok().as_deref()) {
+                hle_system::translate_as_host(n);
             }
-            // `HLE_HOST_WAVE=32`: translate as for a GPU whose waves are at most 32 lanes
-            if let Some(n) = std::env::var("HLE_HOST_WAVE").ok().and_then(|v| v.parse().ok()) {
-                hle_shader::emit::set_host_max_wave(n);
-            }
-            if let Some(file) = warm {
-                return translate::warm(paths, &file, jobs);
-            }
-            translate::run(paths, validate, pipelines, list, jobs)
-        }
-        Command::Shaders { paths, jobs, if_new, progress } => {
-            translate::precompile(paths, jobs, if_new, progress)
-        }
-        #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, near, minutes, progress, these, stop_at } => {
-            warm::run(jobs, limit, again, used, near, minutes, progress, these, stop_at)
+            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
         }
         Command::Run {
             exe,
@@ -260,44 +260,120 @@ fn main() -> Result<()> {
             strict,
             execute,
             console,
+            stream_budget,
+            card_budget,
             title_args,
         } => {
-            hle_system::runtime::set_title_args(title_args);
-            run::run(&exe, unimplemented, strict, execute, console)
+            // First thing on the execute path, before anything that can load a
+            // DLL: `menu_choices` below queries NVIDIA's API, and `nvapi64.dll`
+            // pulls in a `winmm.dll` proxy beside hle.exe as its own
+            // dependency. A proxy or mod reads the process' name once, in its
+            // `DllMain`, so `HLE_HOST_NAME` (see `host_name::apply`) has to
+            // be in place by then, or a patch gated on that name stays off.
+            let host = execute.then(host_name::apply);
+            // The start options chosen in the settings menu, where the
+            // environment and the command line leave them.
+            let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
+            if let Some(host) = host {
+                advisor::check();
+                mods::load_all(host);
+            }
+            run::run(
+                &exe,
+                unimplemented,
+                strict,
+                execute,
+                console,
+                stream_budget,
+                card_budget,
+                &title_args,
+            )
         }
-        #[cfg(all(windows, feature = "diagnostics"))]
-        Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
+        Command::ZipLogs => ziplogs::run(),
+        #[cfg(windows)]
+        Command::NvProfile { mb, remove, exes } => {
+            let own = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let names = nvprofile::exe_names(own.as_deref(), &exes);
+            if remove {
+                nvprofile::remove()
+            } else if let Some(mb) = mb {
+                nvprofile::install(mb, &names)
+            } else {
+                nvprofile::status(&names)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_budget_mb, Cli};
+    use clap::Parser;
+
+    #[test]
+    fn budget_parser_accepts_positive_values_without_shift_overflow() {
+        assert_eq!(parse_budget_mb("1").unwrap(), 1);
+        assert_eq!(parse_budget_mb("1048576").unwrap(), 1_048_576);
+        assert!(parse_budget_mb("0").is_err());
+        assert!(parse_budget_mb("1048577").is_err());
+        assert!(parse_budget_mb("18446744073709551615").is_err());
+    }
+
+    #[test]
+    fn run_budgets_reject_zero_and_values_above_one_tib() {
+        for option in ["--stream-budget", "--card-budget"] {
+            for value in ["0", "1048577"] {
+                let parsed = Cli::try_parse_from(["hle", "run", "game.exe", option, value]);
+                assert!(parsed.is_err(), "{option} {value} should be rejected");
+            }
+        }
+        assert!(Cli::try_parse_from([
+            "hle",
+            "run",
+            "game.exe",
+            "--stream-budget",
+            "1048576",
+            "--card-budget",
+            "1"
+        ])
+        .is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nv_profile_remove_rejects_install_and_executable_arguments() {
+        for args in [["--mb", "1024"], ["--exe", "other.exe"]] {
+            let parsed = Cli::try_parse_from(["hle", "nv-profile", "--remove", args[0], args[1]]);
+            assert_eq!(
+                parsed.err().unwrap().kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
+        assert!(Cli::try_parse_from(["hle", "nv-profile", "--remove"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["hle", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
+                .is_ok()
+        );
     }
 }
 
 fn show_config() -> Result<()> {
     let cfg = hle_core::Config::load()?;
-    let status = |p: &Option<PathBuf>| match p {
+    let game = match &cfg.game_dir {
         Some(p) if p.exists() => format!("{}", p.display()),
         Some(p) => format!("{}  (does not exist)", p.display()),
         None => "(not set)".to_owned(),
     };
-    println!(
-        "config file : {}",
-        cfg.source
-            .as_ref()
-            .map_or("(none)".into(), |p| p.display().to_string())
-    );
-    println!("game_dir    : {}", status(&cfg.game_dir));
+    let tag = hle_core::i18n::language();
+    let lang_name = hle_core::i18n::language_name(tag).unwrap_or(tag);
+    println!("language    : {tag} ({lang_name})");
+    println!("game_dir    : {game}");
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());
-    println!("fidelityfx  : {}", status(&cfg.fidelityfx_dir));
-    for t in &cfg.test_titles {
-        println!("test_title  : {}", status(&Some(t.clone())));
-    }
-    for p in cfg
-        .game_dir
-        .iter()
-        .chain(&cfg.test_titles)
-        .chain(&cfg.fidelityfx_dir)
-        .chain([&cfg.cache_dir, &cfg.data_dir])
-    {
+    for p in cfg.game_dir.iter().chain([&cfg.cache_dir, &cfg.data_dir]) {
         if let Err(e) = hle_core::ensure_outside_repo(p) {
             println!("POLICY VIOLATION: {e}");
         }
@@ -305,16 +381,60 @@ fn show_config() -> Result<()> {
     Ok(())
 }
 
-/// Paths given on the command line, or the configured game + test titles.
+#[cfg(test)]
+#[test]
+fn translate_requires_a_positive_worker_count() {
+    let zero = Cli::try_parse_from(["hle", "translate", "--jobs", "0"]);
+    assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(Cli::try_parse_from(["hle", "translate", "--jobs", "1"]).is_ok());
+    assert!(Cli::try_parse_from(["hle", "translate"]).is_ok());
+}
+
+/// Paths given on the command line, or the game directory (`HLE_GAME_DIR`).
 pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-    if !paths.is_empty() {
-        return Ok(paths);
+    use anyhow::Context;
+
+    let paths = if paths.is_empty() {
+        vec![hle_core::Config::load()?.game_dir.context("no paths given and HLE_GAME_DIR is not set")?]
+    } else {
+        paths
+    };
+    for root in &paths {
+        std::fs::metadata(root).with_context(|| format!("opening scan root {}", root.display()))?;
     }
-    let cfg = hle_core::Config::load()?;
-    let all: Vec<PathBuf> = cfg.game_dir.into_iter().chain(cfg.test_titles).collect();
-    anyhow::ensure!(
-        !all.is_empty(),
-        "no paths given and none configured (see hle.example.toml)"
-    );
-    Ok(all)
+    Ok(paths)
+}
+
+#[cfg(test)]
+#[test]
+fn scans_report_a_missing_root_even_when_another_exists() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let missing = file.join("missing");
+    assert!(default_paths(vec![file.clone()]).is_ok());
+    let err = default_paths(vec![file, missing.clone()]).unwrap_err();
+    assert!(err.to_string().contains(&*missing.to_string_lossy()));
+}
+
+/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other HLE switches do.
+fn view_limit_from_env(value: Option<&str>) -> Option<u32> {
+    value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod view_limit_tests {
+    use super::view_limit_from_env;
+
+    #[test]
+    fn view_limit_accepts_shell_whitespace() {
+        assert_eq!(view_limit_from_env(Some(" 1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("\t1024\n")), Some(1024));
+    }
+
+    #[test]
+    fn view_limit_ignores_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
+            assert_eq!(view_limit_from_env(value), None, "{value:?}");
+        }
+    }
 }

@@ -14,21 +14,36 @@ hle-loader.workspace = true
 hle-system.workspace = true
 hle-shader = { workspace = true, features = ["host"] }
 hle-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+hle-gpu.workspace = true
+mimalloc.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
+iced-x86.workspace = true
 memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
+hle-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [
     "hle-core/diagnostics",
+    "hle-gpu/diagnostics",
     "hle-system/diagnostics",
     "hle-loader/diagnostics",
     "hle-shader/diagnostics",
 ]
+# A Tracy profiler client (`hle-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["hle-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`hle-gpu` `aftermath.rs`, `HLE_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["hle-system/aftermath"]
 
 [lints]
 workspace = true

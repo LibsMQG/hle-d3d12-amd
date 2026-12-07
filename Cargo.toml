@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
-# Fixtures are standalone crates built on demand by integration tests.
-exclude = ["tests/fixtures"]
+members = ["crates/*", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +20,7 @@ hle-shader = { path = "crates/hle-shader" }
 hle-formats = { path = "crates/hle-formats" }
 hle-pipeline = { path = "crates/hle-pipeline" }
 hle-game = { path = "crates/hle-game" }
+hle-tracy = { path = "crates/hle-tracy" }
 
 # External crates
 anyhow = "1.0.104"
@@ -29,23 +28,22 @@ thiserror = "2.0.21"
 clap = { version = "4.6.9", features = ["derive"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.2.2"
 object = { version = "0.41.0", default-features = false, features = ["read_core", "pe", "coff", "archive", "std"] }
 windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
-# The WebView2 bindings of hle-launcher (MIT; the WebView2 loader is linked in statically, the
-# runtime is the one Windows 11 carries).
-webview2-com-sys = "0.39.1"
 blake3 = "1.8.7"
 memchr = "2.8.3"
+# x86-64 instruction decoding, for the loader's search of title code (MIT).
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
-tempfile = "3.27.0"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
+# The `hle` binary's global allocator (MIT; Microsoft's mimalloc, built
+# from C++ source with the host compiler, no malloc override).
+mimalloc = { version = "0.1.52", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -53,8 +51,6 @@ unused_must_use = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-# Two style lints are let through until the newer code is tidied
-# (tuple-heavy signatures and indexed loops in the translator and GPU side).
 type_complexity = "allow"
 needless_range_loop = "allow"
 chunks_exact_to_as_chunks = "allow"
@@ -63,8 +59,6 @@ collapsible_match = "allow"
 manual_clamp = "allow"
 implicit_saturating_sub = "allow"
 min_max = "allow"
-# Unsafe blocks without a SAFETY comment are let through: eleven blocks in
-# the newer GPU code still lack one.
 undocumented_unsafe_blocks = "allow"
 
 [profile.dev.package."*"]
@@ -74,19 +68,18 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# The players' build is optimised as one program: link-time optimisation
-# across the crates (the submitting thread's work runs through hle-gpu,
-# hle-shader and hle-system calls) and one code-generation unit. It takes
-# minutes to build; the development build below keeps today's settings.
+# Across crates: every title call enters `hle-system` and crosses into
+# `hle-gpu`, and without this nothing is inlined over that line.
 lto = "thin"
-codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p hle --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
-# No link-time optimisation and the default code-generation units, so it
-# builds as fast as before.
 [profile.diag]
 inherits = "release"
-lto = false
-codegen-units = 16
+
+# The profiling build: release code generation plus the `tracy` feature
+# (`cargo build --profile tracy -p hle --features tracy`), in its own
+# folder beside release and diag.
+[profile.tracy]
+inherits = "release"

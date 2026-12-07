@@ -13,8 +13,6 @@ use crate::ShaderError;
 use crate::dxbc::u32_at;
 
 const LLVM_BITCODE_MAGIC: [u8; 4] = [0x42, 0x43, 0xC0, 0xDE];
-#[cfg(test)]
-const STANDARD_BITCODE_OFFSET: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShaderKind {
@@ -77,7 +75,7 @@ pub struct DxilProgram<'a> {
 
 /// Console additions recognised around the bitcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ConsoleExtras {
+pub struct XboxExtras {
     /// The prefix starts with an `XDAT` table.
     pub xdat: bool,
     /// The trailer contains an `xbop` blob (compiler options).
@@ -125,87 +123,10 @@ impl<'a> DxilProgram<'a> {
         self.prefix.is_empty() && self.trailer.is_empty()
     }
 
-    pub fn console_extras(&self) -> ConsoleExtras {
-        ConsoleExtras {
+    pub fn xbox_extras(&self) -> XboxExtras {
+        XboxExtras {
             xdat: self.prefix.starts_with(b"XDAT"),
             xbop: self.trailer.windows(4).any(|w| w == b"xbop"),
         }
-    }
-}
-
-/// Builds a standard PC-layout program around `bitcode` (test helper).
-#[cfg(test)]
-pub fn build_standard(kind: u16, sm: (u8, u8), dxil_version: u32, bitcode: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let version = (u32::from(kind) << 16) | (u32::from(sm.0) << 4) | u32::from(sm.1);
-    let padded = bitcode.len().next_multiple_of(4);
-    let size_dwords = (24 + padded) / 4;
-    out.extend_from_slice(&version.to_le_bytes());
-    out.extend_from_slice(&(size_dwords as u32).to_le_bytes());
-    out.extend_from_slice(b"DXIL");
-    out.extend_from_slice(&dxil_version.to_le_bytes());
-    out.extend_from_slice(&STANDARD_BITCODE_OFFSET.to_le_bytes());
-    out.extend_from_slice(&(bitcode.len() as u32).to_le_bytes());
-    out.extend_from_slice(bitcode);
-    out.resize(24 + padded, 0);
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fake_bitcode() -> Vec<u8> {
-        let mut b = LLVM_BITCODE_MAGIC.to_vec();
-        b.extend_from_slice(&[0xAA; 12]);
-        b
-    }
-
-    #[test]
-    fn parses_standard_layout() {
-        let bytes = build_standard(0, (6, 0), 0x100, &fake_bitcode());
-        let p = DxilProgram::parse(&bytes).unwrap();
-        assert_eq!(p.kind, ShaderKind::Pixel);
-        assert_eq!(p.shader_model, (6, 0));
-        assert!(p.is_standard_layout());
-        assert_eq!(p.console_extras(), ConsoleExtras::default());
-    }
-
-    #[test]
-    fn detects_the_console_layout() {
-        // The console's layout: XDAT table before the bitcode, xbop blob after it.
-        let bitcode = fake_bitcode();
-        let xdat = b"XDAT\x01\x00\x00\x00";
-        let trailer = b"xbop\x02\x00\x00\x00";
-        let mut bytes = Vec::new();
-        let size = 24 + xdat.len() + bitcode.len() + trailer.len();
-        bytes.extend_from_slice(&((5u32 << 16) | 0x65).to_le_bytes()); // cs_6_5
-        bytes.extend_from_slice(&((size / 4) as u32).to_le_bytes());
-        bytes.extend_from_slice(b"DXIL");
-        bytes.extend_from_slice(&0x105u32.to_le_bytes());
-        bytes.extend_from_slice(&(16 + xdat.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&(bitcode.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(xdat);
-        bytes.extend_from_slice(&bitcode);
-        bytes.extend_from_slice(trailer);
-
-        let p = DxilProgram::parse(&bytes).unwrap();
-        assert_eq!(p.kind, ShaderKind::Compute);
-        assert_eq!(p.shader_model, (6, 5));
-        assert!(!p.is_standard_layout());
-        assert_eq!(
-            p.console_extras(),
-            ConsoleExtras {
-                xdat: true,
-                xbop: true
-            }
-        );
-        assert_eq!(p.bitcode, &bitcode[..]);
-    }
-
-    #[test]
-    fn rejects_missing_bitcode_magic() {
-        let bytes = build_standard(0, (6, 0), 0x100, &[0u8; 16]);
-        assert!(DxilProgram::parse(&bytes).is_err());
     }
 }

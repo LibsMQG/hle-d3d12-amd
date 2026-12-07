@@ -57,25 +57,33 @@ pub const INTERFACES: &[Interface] = &[
 
 type This = *const Object;
 
-/// 2: disabled. We present in SDR, so the title must render SDR.
-// shortcut: HDR output is not done (see the presentation items in
-// `TODO.md`); report enabled, with the host display's luminance, once the
-// swap chain can present HDR.
-extern "system" fn try_enable_hdr(_: This, preference: u32, _info: *mut c_void) -> u32 {
-    tracing::info!(preference, "HDR mode: disabled (SDR presentation)");
+/// 1: enabled (HDR10 when `HLE_HDR=1` and the display is in HDR), 2: disabled (SDR).
+extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -> u32 {
+    if let Some([min, max, max_full]) = hle_gpu::hdr::display_info() {
+        if !info.is_null() {
+            // XDisplayHdrModeInfo: { f32 minToneMapLuminance, maxToneMapLuminance, maxFullFrameToneMapLuminance }
+            // SAFETY: title-provided out struct of 3 f32s.
+            unsafe {
+                let out = info.cast::<[f32; 3]>();
+                out.write([min, max, max_full]);
+            }
+        }
+        tracing::info!(preference, min, max, max_full, "HDR mode: enabled (HDR10)");
+        return 1;
+    }
+    tracing::debug!(preference, "HDR mode: disabled (SDR presentation)");
     2
 }
 
 /// Nothing launches URIs for the title: no store, browser or console app
 /// exists here, and the console's are online services.
 extern "system" fn launch_uri(_: This, _user: *const c_void, uri: *const c_char) -> HRESULT {
-    tracing::info!(uri = text(uri).unwrap_or_default(), "URI not launched");
+    tracing::debug!(uri = text(uri).unwrap_or_default(), "URI: not launched");
     NOT_SUPPORTED
 }
 
 /// A deferral keeps the host display on, as on the console, through a
 /// power request; the handle is that request.
-#[cfg(windows)]
 extern "system" fn acquire_deferral(_: This, out: *mut *mut c_void) -> HRESULT {
     use windows_sys::Win32::System::Power::{
         PowerCreateRequest, PowerRequestDisplayRequired, PowerSetRequest,
@@ -107,7 +115,6 @@ extern "system" fn acquire_deferral(_: This, out: *mut *mut c_void) -> HRESULT {
     put(out, request)
 }
 
-#[cfg(windows)]
 extern "system" fn close_deferral(_: This, handle: *mut c_void) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Power::{PowerClearRequest, PowerRequestDisplayRequired};
@@ -120,7 +127,6 @@ extern "system" fn close_deferral(_: This, handle: *mut c_void) {
     }
 }
 
-#[cfg(windows)]
 fn last_error() -> HRESULT {
     // SAFETY: no preconditions.
     let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
@@ -132,7 +138,7 @@ fn last_error() -> HRESULT {
 // row pitch, bytes) on request, e.g. `hle_gpu::last_frame() ->
 // Option<Frame>`, copied from the back buffer after `PresentX`.
 extern "system" fn take_screenshot(_: This, _user: *const c_void, _result: *mut c_void) -> HRESULT {
-    tracing::info!("screenshot not taken");
+    tracing::debug!("screenshot: not taken");
     NOT_SUPPORTED
 }
 
@@ -144,7 +150,6 @@ static HDR_VTABLE: Methods<5> = Methods([
     try_enable_hdr as *const (), // 0x20
 ]);
 
-#[cfg(windows)]
 static SHELL_VTABLE: Methods<6> = Methods([
     missing::<0> as *const (),
     add_ref as *const (),
@@ -152,13 +157,6 @@ static SHELL_VTABLE: Methods<6> = Methods([
     launch_uri as *const (),       // 0x18
     acquire_deferral as *const (), // 0x20
     close_deferral as *const (),   // 0x28
-]);
-#[cfg(not(windows))]
-static SHELL_VTABLE: Methods<4> = Methods([
-    missing::<0> as *const (),
-    add_ref as *const (),
-    add_ref as *const (),
-    launch_uri as *const (),
 ]);
 
 static CAPTURE_VTABLE: Methods<6> = Methods([
@@ -169,30 +167,3 @@ static CAPTURE_VTABLE: Methods<6> = Methods([
     missing::<4> as *const (),    // 0x20 diagnostic clip
     take_screenshot as *const (), // 0x28
 ]);
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use crate::modules::xgameruntime::{S_OK, method};
-
-    #[test]
-    fn sdr_and_display_deferrals() {
-        type Hdr = extern "system" fn(This, u32, *mut c_void) -> u32;
-        assert_eq!(
-            method::<Hdr>(&HDR_OBJECT, 0x20)(&HDR_OBJECT, 0, std::ptr::null_mut()),
-            2
-        );
-        type Acquire = extern "system" fn(This, *mut *mut c_void) -> HRESULT;
-        type Close = extern "system" fn(This, *mut c_void);
-        let mut handle = std::ptr::null_mut();
-        match method::<Acquire>(&SHELL_OBJECT, 0x20)(&SHELL_OBJECT, &mut handle) {
-            S_OK => {
-                assert!(!handle.is_null());
-                method::<Close>(&SHELL_OBJECT, 0x28)(&SHELL_OBJECT, handle);
-            }
-            // Windows can reject display power requests on some hosts.
-            NOT_SUPPORTED => assert!(handle.is_null()),
-            hr => panic!("unexpected display deferral HRESULT {:#010x}", hr as u32),
-        }
-    }
-}

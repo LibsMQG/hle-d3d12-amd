@@ -16,6 +16,7 @@ use hle_shader::{
 use hle_shader::{io, resource};
 
 use crate::shader::{MAX_FILE, Source, sources};
+use hle_system::modules::d3d12x::shader_replace;
 
 #[derive(Default)]
 struct Tally {
@@ -69,11 +70,18 @@ struct Tally {
     ms_emitted: usize,
     ms_validated: usize,
     ms_pipelines: usize,
-    /// The same for geometry programs.
-    gs_programs: usize,
-    gs_emitted: usize,
-    gs_validated: usize,
-    gs_pipelines: usize,
+    /// Programs whose code was replaced by our own (`shader_replace`).
+    replaced: usize,
+    /// Pixel programs emitted whose killed lanes go on with their quad, their kills (a quad
+    /// without a live lane leaves there; every lane goes on), and those translated with
+    /// killed lanes leaving at the kill, as before (`structure::without_live_quads`).
+    live_quads: usize,
+    live_quad_kills: [usize; 2],
+    live_quads_before: usize,
+    /// Compute programs emitted as console waves in two host waves that meet around their LDS
+    /// accesses (`emit::HostShader::lds_meetings`), and their meetings made and left out.
+    lds_split: usize,
+    lds_meetings: [usize; 2],
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -135,10 +143,14 @@ impl Tally {
         self.ms_emitted += other.ms_emitted;
         self.ms_validated += other.ms_validated;
         self.ms_pipelines += other.ms_pipelines;
-        self.gs_programs += other.gs_programs;
-        self.gs_emitted += other.gs_emitted;
-        self.gs_validated += other.gs_validated;
-        self.gs_pipelines += other.gs_pipelines;
+        self.replaced += other.replaced;
+        self.live_quads += other.live_quads;
+        self.live_quad_kills[0] += other.live_quad_kills[0];
+        self.live_quad_kills[1] += other.live_quad_kills[1];
+        self.live_quads_before += other.live_quads_before;
+        self.lds_split += other.lds_split;
+        self.lds_meetings[0] += other.lds_meetings[0];
+        self.lds_meetings[1] += other.lds_meetings[1];
         for (k, n) in other.exports {
             *self.exports.entry(k).or_default() += n;
         }
@@ -149,97 +161,10 @@ impl Tally {
     }
 }
 
-/// Emitted shaders by label, shared between threads.
-type Kept = std::sync::Arc<Mutex<Vec<(String, emit::HostShader)>>>;
-
 /// The optional checks after emission, one set per thread.
 struct Checks {
-    /// Shaders named in `HLE_PAIRS` (`vs+ps,...`, label substrings),
-    /// kept to build those pipelines after the walk.
-    keep: Option<Kept>,
     validator: Option<Validator>,
     host: Option<(Host, emit::HostShader)>,
-}
-
-/// `translate --warm <file>`: the containers whose hash the file names are
-/// translated into the run's shader cache, on `jobs` threads; nothing is
-/// made on the GPU. A run of the title then finds them there instead of
-/// translating each at its first use.
-pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()> {
-    // `--warm all`: every container found, whatever its hash.
-    let all = file.as_os_str() == "all";
-    let mut wanted: HashSet<String> = HashSet::new();
-    if !all {
-        let text = std::fs::read_to_string(file)?;
-        for line in text.lines() {
-            for word in line.split(|c: char| !c.is_ascii_hexdigit()) {
-                if word.len() == 16 {
-                    wanted.insert(word.to_ascii_lowercase());
-                }
-            }
-        }
-        anyhow::ensure!(!wanted.is_empty(), "no 16-digit shader hash in {}", file.display());
-    }
-    // `HLE_WARM_SECONDS=<n>`: stop taking new shaders after n seconds
-    // (what is done stays in the cache; the next warm-up goes on from there).
-    let limit = std::env::var("HLE_WARM_SECONDS").ok().and_then(|v| v.trim().parse::<u64>().ok());
-    let cfg = hle_core::Config::load()?;
-    hle_system::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
-    let paths = crate::default_paths(paths)?;
-    let threads = jobs.unwrap_or(4).max(1);
-    let began = std::time::Instant::now();
-    let done = Mutex::new(HashSet::new());
-    let counts = [const { AtomicUsize::new(0) }; 5];
-    for root in &paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
-                continue;
-            }
-            let Ok(data) = std::fs::read(entry.path()) else {
-                continue;
-            };
-            let jobs = sources(&data);
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|s| {
-                for _ in 0..threads.min(jobs.len()) {
-                    s.spawn(|| {
-                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            let Some(bytes) = job.bytes() else {
-                                continue;
-                            };
-                            let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
-                            if limit.is_some_and(|n| began.elapsed().as_secs() >= n) {
-                                counts[3].fetch_add(1, Ordering::Relaxed);
-                                break;
-                            }
-                            if (!all && !wanted.contains(&hash)) || !lock(&done).insert(hash) {
-                                continue;
-                            }
-                            let n = counts[4].fetch_add(1, Ordering::Relaxed) + 1;
-                            if n.is_multiple_of(1000) {
-                                println!("warm-up      {n} shaders so far, {:.0} s", began.elapsed().as_secs_f64());
-                            }
-                            let which = match hle_system::modules::d3d12x::warm_shader(&bytes) {
-                                Ok(true) => 0,
-                                Ok(false) => 1,
-                                Err(_) => 2,
-                            };
-                            counts[which].fetch_add(1, Ordering::Relaxed);
-                        }
-                    });
-                }
-            });
-        }
-    }
-    let [translated, there, failed] = [0, 1, 2].map(|i| counts[i].load(Ordering::Relaxed));
-    let asked = if all { "all".to_owned() } else { wanted.len().to_string() };
-    let stopped = if counts[3].load(Ordering::Relaxed) > 0 { " (stopped at the time limit)" } else { "" };
-    println!(
-        "warm-up      {asked} hashes asked, {} found: {translated} translated now, {there} in the cache already, {failed} do not translate; {:.1} s on {threads} threads{stopped}",
-        translated + there + failed,
-        began.elapsed().as_secs_f64()
-    );
-    Ok(())
 }
 
 pub fn run(
@@ -249,18 +174,14 @@ pub fn run(
     list: bool,
     jobs: Option<usize>,
 ) -> Result<()> {
-    // Dumped shaders and validator reports are game-derived (rule #1).
-    if let Some(dir) = std::env::var_os("HLE_EMIT_DUMP") {
-        hle_core::ensure_outside_repo(Path::new(&dir))?;
-    }
     let paths = crate::default_paths(paths)?;
+    // As the layer does, with our replacements (`shader_replace`).
+    shader_replace::open().map_err(anyhow::Error::msg)?;
     // `HLE_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
     if let Some(n) = std::env::var("HLE_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
         hle_shader::emit::set_host_max_wave(n);
     }
-    // `HLE_HOST_RDNA=1`: as for an AMD RDNA card (`HLE_RDNA_FLOAT`).
-    hle_shader::emit::set_host_rdna(std::env::var_os("HLE_HOST_RDNA").is_some_and(|v| v == "1"));
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -271,15 +192,8 @@ pub fn run(
         );
     }
     if pipelines {
-        Host::new(false).map_err(anyhow::Error::msg)?;
+        Host::new().map_err(anyhow::Error::msg)?;
     }
-    let pairs: Vec<(String, String)> = std::env::var("HLE_PAIRS")
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(|p| p.split_once('+'))
-        .map(|(v, p)| (v.trim().to_owned(), p.trim().to_owned()))
-        .collect();
-    let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let seen = Mutex::new(HashSet::new());
@@ -297,20 +211,24 @@ pub fn run(
             };
             let jobs = sources(&data);
             let next = AtomicUsize::new(0);
+            let named = AtomicUsize::new(0);
             std::thread::scope(|s| {
                 for _ in 0..threads.min(jobs.len()) {
                     s.spawn(|| {
+                        if hle_tracy::ON {
+                            let n = named.fetch_add(1, Ordering::Relaxed);
+                            hle_tracy::thread_name(&format!("hle-translate-{n}"));
+                        }
                         let mut t = Tally {
                             list,
                             ..Tally::default()
                         };
                         let mut checks = Checks {
-                            keep: (!pairs.is_empty()).then(|| kept.clone()),
                             validator: validate
                                 .then(|| Validator::load(dll.as_deref()).ok())
                                 .flatten(),
                             host: pipelines
-                                .then(|| Host::new(false).ok().map(|h| (h, host::stub_ps())))
+                                .then(|| Host::new().ok().map(|h| (h, host::stub_ps())))
                                 .flatten(),
                         };
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -372,27 +290,21 @@ pub fn run(
         t.ms_emitted, t.ms_programs, t.ms_validated, t.ms_pipelines
     );
     println!(
-        "             {} emitted of {} geometry programs; {} validated, {} pipelines",
-        t.gs_emitted, t.gs_programs, t.gs_validated, t.gs_pipelines
+        "live quads   {} pixel programs whose killed lanes go on with their quad ({} kills a quad \
+         without a live lane leaves at, {} every lane goes on past; listed with --list); {} \
+         translated with them leaving at the kill, as before",
+        t.live_quads, t.live_quad_kills[0], t.live_quad_kills[1], t.live_quads_before
     );
-    if !pairs.is_empty() {
-        let host = Host::new(false).map_err(anyhow::Error::msg)?;
-        let kept = lock(&kept);
-        let find = |name: &str| kept.iter().find(|(l, _)| l.contains(name));
-        for (v, p) in &pairs {
-            let made = match (find(v), find(p)) {
-                (Some((_, vs)), Some((_, ps))) => if vs.stage == HwStage::Ms {
-                    host.mesh_pipeline(vs, ps)
-                } else {
-                    host.pipeline(vs, ps)
-                }
-                .map(|_| "pipeline created".to_owned())
-                .unwrap_or_else(|e| e),
-                _ => "not emitted".to_owned(),
-            };
-            println!("pair {v} + {p}: {made}");
-        }
-    }
+    println!(
+        "LDS meetings {} compute programs whose console waves are two host waves meeting around their \
+         LDS accesses: {} meetings made, {} left out where no LDS write lies since they met (listed with --list)",
+        t.lds_split, t.lds_meetings[0], t.lds_meetings[1]
+    );
+    let [_, refused, untranslated] = shader_replace::counts();
+    println!(
+        "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
+        t.replaced
+    );
     let mut lines = t.lines;
     lines.sort();
     for l in lines {
@@ -402,184 +314,6 @@ pub fn run(
     failed.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
     for (reason, (n, example)) in failed {
         println!("  {n:>7}  {reason}  (e.g. {example})");
-    }
-    Ok(())
-}
-
-/// The files the last complete pass found shader containers in, beside its
-/// stamp in the cache folder (paths of the user's own files, never in the
-/// repository): `folders <what the folders were>`, `shaders <how many it went
-/// through>`, then one file a line. A pass after a new key reads only those
-/// while the title's folders are as they were then (every file's path, length
-/// and time of writing): the others hold no container, and reading them took
-/// 63 and 76 s of passes of 182 and 209 s (the first 1,000 shaders came only
-/// then). Anything else, and all the files are read, as before.
-const FILES: &str = "shaders-files.txt";
-
-/// Every file under `paths`, those too big to read too, with its length and
-/// time of writing (ns), by path.
-fn files_under(paths: &[PathBuf]) -> Vec<(PathBuf, u64, u128)> {
-    let mut all = Vec::new();
-    for root in paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let written = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            all.push((entry.into_path(), meta.len(), written));
-        }
-    }
-    all.sort();
-    all
-}
-
-/// What the folders are: a hash of every file's path, length and time of
-/// writing.
-fn folders_print(files: &[(PathBuf, u64, u128)]) -> String {
-    let mut h = blake3::Hasher::new();
-    for (path, len, written) in files {
-        h.update(path.to_string_lossy().as_bytes());
-        h.update(&[0]);
-        h.update(&len.to_le_bytes());
-        h.update(&written.to_le_bytes());
-    }
-    h.finalize().to_hex()[..32].to_owned()
-}
-
-/// What the last complete pass left in [`FILES`]: the folders it saw, how
-/// many shaders it went through, and the files that held them.
-fn remembered(text: &str) -> Option<(&str, u64, Vec<PathBuf>)> {
-    let mut lines = text.lines();
-    let folders = lines.next()?.strip_prefix("folders ")?;
-    let shaders = lines.next()?.strip_prefix("shaders ")?.parse().ok()?;
-    Some((folders, shaders, lines.filter(|l| !l.is_empty()).map(PathBuf::from).collect()))
-}
-
-/// [`FILES`]'s text.
-fn remember(folders: &str, shaders: u64, with: &[PathBuf]) -> String {
-    let mut text = format!("folders {folders}\nshaders {shaders}\n");
-    for path in with {
-        text.push_str(&path.to_string_lossy());
-        text.push('\n');
-    }
-    text
-}
-
-/// Every shader found into the cache runs translate from.
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, if_new: bool, progress: bool) -> Result<()> {
-    let progress = crate::progress::Progress::new(progress, "shaders");
-    let cfg = hle_core::Config::load()?;
-    let cache = cfg.cache_subdir("shaders")?;
-    hle_system::modules::d3d12x::use_shader_cache(cache.clone());
-    let paths = crate::default_paths(paths)?;
-    let threads =
-        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
-    // A run serves only translations cached under its own key: this line and
-    // the run's log line of the same name must say the same (start this with
-    // the run's HLE_* settings, as `play.ps1` does). The key opens the host
-    // first, and AMD's driver reads its whole pipeline cache from disk before
-    // it makes a device: 20.8 s on a start after the PC's file cache had let
-    // it go (run sprechi-g1), 0.1 s otherwise.
-    progress.phase("driver", 0);
-    let key = hle_system::modules::d3d12x::shader_key_line();
-    println!("{key}");
-    // The key of the last complete pass, beside the cache.
-    let stamp = cache.with_file_name("shaders-done.txt");
-    if if_new && std::fs::read_to_string(&stamp).is_ok_and(|was| was.trim() == key) {
-        progress.phase("cached", 0);
-        println!(
-            "every shader is in the cache under this key already (a complete pass made it); \
-             nothing read"
-        );
-        return Ok(());
-    }
-    let started = std::time::Instant::now();
-    let all = files_under(&paths);
-    let folders = folders_print(&all);
-    let list = cache.with_file_name(FILES);
-    let before = std::fs::read_to_string(&list).unwrap_or_default();
-    let before = remembered(&before);
-    let (to_read, expected) = match &before {
-        Some((was, shaders, with)) if *was == folders && with.iter().all(|f| f.is_file()) => {
-            println!(
-                "the title's folders are as the last complete pass saw them: only the {} files \
-                 that held shaders are read",
-                with.len()
-            );
-            (with.clone(), *shaders)
-        }
-        _ => (
-            all.iter().filter(|(_, len, _)| *len <= MAX_FILE).map(|(path, ..)| path.clone()).collect(),
-            before.as_ref().map_or(0, |b| b.1),
-        ),
-    };
-    progress.phase("translating", expected);
-    let seen = Mutex::new(HashSet::new());
-    let done = AtomicUsize::new(0);
-    let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
-    let mut with_shaders = Vec::new();
-    for (at, path) in to_read.iter().enumerate() {
-        progress.note(|| format!("files={}/{}", at + 1, to_read.len()));
-        let Ok(data) = std::fs::read(path) else {
-            continue;
-        };
-        let jobs = sources(&data);
-        if jobs.is_empty() {
-            continue;
-        }
-        with_shaders.push(path.clone());
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for _ in 0..threads.min(jobs.len()) {
-                s.spawn(|| {
-                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let Some(bytes) = job.bytes() else { continue };
-                        let hash = blake3::hash(&bytes);
-                        if !lock(&seen).insert(hash) {
-                            continue;
-                        }
-                        let made = hle_system::modules::d3d12x::precompile(&bytes);
-                        progress.add(1);
-                        match made {
-                            Ok(_) => {
-                                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                                if n.is_multiple_of(1000) {
-                                    println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
-                                }
-                            }
-                            Err(why) => {
-                                let mut failed = lock(&failed);
-                                failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
-                            }
-                        }
-                    }
-                });
-            }
-        });
-    }
-    let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
-    let refused = failed.values().map(|f| f.0).sum::<usize>();
-    println!(
-        "{} shaders in the cache, {refused} do not translate, {:.0} s",
-        done.load(Ordering::Relaxed),
-        started.elapsed().as_secs_f64()
-    );
-    for (why, (n, hash)) in failed {
-        println!("  {n:>5}  {why}  (e.g. {hash})");
-    }
-    // (Those that do not translate do not with this key either: the pass
-    // is complete.)
-    if let Err(e) = std::fs::write(&stamp, format!("{key}\n")) {
-        println!("could not write {}: {e}", stamp.display());
-    }
-    let through = (done.load(Ordering::Relaxed) + refused) as u64;
-    if let Err(e) = std::fs::write(&list, remember(&folders, through, &with_shaders)) {
-        println!("could not write {}: {e}", list.display());
     }
     Ok(())
 }
@@ -598,26 +332,13 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
-    // Diagnostics: `HLE_TRANSLATE_ONLY=<hash prefix>,...` translates
-    // those containers alone.
-    static ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let only = ONLY.get_or_init(|| {
-        std::env::var("HLE_TRANSLATE_ONLY")
-            .unwrap_or_default()
-            .split(',')
-            .map(|h| h.trim().to_lowercase())
-            .filter(|h| !h.is_empty())
-            .collect()
-    });
-    if !only.is_empty() && !only.iter().any(|o| hash.starts_with(o.as_str())) {
-        return;
-    }
+    let _zone = hle_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
     let Ok(container) = Container::parse(&bytes) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
     };
-    let Some(dxil) = container.part(FourCC::DXIL).or(container.part(FourCC::ACCC)).map(|p| p.data) else {
+    let Some(dxil) = container.part(FourCC::DXIL).map(|p| p.data) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
     };
     // `~`: the hash of the code alone; containers that differ only around
@@ -625,24 +346,6 @@ fn translate(
     let code = blake3::hash(dxil);
     let code8 = code.to_hex()[..8].to_owned();
     let example = || format!("{} ~{code8}", example());
-    // `HLE_DUMP_MATCH=<dir>;<text>|<text>...`: the containers whose
-    // line holds one of the texts (a name, `#hash`), as the title has them.
-    if let Ok(spec) = std::env::var("HLE_DUMP_MATCH")
-        && let Some((dir, texts)) = spec.split_once(';')
-    {
-        let line = example();
-        if texts.split('|').any(|text| !text.is_empty() && line.contains(text)) {
-            let name: String = source
-                .label()
-                .chars()
-                .skip_while(|c| *c != ' ')
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .take(70)
-                .collect();
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(std::path::Path::new(dir).join(format!("{name}.{hash}.cdxil")), &bytes[..]);
-        }
-    }
     if !lock(seen).insert(code) {
         t.duplicates += 1;
         if t.list {
@@ -654,155 +357,196 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
-    // `HLE_FAIL_DUMP=<dir>`: the first 3 containers of each failure reason, as the title
-    // has them (`.cdxil`), to work on a translator gap offline
-    let dump = std::env::var_os("HLE_FAIL_DUMP");
-    let before: Option<BTreeMap<String, usize>> = dump.as_ref().map(|_| t.failed.iter().map(|(k, v)| (k.clone(), v.0)).collect());
-    translate_programs(&container, programs, &example, t, checks);
-    if let (Some(dir), Some(before)) = (dump, before) {
-        for (reason, (n, _)) in &t.failed {
-            let was = before.get(reason).copied().unwrap_or(0);
-            if *n > was && was < 3 {
-                let stem: String = reason.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(60).collect();
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{stem}_{was}.cdxil")), &bytes[..]);
-            }
-        }
-    }
+    translate_programs(&container, &hash, programs, &example, t, checks);
 }
 
-fn translate_programs(container: &Container, programs: Vec<NativeProgram>, example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
+fn translate_programs(
+    container: &Container,
+    hash: &str,
+    programs: Vec<NativeProgram>,
+    example: &dyn Fn() -> String,
+    t: &mut Tally,
+    checks: &mut Checks,
+) {
     for p in programs {
-        t.programs += 1;
-        match hle_shader::spill::build(&p) {
-            Ok(program) => {
-                t.translated += 1;
-                t.instructions += program.blocks.iter().map(|b| b.insts.len()).sum::<usize>();
-                // Per-lane descriptors are traced on the per-lane form; its
-                // failure is listed after the resources' and I/O's.
-                let structured = structure::structure(&program);
-                let lanes = structured.as_ref().ok();
-                let res = match resource::track(&program, &p.layout, p.stage, lanes) {
-                    Ok(r) => {
-                        tally_resources(&p, &r, t);
-                        Some(r)
-                    }
-                    Err(ShaderError::Unsupported { offset, what }) => {
-                        t.fail(format!("resources: {what}"), || {
-                            format!("{} {:?} at {offset:#x}", example(), p.stage)
-                        });
-                        None
-                    }
-                    Err(e) => {
-                        t.fail(e.to_string(), || format!("{} {:?}", example(), p.stage));
-                        None
-                    }
-                };
-                let graphics = matches!(p.stage, HwStage::Vs | HwStage::Ps);
-                let compute = p.stage == HwStage::Cs;
-                let mut raised = None;
-                if graphics || compute || matches!(p.stage, HwStage::Ms | HwStage::Gs) {
-                    t.io_programs += usize::from(graphics);
-                    match io::raise(&program, &p) {
-                        Ok(r) => {
-                            if graphics {
-                                tally_io(&r, t);
-                            }
-                            raised = Some(r);
-                        }
-                        Err(ShaderError::Unsupported { offset, what }) => t
-                            .fail(format!("I/O: {what}"), || {
-                                format!("{} {:?} at {offset:#x}", example(), p.stage)
-                            }),
-                        Err(e) => t.fail(e.to_string(), || format!("{} {:?}", example(), p.stage)),
-                    }
-                }
-                let structured = match structured {
-                    Ok(s) => {
-                        tally_structured(&program, &s, t);
-                        Some(s)
-                    }
-                    Err(e) => {
-                        let reason = match e {
-                            ShaderError::Unsupported { what, .. } => format!("structure: {what}"),
-                            ShaderError::Isa { reason, .. } => format!("structure: {reason}"),
-                            e => e.to_string(),
-                        };
-                        t.fail(reason, || format!("{} {:?}", example(), p.stage));
-                        None
-                    }
-                };
-                if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
-                    let label = || format!("{} {:?}", example(), p.stage);
-                    *counter(t, p.stage, 0) += 1;
-                    match emit::emit_with_retries(container, &p, &program, &s, &i, &r) {
-                        Ok(shader) => {
-                            census_line(&label(), &p, &program, &shader);
-                            *counter(t, p.stage, 1) += 1;
-                            check(shader, t, checks, label);
-                        }
-                        Err(ShaderError::Unsupported { offset, what }) => t
-                            .fail(format!("emit: {what}"), || {
-                                format!("{} at {offset:#x}", label())
-                            }),
-                        Err(e) => t.fail(format!("emit: {e}"), label),
-                    }
-                }
-            }
-            Err(e) => {
-                let reason = match e {
-                    ShaderError::Unsupported { what, .. } => format!("unsupported: {what}"),
-                    e => e.to_string(),
-                };
-                t.fail(reason, || format!("{} {:?}", example(), p.stage));
+        // A pixel program whose killed lanes go on with their quad and does not translate so:
+        // once more with them leaving at the kill, as `emit::translate` does
+        // (`structure::without_live_quads`).
+        let mut first = Tally { list: t.list, ..Tally::default() };
+        let emitted = translate_program(container, hash, &p, example, &mut first, checks);
+        let quads = || {
+            hle_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
+        };
+        if emitted || !quads() {
+            t.merge(first);
+            continue;
+        }
+        let mut again = Tally { list: t.list, ..Tally::default() };
+        if structure::without_live_quads(|| translate_program(container, hash, &p, example, &mut again, checks)) {
+            again.live_quads_before += 1;
+            if again.list {
+                // (the reason, and where: the example's offset)
+                let why = first.failed.iter().next().map_or(String::new(), |(why, (_, e))| {
+                    format!("{why}{}", e.rfind(" at 0x").map_or("", |at| &e[at..]))
+                });
+                again.lines.push(format!(
+                    "{} {:?}  killed lanes leave at the kill, as before (going on with their quad: {why})",
+                    example(),
+                    p.stage
+                ));
             }
         }
+        t.merge(again);
     }
 }
 
-/// `HLE_SHADER_CENSUS=<file>`: one line per emitted program, appended:
-/// its label, the console program's instructions by encoding class (a
-/// static count of the whole program, not of one thread's path), and the
-/// host module's instructions by kind (`emit::census::KINDS`).
-fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &emit::HostShader) {
-    use std::io::Write;
-    use hle_shader::gfx10::Fields;
-    static OUT: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
-    let Some(out) = OUT.get_or_init(|| {
-        let path = std::env::var_os("HLE_SHADER_CENSUS")?;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
-        Some(Mutex::new(file))
-    }) else {
-        return;
-    };
-    let Some(census) = emit::census::take(&shader.dxil) else {
-        return;
-    };
-    // total, vector, scalar, descriptor loads, buffer and memory, image, LDS, control, other
-    let mut console = [0u32; 9];
-    for inst in p.blocks.iter().flat_map(|b| &b.insts) {
-        console[0] += 1;
-        let k = match &inst.fields {
-            Fields::Valu(_) => 1,
-            Fields::Sop { .. } => 2,
-            Fields::Smem { .. } => 3,
-            Fields::Buffer { .. } | Fields::Flat { .. } => 4,
-            Fields::Image { .. } => 5,
-            Fields::Ds { .. } => 6,
-            Fields::Sopp { .. } => 7,
-            _ => 8,
-        };
-        console[k] += 1;
+/// [`translate_programs`] of one program: whether it was emitted.
+fn translate_program(
+    container: &Container,
+    hash: &str,
+    p: &NativeProgram,
+    example: &dyn Fn() -> String,
+    t: &mut Tally,
+    checks: &mut Checks,
+) -> bool {
+    let _zone = hle_tracy::zone!("translate program", "{:?}", p.stage);
+    t.programs += 1;
+    let mut emitted = false;
+    match hle_shader::spill::build(p) {
+        Ok(program) => {
+            // Listed structure walks as host ray queries, as the layer translates them.
+            let program = emit::sites::substituted(container, p, &program).unwrap_or(program);
+            t.translated += 1;
+            t.instructions += program.blocks.iter().map(|b| b.insts.len()).sum::<usize>();
+            // Per-lane descriptors are traced on the per-lane form; its
+            // failure is listed after the resources' and I/O's.
+            let structured = structure::structure(&program);
+            let lanes = structured.as_ref().ok();
+            let res = match resource::track(&program, &p.layout, p.stage, lanes) {
+                Ok(r) => {
+                    tally_resources(p, &r, t);
+                    Some(r)
+                }
+                Err(ShaderError::Unsupported { offset, what }) => {
+                    t.fail(format!("resources: {what}"), || {
+                        format!("{} {:?} at {offset:#x}", example(), p.stage)
+                    });
+                    None
+                }
+                Err(e) => {
+                    t.fail(e.to_string(), || format!("{} {:?}", example(), p.stage));
+                    None
+                }
+            };
+            let graphics = matches!(p.stage, HwStage::Vs | HwStage::Ps);
+            let compute = p.stage == HwStage::Cs;
+            let mut raised = None;
+            if graphics || compute || p.stage == HwStage::Ms {
+                t.io_programs += usize::from(graphics);
+                match io::raise(&program, p) {
+                    Ok(r) => {
+                        if graphics {
+                            tally_io(&r, t);
+                        }
+                        raised = Some(r);
+                    }
+                    Err(ShaderError::Unsupported { offset, what }) => t
+                        .fail(format!("I/O: {what}"), || {
+                            format!("{} {:?} at {offset:#x}", example(), p.stage)
+                        }),
+                    Err(e) => t.fail(e.to_string(), || format!("{} {:?}", example(), p.stage)),
+                }
+            }
+            let structured = match structured {
+                Ok(s) => {
+                    tally_structured(&program, &s, t);
+                    Some(s)
+                }
+                Err(e) => {
+                    let reason = match e {
+                        ShaderError::Unsupported { what, .. } => format!("structure: {what}"),
+                        ShaderError::Isa { reason, .. } => format!("structure: {reason}"),
+                        e => e.to_string(),
+                    };
+                    t.fail(reason, || format!("{} {:?}", example(), p.stage));
+                    None
+                }
+            };
+            if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
+                let label = || format!("{} {:?}", example(), p.stage);
+                *counter(t, p.stage, 0) += 1;
+                match emit::emit(container, p, &program, &s, &i, &r) {
+                    Ok(mut shader) => {
+                        *counter(t, p.stage, 1) += 1;
+                        emitted = true;
+                        // Kills whose killed lanes go on with their quad.
+                        let [by_quad, on] = emit::live_quads_lowered();
+                        if by_quad + on > 0 {
+                            t.live_quads += 1;
+                            t.live_quad_kills[0] += by_quad as usize;
+                            t.live_quad_kills[1] += on as usize;
+                            if t.list {
+                                t.lines.push(format!(
+                                    "{}  killed lanes go on with their quad: {by_quad} kills a quad without a live lane leaves at, {on} every lane goes on past",
+                                    label()
+                                ));
+                            }
+                        }
+                        let [made, left] = shader.lds_meetings;
+                        if made + left > 0 {
+                            t.lds_split += 1;
+                            t.lds_meetings[0] += made as usize;
+                            t.lds_meetings[1] += left as usize;
+                            if t.list {
+                                t.lines.push(format!("{}  LDS meetings: {made} made, {left} left out", label()));
+                            }
+                        }
+                        // As the layer does, our own code in place of
+                        // the translation's; the checks below are then of it.
+                        let replaced = shader_replace::stage_name(shader.stage)
+                            .and_then(|stage| shader_replace::apply(hash, stage, &mut shader));
+                        if let Some(file) = replaced {
+                            t.replaced += 1;
+                            if t.list {
+                                t.lines.push(format!("{}  replaced by {}", label(), file.display()));
+                            }
+                        }
+                        check(shader, t, checks, label);
+                    }
+                    Err(ShaderError::Unsupported { offset, what }) => t
+                        .fail(format!("emit: {what}"), || {
+                            format!("{} at {offset:#x}", label())
+                        }),
+                    Err(e) => t.fail(format!("emit: {e}"), label),
+                }
+            }
+        }
+        Err(e) => {
+            let reason = match e {
+                ShaderError::Unsupported { what, .. } => format!("unsupported: {what}"),
+                e => e.to_string(),
+            };
+            t.fail(reason, || format!("{} {:?}", example(), p.stage));
+        }
     }
-    let mut line = format!("{label}\twave64={}", u8::from(native.wave64));
-    for (name, n) in ["c_total", "c_valu", "c_sop", "c_smem", "c_buffer", "c_image", "c_ds", "c_sopp", "c_other"].iter().zip(console) {
-        line.push_str(&format!("\t{name}={n}"));
+    if !emitted && let Some(stage) = shader_replace::stage_name(p.stage) {
+        // As the layer does: a replacement with an interface of its own made from the layout.
+        let replaced = shader_replace::without_translation(hash, stage, p).and_then(|mut shader| {
+            shader_replace::apply(hash, stage, &mut shader).map(|file| (shader, file))
+        });
+        match replaced {
+            Some((shader, file)) => {
+                t.replaced += 1;
+                let label = || format!("{} {:?}", example(), p.stage);
+                if t.list {
+                    t.lines.push(format!("{}  replaced without a translation by {}", label(), file.display()));
+                }
+                check(shader, t, checks, label);
+            }
+            None => shader_replace::untranslated(hash, stage),
+        }
     }
-    for (name, n) in emit::census::KINDS.iter().zip(census.counts) {
-        line.push_str(&format!("\t{name}={n}"));
-    }
-    line.push('\n');
-    let _ = lock(out).write_all(line.as_bytes());
+    emitted
 }
 
 /// Validates an emitted shader if asked to.
@@ -812,14 +556,23 @@ fn check(
     checks: &mut Checks,
     label: impl Fn() -> String,
 ) {
-    if let Some(keep) = &checks.keep {
-        lock(keep).push((label(), shader.clone()));
+    if t.list && !shader.half_views.is_empty() {
+        t.lines.push(format!(
+            "{}  moves halves as unsigned integers through table places {:?} ({} accesses)",
+            label(),
+            shader.half_views,
+            shader.half_accesses
+        ));
     }
-    // With `--list`: a hash of the module and of what the host binds for it,
-    // to show which shaders a change to the translator touches.
-    if t.list {
-        let hash = blake3::hash(format!("{shader:?}").as_bytes()).to_hex();
-        t.lines.push(format!("{}  emitted {}", label(), &hash[..16]));
+    if t.list && !shader.slot_views.is_empty() {
+        t.lines.push(format!(
+            "{}  takes as a view's slot alone the table entries (table, entry) {:?}",
+            label(),
+            shader.slot_views
+        ));
+    }
+    if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {
+        t.lines.push(format!("{}  adds raw view shifts (t253)", label()));
     }
     // `HLE_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
@@ -839,7 +592,6 @@ fn check(
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),
             HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-            HwStage::Gs => h.geometry_pipeline(&shader, stub_ps).map(drop),
             _ => host::stub_vs(&shader).and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
         };
         match made {
@@ -853,9 +605,6 @@ fn check(
         }
     }
     let Some(v) = checks.validator.as_mut() else {
-        if t.list && checks.host.is_none() {
-            t.lines.push(format!("{}  emitted", label()));
-        }
         return;
     };
     match v.validate(&mut shader.dxil) {
@@ -909,12 +658,6 @@ fn counter(t: &mut Tally, stage: HwStage, k: usize) -> &mut usize {
             &mut t.ms_emitted,
             &mut t.ms_validated,
             &mut t.ms_pipelines,
-        ],
-        HwStage::Gs => [
-            &mut t.gs_programs,
-            &mut t.gs_emitted,
-            &mut t.gs_validated,
-            &mut t.gs_pipelines,
         ],
         _ => [
             &mut t.emit_programs,
@@ -1056,7 +799,7 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
         for &g in guards.iter().flatten() {
             t.guarded += 1;
             let support = s.bools.support(g);
-            t.opaque += usize::from(support.iter().any(|a| matches!(a, Atom::Opaque(_))));
+            t.opaque += usize::from(support.iter().any(|a| matches!(a, Atom::Opaque(..))));
         }
     }
     for exit in &s.exits {
@@ -1076,61 +819,4 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    /// The files a pass found shaders in come back as written, and a list
-    /// that is not whole is not taken.
-    #[test]
-    fn the_files_with_shaders_come_back() {
-        let with = vec![PathBuf::from(r"D:\title\a.bin"), PathBuf::from(r"D:\title\sub dir\b.bin")];
-        let text = super::remember("0123abcd", 25_985, &with);
-        let (folders, shaders, back) = super::remembered(&text).expect("whole");
-        assert_eq!((folders, shaders, back), ("0123abcd", 25_985, with));
-        assert!(super::remembered("folders x\n").is_none());
-        assert!(super::remembered("shaders 3\nfolders x\n").is_none());
-    }
-
-    /// A file of another length, or a file more, gives other folders.
-    #[test]
-    fn a_changed_file_changes_the_folders() {
-        let dir = std::env::temp_dir().join(format!("hle-shader-files-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("a.bin"), b"abc").unwrap();
-        std::fs::write(dir.join("sub").join("b.bin"), b"de").unwrap();
-        let roots = [dir.clone()];
-        let first = super::files_under(&roots);
-        assert_eq!(first.len(), 2);
-        let print = super::folders_print(&first);
-        assert_eq!(super::folders_print(&super::files_under(&roots)), print, "the same folders");
-        std::fs::write(dir.join("a.bin"), b"abcd").unwrap();
-        assert_ne!(super::folders_print(&super::files_under(&roots)), print, "a longer file");
-        std::fs::write(dir.join("a.bin"), b"abc").unwrap();
-        std::fs::write(dir.join("c.bin"), b"").unwrap();
-        let more = super::files_under(&roots);
-        assert_eq!(more.len(), 3);
-        assert_ne!(super::folders_print(&more), print, "a file more");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Shader dumps are game-derived, so a dump directory in the repo is refused.
-    #[test]
-    fn emit_dump_inside_repo_is_refused() {
-        // SAFETY: no other test in this binary touches the environment.
-        unsafe { std::env::set_var("HLE_EMIT_DUMP", env!("CARGO_MANIFEST_DIR")) };
-        let missing = std::env::temp_dir().join("hle-translate-no-such-dir");
-        let err = super::run(vec![missing], false, false, false, Some(1)).unwrap_err();
-        // SAFETY: as above; unset so a later test's `run` is not refused.
-        unsafe { std::env::remove_var("HLE_EMIT_DUMP") };
-        assert!(
-            matches!(
-                err.downcast_ref(),
-                Some(hle_core::PolicyError::InsideRepo { .. })
-            ),
-            "{err}"
-        );
-    }
 }

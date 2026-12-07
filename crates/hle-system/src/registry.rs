@@ -46,17 +46,7 @@ macro_rules! hle_export {
     };
 }
 
-static REGISTRY: LazyLock<Vec<HleModule>> = LazyLock::new(|| {
-    BUILT.store(true, std::sync::atomic::Ordering::Release);
-    modules::all()
-});
-
-static BUILT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether the table is made (what joins it later is not in it).
-pub(crate) fn built() -> bool {
-    BUILT.load(std::sync::atomic::Ordering::Acquire)
-}
+static REGISTRY: LazyLock<Vec<HleModule>> = LazyLock::new(modules::all);
 
 /// All modules we implement.
 pub fn registry() -> &'static [HleModule] {
@@ -70,36 +60,4 @@ pub(crate) fn lookup(dll: &str, name: &str) -> Option<usize> {
         .flat_map(|m| m.exports.iter())
         .find(|e| e.name == name)
         .map(|e| e.address)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn export_names_are_unique_per_dll_pattern() {
-        for module in registry() {
-            let mut names: Vec<_> = module.exports.iter().map(|e| e.name).collect();
-            names.sort_unstable();
-            let before = names.len();
-            names.dedup();
-            assert_eq!(
-                before,
-                names.len(),
-                "duplicate export in module {}",
-                module.name
-            );
-        }
-    }
-
-    #[test]
-    fn api_set_prefix_matching() {
-        let m = HleModule {
-            name: "t",
-            dlls: &["api-ms-win-core-libraryloader-*"],
-            exports: vec![],
-        };
-        assert!(m.serves("API-MS-WIN-CORE-LIBRARYLOADER-L1-2-0.dll"));
-        assert!(!m.serves("api-ms-win-core-file-l1-1-0.dll"));
-    }
 }

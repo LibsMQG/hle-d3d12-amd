@@ -1,4 +1,4 @@
-//! Platform-level data formats, shared by every title of the platform.
+//! Platform-level data formats, shared by every console title.
 //!
 //! Each module is pure (bytes in, bytes out, no I/O): [`texture`] (the
 //! GPU's tiled texture layouts and copies to and from linear rows). Planned:
@@ -6,5 +6,6 @@
 //! hardware decompression.
 
 pub mod bcpack;
+pub mod gfx;
 pub mod texture;
 pub mod xma;

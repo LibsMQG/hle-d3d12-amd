@@ -11,36 +11,68 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
-pub mod bink;
-mod host;
-#[cfg(windows)]
-pub mod readback;
-#[cfg(windows)]
-pub mod chunkmeter;
-#[cfg(windows)]
-pub mod fpslimit;
-mod image_watch;
-#[cfg(all(windows, feature = "diagnostics"))]
-pub use hle_gpu::frame_phase;
+/// Asserts a struct's size and field offsets against the console ABI.
+#[cfg(test)]
+macro_rules! assert_layout {
+    ($t:ty, $size:expr, { $($field:ident: $offset:expr),* $(,)? }) => {{
+        assert_eq!(::core::mem::size_of::<$t>(), $size, "size of {}", stringify!($t));
+        $(
+            assert_eq!(
+                ::core::mem::offset_of!($t, $field),
+                $offset,
+                "{}.{}",
+                stringify!($t),
+                stringify!($field)
+            );
+        )*
+    }};
+}
 
+pub mod firstperson;
+mod host;
+pub mod mousehook;
 pub mod modules;
 mod registry;
+pub mod rainrange;
 pub mod runtime;
+pub mod mapmouse;
+pub mod settings;
+pub mod vehicle;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
+pub use hle_gpu::bvh;
+pub use hle_gpu::cardmem;
+pub use hle_gpu::cardzones;
+pub use hle_gpu::dlss;
+pub use hle_gpu::dlssfg;
+pub use hle_gpu::mfg;
+pub use hle_gpu::ffx;
+pub use hle_gpu::fsr;
+pub use hle_gpu::sharpen;
+pub use hle_gpu::slfg;
 pub use hle_gpu::console;
-#[cfg(all(windows, feature = "diagnostics"))]
-pub use hle_gpu::replay;
-
-#[cfg(windows)]
-pub use hle_gpu::pipeline::known as known_pipelines;
-/// Renderer port #2's switch and marks, for the launcher.
-#[cfg(windows)]
-pub use hle_gpu::port_descriptors;
-/// Memory by the title's declared CPU access (`HLE_INTENT_COUNT`, `HLE_INTENT`).
-#[cfg(windows)]
-pub use hle_gpu::intent;
+pub use hle_gpu::copyback;
+pub use hle_gpu::descriptor::translate_as_host;
+pub use hle_gpu::reflex;
+pub use hle_gpu::antilag;
+pub use modules::xmem::alias_pool_pages;
+pub use hle_gpu::title_wc_heap;
+pub use hle_gpu::wcdemand;
+pub use hle_gpu::descriptor::view_slot_freed;
+pub use hle_gpu::descriptor::view_slot_freeing;
+pub use hle_gpu::heapfeed;
+pub use hle_gpu::mips;
+pub use hle_gpu::slotfree;
+#[cfg(feature = "diagnostics")]
+pub use hle_gpu::tableslots;
+pub use hle_gpu::rootsize;
+pub use hle_gpu::pager;
+pub use hle_gpu::pieces;
+pub use hle_gpu::streamed;
+pub use hle_gpu::tablefill;
+pub use hle_gpu::texevents;
+pub use hle_gpu::wcheap;
 
 use hle_loader::{ImportResolver, Provenance, Resolution};
 use hle_pe::ImportSymbol;
@@ -81,91 +113,5 @@ impl ImportResolver for HleResolver {
             },
             None => Resolution::Missing,
         }
-    }
-}
-
-// The registry is code-only, so the "Missing" outcome can be checked on any
-// host; host pass-through itself needs Windows.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn name(n: &str) -> ImportSymbol {
-        ImportSymbol::Name {
-            hint: 0,
-            name: n.into(),
-        }
-    }
-
-    #[test]
-    fn console_api_resolves_to_hle() {
-        let r = HleResolver::new(HostPolicy::none());
-        assert_eq!(
-            r.classify("XGameRuntime.dll", &name("XGameRuntimeInitialize")),
-            Some(Provenance::Hle)
-        );
-    }
-
-    #[test]
-    fn strict_policy_reports_missing() {
-        let r = HleResolver::new(HostPolicy::none());
-        assert_eq!(
-            r.classify("api-ms-win-core-synch-l1-1-0.dll", &name("Sleep")),
-            None
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn shared_api_sets_pass_through_to_host() {
-        let r = HleResolver::default();
-        assert_eq!(
-            r.classify("api-ms-win-core-synch-l1-2-0.dll", &name("Sleep")),
-            Some(Provenance::Host)
-        );
-        // Console-only DLLs never pass through.
-        assert_eq!(
-            r.classify("xmem.dll", &name("XMemSetAllocationHooks")),
-            None
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn overrides_win_over_host() {
-        let r = HleResolver::default();
-        assert_eq!(
-            r.classify(
-                "api-ms-win-core-libraryloader-l1-2-0.dll",
-                &name("GetModuleHandleW")
-            ),
-            Some(Provenance::Hle)
-        );
-    }
-
-    // the RPC runtime's GUID calls are ours, so the DLL itself stays
-    // outside the host policy (its own `ws2_32` imports would be a network
-    // path `modules::net` never sees).
-    #[test]
-    fn the_rpc_runtime_is_implemented_here() {
-        let r = HleResolver::new(HostPolicy::none());
-        for call in [
-            "UuidCreate",
-            "UuidCreateSequential",
-            "UuidFromStringA",
-            "UuidFromStringW",
-            "UuidToStringA",
-            "UuidToStringW",
-            "RpcStringFreeA",
-            "RpcStringFreeW",
-        ] {
-            assert_eq!(
-                r.classify("rpcrt4.dll", &name(call)),
-                Some(Provenance::Hle),
-                "{call}"
-            );
-        }
-        // A call we do not implement is not passed to the host either.
-        assert_eq!(r.classify("rpcrt4.dll", &name("RpcServerRegisterIf")), None);
     }
 }

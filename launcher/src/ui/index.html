@@ -1,0 +1,1477 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>hle launcher</title>
+<style>
+:root{
+  --bg:#0E1116;--side:#0B0D11;--sideline:#1C2028;--card:#14181F;--cardline:#232833;--rowline:#20252E;
+  --text:#ECEFF4;--mute:#8A93A3;--mute2:#9AA3B2;--soft:#C9CFD9;--well:#0D1015;--wellline:#2A303B;
+  --accent:#FF6B2C;--ok:#4ADE80;--warn:#FFB547;--bad:#F87171;--picked:#E9ECF1;--pickedtext:#0B0D11;
+  --disp:'Bahnschrift SemiCondensed',Bahnschrift,'Segoe UI',sans-serif;
+  --mono:Consolas,'Cascadia Mono',monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+  font:13px/1.38 'Segoe UI',system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+input,textarea,.selectable{-webkit-user-select:text;user-select:text}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0;text-align:left}
+button:disabled{cursor:default}
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#262C36;border-radius:5px;border:2px solid var(--bg)}
+::-webkit-scrollbar-thumb:hover{background:#323A46}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+.disp{font-family:var(--disp);font-stretch:semi-condensed;text-transform:uppercase;letter-spacing:.03em}
+.ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.lbl{font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
+.note{font-size:12px;line-height:16px;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--cardline);border-radius:14px}
+.dot{width:8px;height:8px;border-radius:4px;flex:none;display:inline-block}
+
+#app{display:flex;height:100%}
+nav{width:84px;flex:none;background:var(--side);border-right:1px solid var(--sideline);display:flex;flex-direction:column;
+  align-items:center;gap:3px;padding:10px 0 8px;overflow:hidden}
+.nav{width:70px;height:52px;border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:4px;font-size:11px;font-weight:500;color:var(--mute);text-align:center}
+.nav:hover{color:var(--text);background:#151920}
+.nav.on{background:#1D222B;color:var(--accent)}
+.navsep{width:44px;height:1px;background:var(--cardline);margin:5px 0 1px}
+.navhead{font-size:10px;font-weight:600;letter-spacing:.14em;color:#6F7887;margin-bottom:2px}
+.expert{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:500;color:var(--mute2);padding:6px 4px}
+.expert:hover{color:var(--text)}
+.sw{width:40px;height:22px;border-radius:11px;position:relative;flex:none;display:inline-block;background:#2A303B;transition:background .12s}
+.sw i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:8px;background:#fff;transition:left .12s}
+.sw.on{background:var(--accent)}.sw.on i{left:21px}
+.version{font-size:10px;color:#566070;margin-top:2px}
+
+main{flex:1;min-width:0;height:100%;position:relative}
+
+/* Home */
+.home{height:100%;padding:16px 24px 14px;display:flex;flex-direction:column;gap:14px}
+.hero{position:relative;height:172px;flex:none;border-radius:16px;background:#12161D;border:1px solid var(--cardline);overflow:hidden}
+.hero svg.bands{position:absolute;right:0;top:0;width:560px;height:100%}
+.herotext{position:relative;padding:19px 28px 18px;display:flex;flex-direction:column;gap:6px;max-width:600px}
+.eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;letter-spacing:.16em}
+.eyebrow .checking{color:var(--mute);letter-spacing:.08em;font-weight:500}
+.hero h1{margin:0;font-size:44px;line-height:40px;font-weight:700}
+.pcline{font-size:13px;color:var(--mute2)}
+.chips{display:flex;gap:8px;margin-top:3px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;background:#1A1F27;
+  border:1px solid #2A303B;font-size:12px;color:var(--soft);white-space:nowrap}
+.chip .dot{width:7px;height:7px}
+.mid{flex:1;min-height:0;display:flex;gap:14px}
+.col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:14px}
+.col.left{flex:1.35}.col.right{flex:1}
+.cardhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.cardhead h2{margin:0;font-size:18px;font-weight:600;letter-spacing:.08em}
+.summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.sum{display:flex;flex-direction:column;gap:3px;padding:9px 12px;border-radius:10px;background:#0F1318;border:1px solid var(--rowline);min-width:0}
+.sum:hover{border-color:#3A4250}
+.sum .v{font-size:14px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.attention{flex:0 1 auto;min-height:0;padding:12px 16px;display:flex;flex-direction:column;gap:8px;border-color:#5A4318}
+.attention.bad{border-color:#5A2A2A}
+.attention .list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
+.warnrow{display:flex;align-items:flex-start;gap:10px}
+.warnrow .dot{margin-top:5px}
+.warnrow .t{flex:1;min-width:0;font-size:12.5px;line-height:17px;color:var(--soft)}
+.ghost{height:30px;padding:0 12px;border-radius:9px;border:1px solid #2F3642;font-size:12px;font-weight:500;color:var(--soft);
+  flex:none;text-align:center;white-space:nowrap}
+.ghost:hover:not(:disabled){background:#1A1F27;color:var(--text)}
+.ghost:disabled{opacity:.45}
+.ghost.small{height:26px;padding:0 10px;font-size:11.5px}
+.tile{padding:14px 16px;display:flex;align-items:center;gap:14px}
+.round{width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;flex:none}
+.tile .body{flex:1;min-width:0}
+.tile .title{font-size:14px;font-weight:600}
+.linkish:hover{color:var(--accent)}
+.bar{height:6px;border-radius:3px;background:#232833;overflow:hidden;margin-top:7px;position:relative}
+.bar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:3px}
+.bar.busy i{width:30%;animation:slide 1.4s ease-in-out infinite}
+@keyframes slide{0%{left:-30%}100%{left:100%}}
+.lastcard{flex:1;min-height:0;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.tail{flex:1;min-height:0;overflow:auto;font-family:var(--mono);font-size:11px;line-height:15px;color:#AEB6C3;white-space:pre;
+  background:var(--well);border:1px solid var(--cardline);border-radius:9px;padding:8px 10px}
+.bottom{height:80px;flex:none;display:flex;gap:16px;align-items:center}
+.bottom .hint{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--mute)}
+.start{width:300px;height:80px;flex:none;color:#140904;display:flex;align-items:center;justify-content:center;gap:14px;
+  border-radius:14px 14px 0 14px;clip-path:polygon(0 0,100% 0,100% 70%,92% 100%,0 100%);background:var(--accent)}
+.start:hover:not(:disabled){filter:brightness(1.08)}
+.start:disabled{background:#3A4250;color:#8A93A3}
+.start.stop{background:#232833;color:var(--text)}
+.start.stop.armed{background:var(--bad);color:#1A0606}
+.start .big{font-size:36px;line-height:34px;font-weight:700;letter-spacing:.1em}
+.start .sub{font-size:11px;font-weight:600;opacity:.66;white-space:nowrap}
+
+/* Tabs */
+.tab{height:100%;display:flex;flex-direction:column}
+.tabhead{padding:22px 28px 14px;display:flex;align-items:flex-end;gap:20px}
+.tabhead h1{margin:0;font-size:32px;line-height:34px;font-weight:700}
+.tabhead .desc{font-size:13px;color:var(--mute2);margin-top:4px}
+.search{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;width:230px;flex:none;background:var(--well);
+  border:1px solid var(--wellline);border-radius:10px;color:var(--mute)}
+.search:focus-within{border-color:#4A5262}
+.search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:13px}
+.scroll{flex:1;min-height:0;overflow:auto;padding:0 28px 24px;display:flex;flex-direction:column;gap:18px}
+section h2{margin:0 0 8px 4px}
+.row{display:flex;gap:24px;padding:13px 18px;align-items:center}
+.row+.row{border-top:1px solid var(--rowline)}
+.row.stack{flex-direction:column;align-items:stretch;gap:9px}
+.what{flex:1;min-width:0}
+.name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tag{font-size:10.5px;font-weight:600;color:var(--warn);border:1px solid #5A4318;border-radius:6px;padding:0 6px;line-height:16px}
+.tag.changed{color:#7DD3FC;border-color:#1E4A5E}
+.what .note{margin-top:3px}
+.more{font-size:12px;color:var(--mute2);text-decoration:underline dotted;text-underline-offset:2px;margin-left:4px}
+.more:hover{color:var(--text)}
+.full{font-size:12px;line-height:17px;color:var(--soft);margin-top:6px;max-width:760px}
+.ctl{flex:none;max-width:58%;display:flex;justify-content:flex-end}
+.seg{display:flex;gap:3px;padding:3px;background:var(--well);border:1px solid var(--cardline);border-radius:10px;flex-wrap:wrap;justify-content:flex-end}
+.seg button{height:30px;border-radius:7px;font-size:12px;font-weight:500;color:var(--mute2);white-space:nowrap;padding:0 11px}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:var(--picked);color:var(--pickedtext)}
+select{height:36px;min-width:240px;max-width:100%;padding:0 34px 0 12px;background:var(--well);border:1px solid var(--wellline);border-radius:9px;
+  color:var(--text);font:inherit;font-size:13px;-webkit-appearance:none;appearance:none;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239AA3B2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center;background-size:16px}
+select:hover,select:focus{border-color:#4A5262}
+.textin{height:36px;padding:0 12px;background:var(--well);border:1px solid var(--wellline);border-radius:9px;color:var(--text);
+  font:inherit;font-size:13px;width:100%}
+.textin:focus{border-color:#4A5262}
+.textin::placeholder{color:#6F7887}
+.check{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:16px}
+.check .dot{width:7px;height:7px;margin-top:4px}
+.warmgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.warm{display:flex;flex-direction:column;gap:4px;padding:12px;border-radius:12px;background:#0F1318;border:1.5px solid var(--cardline);min-width:0}
+.warm:hover{border-color:#3A4250}
+.warm.on{border-color:var(--accent)}
+.warm .n{font-size:14px;font-weight:600}
+.warm .m{font-size:11px;font-weight:600}
+.fact{font-size:13px;color:var(--soft);word-break:break-all}
+.code{font-family:var(--mono);font-size:12px;line-height:18px;color:var(--soft);background:var(--well);border:1px solid var(--cardline);
+  border-radius:9px;padding:10px 12px;word-break:break-all;white-space:pre-wrap}
+.none{padding:24px 4px}
+.headbtn{margin-left:auto}
+
+#toast{position:fixed;right:18px;top:14px;max-width:420px;display:flex;flex-direction:column;gap:8px;z-index:5}
+.toast{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:#2A1A1C;border:1px solid #5A2A2A;
+  color:#FBD5D5;font-size:12.5px;line-height:17px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+.toast .x{color:#FBD5D5;opacity:.7;flex:none;padding:0 2px}
+
+/* Memory, caches, Output, questions */
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.pane{padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.pane h2{margin:0;font-size:18px;font-weight:600;letter-spacing:.08em}
+.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;font-size:12.5px;line-height:17px}
+.facts .k{color:var(--mute)}
+.facts .v{color:var(--soft);overflow-wrap:anywhere}
+.askgb{font-size:22px;line-height:26px;font-weight:600}
+.btnrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.say{font-size:12px;line-height:16px;color:var(--soft)}
+.outbody{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:0 28px 18px}
+.outtext{flex:1;min-height:0;margin:0;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:15px;color:#C9D1DC;white-space:pre-wrap;
+  overflow-wrap:anywhere;background:var(--well);border:1px solid var(--cardline);border-radius:10px;padding:10px 12px}
+.banner{margin:0 28px 12px;padding:6px 8px 6px 12px;border-radius:10px;background:#1C1510;border:1px solid #4A3218;display:flex;gap:10px;
+  align-items:center;font-size:12.5px;color:var(--soft)}
+.primary{height:32px;padding:0 16px;border-radius:9px;background:var(--accent);color:#140904;font-size:12.5px;font-weight:600;flex:none;
+  text-align:center;white-space:nowrap}
+.primary:hover:not(:disabled){filter:brightness(1.08)}
+.primary:disabled{background:#3A4250;color:#8A93A3}
+.modal{position:fixed;inset:0;background:rgba(4,6,9,.66);display:flex;align-items:center;justify-content:center;z-index:10}
+.modal .box{width:min(560px,calc(100% - 48px));max-height:calc(100% - 48px);display:flex;flex-direction:column;gap:16px;padding:20px 22px;
+  background:var(--card);border:1px solid var(--wellline);border-radius:14px;box-shadow:0 14px 44px rgba(0,0,0,.55)}
+.modal .box.wide{width:calc(100% - 64px);height:calc(100% - 64px)}
+.modal .q{font-size:13px;line-height:19px;color:var(--soft)}
+@media (max-height:664px){.nav{height:44px}}
+</style>
+</head>
+<body>
+<div id="app"><nav id="nav"></nav><main id="main"></main></div>
+<div id="toast"></div>
+<script>
+'use strict';
+// The choices, built into the exe from `scripts\launcher.ps1 -Spec` (apps/hle-launcher/src/ui/spec.json).
+const SPEC = /*SPEC*/null;
+
+// ---------------------------------------------------------------------------------------------
+// The exe: lines of text out (`what\n<data>`), JSON objects in.
+const view = window.chrome && window.chrome.webview;
+function post(text) { if (view) view.postMessage(text); }
+
+const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
+const LEVEL = { ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--bad)' };
+const cap = t => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
+
+// ---------------------------------------------------------------------------------------------
+// The choices file, read and written as launcher.ps1's Read-Choices / Save-Choices do: the first
+// option of each choice by default, a key or value it does not offer left out (names and values
+// matched without regard to case, as PowerShell does), the old preload names taken to their new
+// ones; written whole, in the same order, CRLF.
+const OPTION_KEYS = Object.keys(SPEC.options);
+const ORDER = [...OPTION_KEYS, 'WarmPreset', ...SPEC.texts];
+const BY_LOWER = new Map(ORDER.map(k => [k.toLowerCase(), k]));
+
+function defaults() {
+  const s = {};
+  for (const k of OPTION_KEYS) s[k] = SPEC.options[k][0][0];
+  s.WarmPreset = Object.keys(SPEC.warmPresets)[0];
+  for (const k of SPEC.texts) s[k] = '';
+  return s;
+}
+
+function offered(k) {
+  if (k === 'Output' && facts && Array.isArray(facts.output)) return facts.output;
+  return SPEC.options[k];
+}
+
+function sameKey(o, v) {
+  const l = String(v).toLowerCase();
+  return Object.keys(o).find(x => x.toLowerCase() === l);
+}
+
+function parseChoices(text) {
+  const s = defaults();
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z][A-Za-z0-9]*)\s*=(.*)$/.exec(line);
+    if (!m) continue;
+    const k = BY_LOWER.get(m[1].toLowerCase());
+    if (!k) continue;
+    let v = m[2].trim();
+    if (has(SPEC.options, k)) {
+      const o = SPEC.options[k].find(x => x[0].toLowerCase() === v.toLowerCase());
+      if (!o) continue;
+      v = o[0];
+    }
+    if (k === 'WarmPreset') {
+      const old = sameKey(SPEC.renamedPresets, v);
+      if (old !== undefined) v = SPEC.renamedPresets[old];
+      const now = sameKey(SPEC.warmPresets, v);
+      if (now === undefined) continue;
+      v = now;
+    }
+    s[k] = v;
+  }
+  return s;
+}
+
+function serialize() {
+  const lines = ["# The start window's choices (hle-launcher.exe, scripts\\launcher.ps1), one NAME=value a line; an empty path is found by itself."];
+  for (const k of ORDER) lines.push(k + '=' + String(S[k] == null ? '' : S[k]).replace(/[\r\n]/g, ' '));
+  return lines.join('\r\n') + '\r\n';
+}
+
+// ---------------------------------------------------------------------------------------------
+// State
+let S = defaults();
+let init = null;          // the exe's `init`
+let facts = null;         // the last `facts` (launcher.ps1 -Facts)
+let factsError = '';      // the last `factsFailed`
+let factsAsked = false;   // facts asked and not answered yet
+let page = 'home';
+let expert = false;
+let query = '';
+let run = null;           // { preload, log, since, progress, cachesDone }
+let last = null;          // { log, tail[], code?, seconds?, preload? }
+let stopArmed = false;
+const opened = new Set(); // rows whose whole help is shown
+let saveTimer = 0, stopTimer = 0;
+let shotSent = false;
+let mem = null;           // the last `memory` (launcher.ps1 -Memory: the Memory tab, and Home's page-file line)
+let memError = '';
+let memAsked = false;
+let memSet = null;        // Set it: { busy, text, level }
+let caches = null;        // the last `caches` (launcher.ps1 -Caches: the Engine tab)
+let cachesError = '';
+let cacheSay = null;      // how Empty the caches went: { text, level }
+let emptying = false;
+let plan = null;          // the last count of what is missing (launcher.ps1 -Plan): { short, long, level }
+let planBusy = false;
+let planWanted = true;    // counted with the next facts: at the opening, after a start, after a change of what is made
+let ffxGet = null;        // Get AMD's DLLs: { busy, text, level }
+let ffxFromStart = false;
+let shortcutSay = null;   // { text, level }
+let modal = null;         // a question or a list over the page
+// The Output tab: the start's output from its file, as far as it was read (`to`).
+const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idle: false, running: false, got: false };
+
+// ---------------------------------------------------------------------------------------------
+// The tabs: which choices, in which groups ('*': Expert only).
+const TABS = {
+  home: { title: 'Home', icon: 'home' },
+  display: { title: 'Display', icon: 'display', desc: 'The console the title runs as, the picture it draws and what sits on top of it.',
+    groups: [['Console', ['Console']], ['Picture', ['Output', 'Window', 'FrameRate', 'Hdr']], ['On-screen counter', ['Counter']]] },
+  graphics: { title: 'Graphics', icon: 'graphics', desc: "AMD's FSR upscaling, frame generation and Anti-Lag 2.",
+    groups: [['AMD FidelityFX', ['Fsr', 'FrameGen']], ['Latency', ['AntiLag']]] },
+  game: { title: 'Game', icon: 'game', desc: "What plays before the menu, how you play (joypad or mouse and keyboard), the language of the engine's own menu (F10), and mods.",
+    groups: [['Opening', ['SkipMovies']], ['Controls', ['Controls', 'Prompts']], ['Language', ['Language']], ['Mods', ['Mods']]] },
+  loading: { title: 'Loading', icon: 'loading', desc: 'The pipelines the title asks for: made at its menu the first time, loaded from the cache after.',
+    groups: [['Pipelines', ['WarmPreset', '#plan', 'PipelineThreads']]] },
+  engine: { title: 'Engine', icon: 'engine', expert: true, desc: 'The build, the preset, where the threads run, what is left out, and what is measured.',
+    groups: [['Build and preset', ['Build', 'Preset']], ['Processors', ['Cores']], ['Submission', ['EmptyLists']],
+      ['Measuring', ['FrameTimes']], ['Any other setting', ['More']]] },
+  files:{ title: 'Files and logs', nav: 'Files', icon: 'files', expert: true, desc: "Where your copy, its settings and AMD's DLLs are, and what a start keeps.",
+    groups: [['Your copy', ['Exe', 'Config', 'FidelityFX', '#ffx']], ['Output', ['LogFile', '#logs', '#settings']], ['The start', ['#play', '#shortcut']]] },
+  memory: { title: 'Memory', icon: 'memory', expert: true, desc: 'The page file this PC wants, and what the starts made here measured.' },
+  output: { title: 'Output', icon: 'output', expert: true, desc: 'What the start prints, as it prints it: it has no console window of its own.' },
+};
+
+const NAMES = {
+  Console: 'Console model', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Frame rate', Hdr: 'HDR',
+  Counter: 'Counter at the start', Fsr: 'Upscaling', FrameGen: 'Frame generation', AntiLag: 'Anti-Lag 2',
+  SkipMovies: 'Opening movies', Controls: 'Controls', Prompts: 'Button icons', Language: 'Language', Mods: 'Mods', WarmPreset: 'How they are made', PipelineThreads: 'Pipeline threads',
+  Build: 'Build', Preset: 'Preset', Cores: 'Cores', EmptyLists: 'Empty lists', FrameTimes: 'Frame times',
+  More: 'More settings', Exe: 'Your copy', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's DLLs", LogFile: 'Log file',
+};
+
+function nameOf(k) {
+  if (has(SPEC.tuning, k)) return SPEC.tuning[k].name;
+  return NAMES[k] || k;
+}
+
+// The help's first sentence, without the setting names in brackets (they are in the whole text).
+function short(t) {
+  if (!t) return '';
+  t = t.replace(/\s*\(([^()]*)\)/g, (m, inner) => (/HLE_|play\.ps1|^-/.test(inner) ? '' : m));
+  const i = t.search(/\.\s/);
+  let s = i > 0 ? t.slice(0, i + 1) : t;
+  if (s.length > 170) s = s.slice(0, s.lastIndexOf(' ', 166)) + '…';
+  return s;
+}
+
+function noteOf(k) {
+  if (has(SPEC.tuning, k)) return SPEC.tuning[k].hint;
+  if (k === 'WarmPreset') return "On this engine, while the title waits at its menu: every pipeline it asks for, with a panel at the top of its picture. The next starts load them from the cache.";
+  return cap(short(SPEC.help[k]));
+}
+
+function helpOf(k) {
+  if (k === 'WarmPreset') return (SPEC.warmPresets[S.WarmPreset] || {}).help || '';
+  return SPEC.help[k] || '';
+}
+
+// What an option is called on the page.
+function optLabel(k, o) {
+  if (o[0] === 'preset' && has(SPEC.tuning, k)) {
+    const shown = facts && facts.tuneShown ? facts.tuneShown[k] : '';
+    return shown ? `Preset's (${shown})` : "Preset's";
+  }
+  return cap(o[1]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DOM
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  if (props) {
+    for (const k of Object.keys(props)) {
+      const v = props[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'style') e.style.cssText = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (k === 'value') e.value = v;
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+
+const ICONS = {
+  home: '<path d="M4 11l8-7 8 7v8a1 1 0 01-1 1h-4v-6H9v6H5a1 1 0 01-1-1z"/>',
+  display: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  graphics: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
+  game: '<path d="M6 8h12a4 4 0 014 4v2a3 3 0 01-5.4 1.8L15 14H9l-1.6 1.8A3 3 0 012 14v-2a4 4 0 014-4z"/><path d="M7.5 10.5v3M6 12h3M16 11h.01M18 13h.01"/>',
+  loading: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  engine: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  tuning: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  files: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+  memory: '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 7V4.5M11 7V4.5M15 7V4.5M19 7V4.5M7 19.5V17M11 19.5V17M15 19.5V17M19 19.5V17M7 10.5h4v3H7zM14 10.5h3v3h-3z"/>',
+  output: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12.5 15h4.5"/>',
+  log: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+};
+
+function icon(name, style) {
+  const w = document.createElement('span');
+  w.innerHTML = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"${style ? ` style="${style}"` : ''}>${ICONS[name]}</svg>`;
+  return w.firstChild;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Changes: kept 400 ms after the last one, then checked again.
+function changed() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 400);
+  render();
+}
+
+function flush() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  post('save\n' + serialize());
+  askFacts();
+}
+
+// Before Start or Preload now: a change still waiting is kept first (launcher.ps1 -Run reads the
+// file), without a check of its own beside the start.
+function keepNow() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  post('save\n' + serialize());
+}
+
+function askFacts() {
+  if (!init || !init.repo) return;
+  factsAsked = true;
+  post('facts');
+}
+
+function setChoice(k, v) {
+  if (S[k] === v) return;
+  S[k] = v;
+  if (PLAN_KEYS.has(k)) planWanted = true;
+  changed();
+}
+
+function go(p) {
+  if (!has(TABS, p)) p = 'home';
+  if (TABS[p].expert && !expert) setExpert(true);
+  const moved = page !== p;
+  if (moved) { page = p; query = ''; }
+  render();
+  const sc = document.querySelector('.scroll');
+  if (sc) sc.scrollTop = 0;
+  if (moved) pageShown(p);
+}
+
+// What a tab asks for when it is shown: the Memory tab the page file, the Engine tab the caches, the
+// Output tab the start's output (and its end).
+function pageShown(p) {
+  if (p === 'memory') askMemory();
+  if (p === 'engine') askCaches();
+  if (p === 'output') {
+    pollOutput(true);
+    requestAnimationFrame(() => { outPre.scrollTop = outPre.scrollHeight; });
+  }
+}
+
+function setExpert(on) {
+  expert = on;
+  if (!(init && init.shot)) post('view\nexpert=' + (on ? 'on' : 'off'));
+  if (!on && TABS[page].expert) page = 'home';
+}
+
+function toast(text) {
+  const box = document.getElementById('toast');
+  const t = h('div', { class: 'toast', role: 'alert' }, h('div', { style: 'flex:1;min-width:0' }, text),
+    h('button', { class: 'x', 'aria-label': 'Close', onclick: () => t.remove() }, '✕'));
+  box.append(t);
+  setTimeout(() => t.remove(), 8000);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rendering (all of it, keeping the focus, the caret and the scroll where they were)
+function render() {
+  const a = document.activeElement;
+  const id = a && a.id;
+  const sel = id && a.tagName === 'INPUT' ? [a.selectionStart, a.selectionEnd] : null;
+  const scrolls = {};
+  document.querySelectorAll('[data-scroll]').forEach(e => { scrolls[e.dataset.scroll] = e.scrollTop; });
+
+  renderNav();
+  const main = document.getElementById('main');
+  main.replaceChildren(page === 'home' ? renderHome() : renderTab(page));
+
+  document.querySelectorAll('[data-scroll]').forEach(e => {
+    if (has(scrolls, e.dataset.scroll)) e.scrollTop = scrolls[e.dataset.scroll];
+  });
+  if (id) {
+    const n = document.getElementById(id);
+    if (n) {
+      n.focus({ preventScroll: true });
+      if (sel && n.setSelectionRange) try { n.setSelectionRange(sel[0], sel[1]); } catch (e) { /* not a text field */ }
+    }
+  }
+}
+
+function renderNav() {
+  const nav = document.getElementById('nav');
+  const item = p => h('button', { class: 'nav' + (page === p ? ' on' : ''), id: 'nav-' + p, 'aria-current': page === p ? 'page' : null,
+    onclick: () => go(p) }, icon(TABS[p].icon), TABS[p].nav || TABS[p].title);
+  const basic = Object.keys(TABS).filter(p => !TABS[p].expert);
+  const more = Object.keys(TABS).filter(p => TABS[p].expert);
+  nav.replaceChildren(
+    ...basic.map(item),
+    ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'EXPERT'), ...more.map(item)] : []),
+    h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'The Engine, Files, Memory and Output tabs',
+      onclick: () => { setExpert(!expert); render(); } },
+      h('span', { class: 'sw' + (expert ? ' on' : '') }, h('i')), 'Expert'),
+    h('div', { class: 'version' }, init && init.version ? 'v' + init.version : ''));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Home
+// What Home says before a start: launcher.ps1's warnings, and the page file's when it falls short
+// (the Memory tab's).
+function homeWarnings() {
+  const w = facts && Array.isArray(facts.warnings) ? facts.warnings.slice() : [];
+  if (mem && mem.short) w.push(mem.short);
+  return w;
+}
+
+function state() {
+  const n = homeWarnings().length;
+  if (init && !init.repo) return { level: 'bad', eyebrow: 'NOT READY', head: 'Not set up' };
+  if (run) return { level: 'run', eyebrow: run.preload ? 'PRELOADING' : 'RUNNING', head: run.preload ? 'Preloading' : run.cachesDone ? 'Playing' : 'Starting' };
+  if (!facts && factsError) return { level: 'warn', eyebrow: 'COULD NOT CHECK', head: 'Not checked' };
+  if (!facts) return { level: 'wait', eyebrow: 'CHECKING', head: 'One moment' };
+  if (facts.blocked) return { level: 'bad', eyebrow: 'NOT READY', head: 'Start waits' };
+  if (n) return { level: 'warn', eyebrow: 'ALMOST READY', head: n === 1 ? 'One thing to know' : `${n} things to know` };
+  return { level: 'ok', eyebrow: 'READY TO PLAY', head: "Everything's set" };
+}
+
+const STATE_COLOR = { ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--bad)', run: 'var(--accent)', wait: 'var(--mute)' };
+
+function heroBands() {
+  const w = document.createElement('span');
+  w.innerHTML = '<svg class="bands" aria-hidden="true" viewBox="0 0 560 172" preserveAspectRatio="none"><defs><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#2B3240"/></pattern></defs>'
+    + '<polygon points="300,0 560,0 560,172 221,172" fill="#171C24"/><polygon points="300,0 560,0 560,172 221,172" fill="url(#dots)"/>'
+    + '<polygon points="150,0 172,0 93,172 71,172" fill="#1F252F"/><polygon points="215,0 290,0 211,172 136,172" fill="#FF6B2C"/>'
+    + '<polygon points="300,0 316,0 237,172 221,172" fill="#FFB547"/></svg>';
+  return w.firstChild;
+}
+
+function pcLine() {
+  if (init && !init.repo) return 'scripts\\launcher.ps1 was not found next to this program: it runs from the repository folder (target\\<build>\\hle-launcher.exe).';
+  if (!facts) return factsError ? factsError : 'Looking at this PC…';
+  const p = facts.pc || {};
+  const preset = facts.preset ? 'preset ' + facts.preset : '';
+  return [(p.cards || []).join(' + '), p.threads ? p.threads + ' threads' : '', p.ramGB ? p.ramGB + ' GB' : '', p.screen, preset].filter(Boolean).join(' · ');
+}
+
+function chips() {
+  if (!facts) return [];
+  const out = [];
+  const chip = (level, text) => h('span', { class: 'chip' }, h('span', { class: 'dot', style: 'background:' + (LEVEL[level] || 'var(--mute)') }), text);
+  const e = facts.exe || {};
+  out.push(chip(e.level, e.level === 'ok' ? 'Your copy found' : e.level === 'warn' ? 'Your copy: check it' : e.path ? 'Your copy refused' : 'No copy found'));
+  out.push(chip(facts.built ? 'ok' : 'bad', facts.built ? `Build ${facts.build} ready` : `Build ${facts.build} not built`));
+  const f = facts.ffx || {};
+  if (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) {
+    out.push(chip(f.level, f.level === 'ok' ? "AMD's DLLs signed" : f.level === 'warn' ? (f.path ? "AMD's DLLs: check them" : "No AMD's DLLs") : "AMD's DLLs refused"));
+  }
+  return out;
+}
+
+function summaryValue(k) {
+  const v = S[k];
+  if (k === 'Output') {
+    const o = offered(k).find(x => x[0] === v);
+    const m = o && /(\d+x\d+)/.exec(o[1]);
+    if (v === 'title') return "3840x2160 (title's)";
+    if (v === 'screen') return m ? m[1] + ' (screen)' : "This screen's";
+    return v;
+  }
+  if (k === 'Fsr') return v === 'auto' ? "Engine's pick" : v === 'off' ? "Title's own" : 'FSR ' + v;
+  if (k === 'Console') return v === 'series-s' ? 'Smaller (series-s)' : v === 'series-x' ? 'Full-size (series-x)' : "Preset's";
+  if (k === 'FrameRate') return v === 'title' ? "30 (title's)" : v === 'unlimited' ? 'Unlimited' : v + ' fps';
+  if (k === 'Controls') return v === 'pad' ? 'Joypad' : v === 'mnk' ? 'Mouse and keyboard' : "F10's (auto)";
+  if (k === 'Prompts') return v === 'auto' ? "F10's (auto)" : v === 'keys' ? 'Keyboard keys' : v === 'xbox' ? 'Xbox' : 'PlayStation';
+  const o = (SPEC.options[k] || []).find(x => x[0] === v);
+  return o ? cap(o[1].replace(/\s*\(.*\)$/, '')) : v;
+}
+
+// What sets each warning right, by how launcher.ps1's Get-Warnings begins it.
+function fixOf(w) {
+  const rules = [[/^Your copy/, 'files'], [/^Settings file/, 'files'], [/^No target\\/, 'repo'], [/^Agility SDK/, 'repo'],
+    [/^AMD's DLLs/, 'files'], [/^Frame generation/, 'graphics'], [/^Engine/, 'engine'], [/^Resolution/, 'display'],
+    [/^Pipelines/, 'loading'], [/^Page file/, 'memory']];
+  for (const [re, to] of rules) if (re.test(w)) return to;
+  return '';
+}
+
+function isBlocking(w) {
+  if (!facts || !facts.blocked) return false;
+  return (/^Your copy/.test(w) && facts.exe && facts.exe.level === 'bad') || /^No target\\/.test(w) || /^Settings file/.test(w);
+}
+
+function renderHome() {
+  const st = state();
+  const color = STATE_COLOR[st.level];
+  const hero = h('div', { class: 'hero' }, heroBands(),
+    h('div', { class: 'herotext' },
+      h('div', { class: 'eyebrow', style: 'color:' + color }, h('span', { class: 'dot', style: 'background:' + color }), st.eyebrow,
+        factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null),
+      h('h1', { class: 'disp' }, st.head),
+      h('div', { class: 'pcline' }, pcLine()),
+      h('div', { class: 'chips' }, chips())));
+
+  // This start
+  const items = [['Console', 'Console', 'display'], ['Resolution', 'Output', 'display'], ['Display mode', 'Window', 'display'],
+    ['Frame rate', 'FrameRate', 'display'], ['Upscaling', 'Fsr', 'graphics'], ['Frame generation', 'FrameGen', 'graphics'],
+    ['Controls', 'Controls', 'game'], ['Button icons', 'Prompts', 'game'], ['Language', 'Language', 'game']];
+  const thisStart = h('div', { class: 'card', style: 'padding:14px 16px;display:flex;flex-direction:column;gap:11px;flex:none' },
+    h('div', { class: 'cardhead' }, h('h2', { class: 'disp' }, 'This start'), h('span', { class: 'note' }, 'Click one to change it on its tab.')),
+    h('div', { class: 'summary' }, items.map(([label, k, to]) => h('button', { class: 'sum', id: 'sum-' + k, onclick: () => go(to), title: summaryValue(k) },
+      h('span', { class: 'lbl' }, label), h('span', { class: 'v' }, summaryValue(k))))));
+
+  // Before you start
+  const left = [thisStart];
+  const warnings = facts ? homeWarnings() : [];
+  if (warnings.length) {
+    const anyBad = warnings.some(isBlocking);
+    left.push(h('div', { class: 'card attention' + (anyBad ? ' bad' : '') },
+      h('div', { class: 'lbl', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, 'Before you start'),
+      h('div', { class: 'list', 'data-scroll': 'warnings' }, warnings.map((w, i) => {
+        const to = fixOf(w);
+        const btn = !to ? null : to === 'repo'
+          ? h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder')
+          : h('button', { class: 'ghost small', id: 'fix-' + i, onclick: () => go(to) }, 'Go to ' + (TABS[to].nav || TABS[to].title));
+        return h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + (isBlocking(w) ? 'var(--bad)' : 'var(--warn)') }),
+          h('span', { class: 't' }, w), btn);
+      }))));
+  } else if (factsError && facts) {
+    left.push(h('div', { class: 'card attention' }, h('div', { class: 'lbl', style: 'color:var(--warn)' }, 'Not checked again'),
+      h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), h('span', { class: 't' }, factsError))));
+  }
+
+  const home = h('div', { class: 'home' }, hero,
+    h('div', { class: 'mid' }, h('div', { class: 'col left' }, left), h('div', { class: 'col right' }, preloadCard(), lastCard())),
+    bottom());
+  return home;
+}
+
+function seconds(s) {
+  s = Math.max(0, Math.round(s));
+  if (s >= 3600) return `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min`;
+  if (s >= 60) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+  return s + ' s';
+}
+
+function clock(t) {
+  const d = new Date(t);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+function preloadCard() {
+  const p = SPEC.warmPresets[S.WarmPreset] || {};
+  const blocked = !facts || !!facts.blocked || (init && !init.repo);
+  if (run && !run.cachesDone) {
+    const g = run.progress;
+    const pct = g && g.Percent >= 0 ? g.Percent : -1;
+    return h('div', { class: 'card', style: 'padding:14px 16px;display:flex;flex-direction:column;gap:4px;flex:none' },
+      h('div', { style: 'display:flex;align-items:center;gap:12px' },
+        h('div', { class: 'round', style: 'width:34px;height:34px;background:#2A1B12;color:var(--accent)' }, icon('loading', 'width:18px;height:18px')),
+        h('div', { style: 'flex:1;min-width:0' },
+          h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, g && g.What ? g.What : run.preload ? 'Preload now' : 'Starting'),
+          h('div', { class: 'note' }, g ? (g.Status || '') : 'Starting the title: it makes the pipelines at its menu.')),
+        run.preload ? h('button', { class: 'ghost small', onclick: stopClick }, stopArmed ? 'Stop it?' : 'Stop') : null),
+      h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct }, h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
+      h('div', { class: 'note', style: 'display:flex;gap:10px;margin-top:4px' },
+        h('span', { style: 'flex:1;min-width:0' }, g && g.Operation ? g.Operation : ''),
+        g && g.Left >= 0 ? h('span', { style: 'flex:none' }, 'about ' + seconds(g.Left) + ' left') : null));
+  }
+  if (run && run.cachesDone) {
+    return h('div', { class: 'card tile', style: 'flex:none' },
+      h('div', { class: 'round', style: 'background:#15291E;color:var(--ok)' }, icon('loading')),
+      h('div', { class: 'body' }, h('div', { class: 'title' }, 'Pipelines: at the menu'),
+        h('div', { class: 'note' }, run.preload ? 'Ending…' : "The title makes those it has not got while it waits at its menu (the panel at the top of its picture shows how far), then you play. This window waits for it to end, with nothing on a timer.")));
+  }
+  const pl = planBusy ? ['Counting the pipelines in the cache…', 'var(--mute)'] : plan && plan.short ? [plan.short, LEVEL[plan.level] || 'var(--mute2)'] : null;
+  return h('div', { class: 'card tile', style: 'flex:none' },
+    h('div', { class: 'round', style: 'background:#15291E;color:var(--ok)' }, icon('loading')),
+    h('div', { class: 'body' },
+      h('button', { class: 'title linkish', onclick: () => go('loading'), title: 'More on the Loading tab' }, 'Pipelines: ' + (p.name || S.WarmPreset).toLowerCase()),
+      h('div', { class: 'note' }, cap(p.time || '')),
+      pl ? h('div', { class: 'note', id: 'plan-home', style: 'margin-top:2px;color:' + pl[1], title: plan && plan.long ? plan.long : null }, pl[0]) : null),
+    h('button', { class: 'ghost', id: 'plan-home-again', disabled: blocked || !canPlan() || planBusy, title: 'Counts the pipelines in the cache again',
+      onclick: askPlan }, 'Count again'));
+}
+
+// Why Start waits a moment: what changes what a start reads.
+function busyWhy() {
+  if (planBusy) return 'Counting the pipelines in the cache first (a moment).';
+  if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
+  if (emptying) return 'Emptying the caches…';
+  return '';
+}
+
+function lastCard() {
+  const box = h('div', { class: 'card lastcard' });
+  const head = h('div', { style: 'display:flex;align-items:center;gap:12px' },
+    h('div', { class: 'round', style: 'width:34px;height:34px;background:#1A1F27;color:var(--mute2)' }, icon('log', 'width:18px;height:18px')));
+  if (!last) {
+    head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, 'Last start'),
+      h('div', { class: 'note' }, S.LogFile === 'on' ? 'None kept yet. Each start keeps its output in the logs folder.' : 'Log file is off: a start keeps its output only until the next one.')),
+      h('button', { class: 'ghost small', onclick: () => post('open\nlogs') }, 'Logs folder'));
+    box.append(head);
+    return box;
+  }
+  let what = 'Last start';
+  let sub = (last.log || '').split(/[\\/]/).pop();
+  if (last.seconds != null) {
+    what = last.preload ? 'Preload ended' : 'Last start ended';
+    sub = `after ${seconds(last.seconds)}` + (last.code ? `, exit code ${last.code}${last.code === 1 ? ' (nothing started)' : ''}` : '');
+  }
+  head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
+    h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub)),
+    h('button', { class: 'ghost small', id: 'last-output', onclick: () => go('output') }, 'Output'),
+    h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log'));
+  box.append(head);
+  const tail = Array.isArray(last.tail) ? last.tail : [];
+  if (tail.length) box.append(h('div', { class: 'tail selectable', 'data-scroll': 'tail' }, plain(tail.slice(-8).join('\n'))));
+  return box;
+}
+
+// A log's text without its colour codes.
+function plain(t) {
+  return String(t).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+}
+
+function stopClick() {
+  if (!stopArmed) {
+    stopArmed = true;
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(() => { stopArmed = false; render(); }, 3000);
+    render();
+    return;
+  }
+  stopArmed = false;
+  clearTimeout(stopTimer);
+  post('stop');
+  render();
+}
+
+function bottom() {
+  let hint, btn, hintColor = null;
+  if (run) {
+    hint = run.preload ? 'Preload now: the caches are made without starting the title. Stop leaves the rest for the next start.'
+      : `Started at ${clock(run.since)}. Stop ends the title and everything the start started.`;
+    btn = h('button', { class: 'start stop' + (stopArmed ? ' armed' : ''), id: 'start', onclick: stopClick },
+      stopGlyph(),
+      h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
+        h('span', { class: 'big disp' }, stopArmed ? 'Sure?' : 'Stop'),
+        h('span', { class: 'sub' }, stopArmed ? 'Click again to stop it' : run.preload ? 'Preloading' : run.cachesDone ? 'The title is running' : 'Starting')));
+  } else {
+    const noRepo = init && !init.repo;
+    const blocked = facts && facts.blocked;
+    const waiting = !facts && !factsError;
+    const busy = busyWhy();
+    // AMD's DLLs got after Start offered them: how it went, until the next start.
+    const got = !busy && ffxFromStart && ffxGet && ffxGet.text ? ffxGet : null;
+    hint = noRepo ? 'Start needs the repository folder: run hle-launcher.exe from target\\<build>\\ there.'
+      : blocked ? `Start waits for ${blocked}.`
+      : busy ? busy
+      : waiting ? 'Looking at this PC and the choices first (a few seconds).'
+      : got ? got.text
+      : factsError && !facts ? 'The choices could not be checked; Start still checks them itself.'
+      : 'Opens in its own window; the first time it waits at its menu while the pipelines are made. F9 counter, F10 menu, Alt+Enter window.';
+    if (got && !noRepo && !blocked && !waiting) hintColor = LEVEL[got.level] || null;
+    const off = !!(noRepo || blocked || waiting || busy);
+    btn = h('button', { class: 'start', id: 'start', disabled: off, 'aria-label': 'Start', onclick: startClick },
+      playGlyph(),
+      h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
+        h('span', { class: 'big disp' }, 'Start'),
+        h('span', { class: 'sub' }, noRepo || blocked ? 'Not ready' : busy ? (planBusy ? 'Counting' : 'One moment') : waiting ? 'Checking'
+          : homeWarnings().length ? 'Ready, read the notes' : 'Ready')));
+  }
+  return h('div', { class: 'bottom' }, h('div', { class: 'hint', style: hintColor ? 'color:' + hintColor : null }, hint), btn);
+}
+
+// Start: with FSR picked and AMD's DLLs nowhere, they are offered once first (the title keeps its own
+// upscaler without them).
+function startClick() {
+  keepNow();
+  const f = facts && facts.ffx;
+  if (facts && ((S.Fsr !== 'off' && S.Fsr !== 'auto') || S.FrameGen !== 'off') && !(f && f.path)) {
+    ask(`FSR needs AMD's FidelityFX DLLs for PC, and none were found on this PC. Get them now from AMD's own FidelityFX SDK repository on GitHub (v2.4.0, about ${facts.ffxMB} MB)? `
+      + "Each file is checked against the bytes AMD published and AMD's signature; AMD's license comes with them. Not now: the title starts with its own upscaler.",
+    'Get them', 'Not now', () => getFfx(true), () => post('start'));
+    return;
+  }
+  post('start');
+}
+
+function playGlyph() {
+  const w = document.createElement('span');
+  w.innerHTML = '<svg viewBox="0 0 24 24" style="width:28px;height:28px" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor"/></svg>';
+  return w.firstChild;
+}
+
+function stopGlyph() {
+  const w = document.createElement('span');
+  w.innerHTML = '<svg viewBox="0 0 24 24" style="width:24px;height:24px" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>';
+  return w.firstChild;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A tab of settings
+function renderTab(p) {
+  if (p === 'memory') return tabFrame(p, null, renderMemory(), false);
+  if (p === 'output') return tabFrame(p, null, renderOutput(), false);
+  const t = TABS[p];
+  const q = query.trim().toLowerCase();
+  const groups = [];
+  for (const [gname, keys] of t.groups) {
+    const rows = [];
+    for (let k of keys) {
+      const advanced = k.endsWith('*');
+      if (advanced) k = k.slice(0, -1);
+      if (advanced && !expert) continue;
+      if (q && !matches(k, q)) continue;
+      rows.push(row(k, advanced));
+    }
+    if (rows.length) groups.push(h('section', null, h('h2', { class: 'lbl' }, gname), h('div', { class: 'card' }, rows)));
+  }
+  if (p === 'engine' && (!q || CACHE_WORDS.includes(q))) groups.push(cachesSection());
+  if (!groups.length) groups.push(h('div', { class: 'note none' }, q ? 'No setting on this tab matches that.' : 'Nothing here.'));
+
+  return tabFrame(p, null, h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups), true);
+}
+
+// A tab's head (its name, what it is, a button, the search), what a start under way says, its body.
+function tabFrame(p, extra, body, search) {
+  const t = TABS[p];
+  return h('div', { class: 'tab' },
+    h('div', { class: 'tabhead' },
+      h('div', { style: 'flex:1;min-width:0' }, h('h1', { class: 'disp' }, t.title), h('div', { class: 'desc' }, t.desc)),
+      extra,
+      search ? h('label', { class: 'search' }, icon('search', 'width:16px;height:16px'),
+        h('input', { id: 'search-' + p, 'aria-label': 'Search settings', placeholder: 'Search this tab', value: query, spellcheck: 'false',
+          oninput: e => { query = e.target.value; render(); } })) : null),
+    runBanner(),
+    body);
+}
+
+// On a tab, while a start runs: what changes count from, and the way to its output and to Stop.
+function runBanner() {
+  if (!run) return null;
+  const text = run.preload ? 'Preload now is running: the caches are made without starting the title.'
+    : run.cachesDone ? 'The title is running: what you change here counts from the next start.'
+      : 'A start is under way: what you change here counts from the next start.';
+  return h('div', { class: 'banner' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), h('span', { style: 'flex:1;min-width:0' }, text),
+    page !== 'output' ? h('button', { class: 'ghost small', onclick: () => go('output') }, 'Output') : null,
+    h('button', { class: 'ghost small', onclick: () => go('home') }, 'Home'));
+}
+
+const CACHE_WORDS = "caches cache empty the caches open the folder shaders' translations pipelines library the title's list";
+
+function matches(k, q) {
+  let text = nameOf(k) + ' ' + k + ' ' + (has(SPEC.tuning, k) ? SPEC.tuning[k].hint + ' ' : '') + (SPEC.help[k] || '');
+  if (has(SPEC.options, k)) text += ' ' + offered(k).map(o => o[1]).join(' ');
+  if (k === 'WarmPreset') text += ' ' + Object.values(SPEC.warmPresets).map(w => w.name + ' ' + w.text).join(' ');
+  if (k === '#logs') text = 'logs folder log';
+  if (k === '#settings') text = 'settings file choices launcher.ini';
+  if (k === '#play') text = 'start line play.ps1 command all settings list';
+  if (k === '#plan') text = 'pipelines in the cache count plan library made at the menu';
+  if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
+  if (k === '#shortcut') text = 'desktop shortcut lnk';
+  return text.toLowerCase().includes(q);
+}
+
+function what(k, advanced, extraNote) {
+  const help = helpOf(k);
+  const note = noteOf(k);
+  const isOpen = opened.has(k);
+  const longer = help && help !== note && help.length > note.length + 2;
+  const handSet = has(SPEC.tuning, k) && S[k] !== SPEC.options[k][0][0];
+  return h('div', { class: 'what' },
+    h('div', { class: 'name' }, nameOf(k), advanced ? h('span', { class: 'tag' }, 'Expert') : null,
+      handSet ? h('span', { class: 'tag changed' }, 'Set by hand') : null),
+    note || longer ? h('div', { class: 'note' }, note,
+      longer ? h('button', { class: 'more', id: 'more-' + k, 'aria-expanded': String(isOpen),
+        onclick: () => { if (isOpen) opened.delete(k); else opened.add(k); render(); } }, isOpen ? 'Less' : 'More') : null) : null,
+    isOpen && longer ? h('div', { class: 'full selectable' }, help) : null,
+    extraNote || null);
+}
+
+function row(k, advanced) {
+  if (k === 'WarmPreset') return warmRow(advanced);
+  if (SPEC.texts.includes(k)) return textRow(k, advanced);
+  if (k.startsWith('#')) return factRow(k);
+  const opts = offered(k);
+  const labels = opts.map(o => optLabel(k, o));
+  const total = labels.reduce((n, l) => n + l.length, 0);
+  let ctl;
+  if (opts.length <= 5 && total <= 56) {
+    ctl = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': nameOf(k) }, opts.map((o, i) =>
+      h('button', { class: S[k] === o[0] ? 'on' : null, id: `opt-${k}-${i}`, role: 'radio', 'aria-checked': String(S[k] === o[0]),
+        onclick: () => setChoice(k, o[0]) }, labels[i])));
+  } else {
+    ctl = h('select', { id: 'sel-' + k, 'aria-label': nameOf(k), onchange: e => setChoice(k, e.target.value) },
+      opts.map((o, i) => h('option', { value: o[0], selected: S[k] === o[0] }, labels[i])));
+  }
+  return h('div', { class: 'row' }, what(k, advanced), h('div', { class: 'ctl' }, ctl));
+}
+
+function warmRow(advanced) {
+  return h('div', { class: 'row stack' }, what('WarmPreset', advanced),
+    h('div', { class: 'warmgrid', role: 'radiogroup', 'aria-label': 'Preload' }, Object.entries(SPEC.warmPresets).map(([key, w]) =>
+      h('button', { class: 'warm' + (S.WarmPreset === key ? ' on' : ''), id: 'warm-' + key, role: 'radio', 'aria-checked': String(S.WarmPreset === key),
+        onclick: () => setChoice('WarmPreset', key) },
+        h('span', { class: 'n' }, w.name),
+        h('span', { class: 'm', style: 'color:' + (w.mark === 'recommended' || Object.keys(SPEC.warmPresets).length === 1 ? 'var(--ok)' : 'var(--warn)') }, cap(w.mark)),
+        h('span', { class: 'note', style: 'color:var(--mute2)' }, cap(w.time)),
+        h('span', { class: 'note' }, w.text)))));
+}
+
+const FOUND = { Exe: 'exe', Config: 'config', FidelityFX: 'ffx' };
+
+function textRow(k, advanced) {
+  const f = facts && FOUND[k] ? facts[FOUND[k]] : null;
+  let placeholder = k === 'More' ? 'NAME=value;NAME=value' : 'Found by itself';
+  if (f && f.path && !S[k]) placeholder = 'Found by itself: ' + f.path;
+  else if (FOUND[k] && facts && !S[k]) placeholder = 'Found by itself: none found; type the path';
+  const check = f ? h('div', { class: 'check' }, h('span', { class: 'dot', style: 'background:' + (LEVEL[f.level] || 'var(--mute)') }),
+    h('span', { style: 'color:' + (LEVEL[f.level] || 'var(--mute)') + ';flex:1;min-width:0' },
+      f.from && S[k] === '' ? `${f.text.replace(/\.$/, '')}; ${f.from}.` : f.text)) : null;
+  const input = h('input', { class: 'textin', id: 'text-' + k, 'aria-label': nameOf(k), placeholder, value: S[k], spellcheck: 'false',
+    style: FOUND[k] ? 'flex:1;min-width:0' : null,
+    oninput: e => { S[k] = e.target.value; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 400); },
+    onchange: () => render() });
+  // A path: Browse (Windows' own dialog, from where the current one is) and Auto (found by itself).
+  const line = !FOUND[k] ? input : h('div', { style: 'display:flex;gap:8px;align-items:center' }, input,
+    h('button', { class: 'ghost', id: 'browse-' + k, title: k === 'FidelityFX' ? 'Pick the folder with the DLLs' : 'Pick the file',
+      onclick: () => post('pick\n' + k + '\n' + (S[k] || (f && f.path) || '')) }, 'Browse'),
+    h('button', { class: 'ghost', id: 'auto-' + k, disabled: !S[k], title: 'Found by itself again', onclick: () => setChoice(k, '') }, 'Auto'));
+  return h('div', { class: 'row stack' }, what(k, advanced), line, check);
+}
+
+function factRow(k) {
+  const say = s => (s && s.text ? h('div', { class: 'say selectable', style: 'margin-top:5px;color:' + (LEVEL[s.level] || 'var(--soft)') }, s.text) : null);
+  if (k === '#play') {
+    return h('div', { class: 'row stack' },
+      h('div', { style: 'display:flex;gap:24px;align-items:center' },
+        h('div', { class: 'what' }, h('div', { class: 'name' }, 'The start line'),
+          h('div', { class: 'note' }, 'What Start runs (scripts\\play.ps1), from the choices on these tabs.')),
+        h('button', { class: 'ghost', id: 'all-settings', disabled: !init || !init.repo, title: "Every setting play.ps1 would start with (play.ps1 -List): the preset's and these",
+          onclick: () => { keepNow(); post('list'); } }, 'All settings')),
+      h('div', { class: 'code selectable' }, facts ? facts.play : 'Not checked yet.'));
+  }
+  if (k === '#plan') {
+    const isOpen = opened.has(k);
+    const text = planBusy ? 'Counting the pipelines in the cache…' : plan ? plan.short || 'Not counted.' : 'Not counted yet: it is counted when the window opens and after a start.';
+    const color = plan && !planBusy ? LEVEL[plan.level] || 'var(--soft)' : 'var(--mute)';
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'In the cache'),
+        h('div', { class: 'note' }, "The pipeline library the next start loads, its files counted (launcher.ps1 -Plan): nothing is made and the title does not start. A new driver, or a new build whose shaders changed, makes them again at the title's menu."),
+        h('div', { class: 'say', id: 'plan-text', style: 'margin-top:5px;color:' + color }, text,
+          plan && plan.long && !planBusy ? h('button', { class: 'more', id: 'more-plan', 'aria-expanded': String(isOpen),
+            onclick: () => { if (isOpen) opened.delete(k); else opened.add(k); render(); } }, isOpen ? 'Less' : 'More') : null),
+        isOpen && plan && plan.long && !planBusy ? h('div', { class: 'full selectable', style: 'white-space:pre-wrap' }, plan.long) : null),
+      h('button', { class: 'ghost', id: 'plan-again', disabled: !canPlan() || planBusy, onclick: askPlan }, 'Count again'));
+  }
+  if (k === '#ffx') {
+    const busy = !!(ffxGet && ffxGet.busy);
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, "Get AMD's DLLs"),
+        h('div', { class: 'note' }, `From AMD's own FidelityFX SDK (v2.4.0, about ${facts ? facts.ffxMB : '?'} MB), into ${facts ? facts.ffxHome : 'this PC'}: each file checked against the bytes AMD published and AMD's signature, kept only if all are right. It asks first.`),
+        say(ffxGet)),
+      h('button', { class: 'ghost', id: 'get-ffx', disabled: busy || !!run || !facts, onclick: () => getFfx(false) }, busy ? 'Getting them…' : "Get AMD's DLLs"));
+  }
+  if (k === '#shortcut') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Desktop shortcut'),
+        h('div', { class: 'note' }, 'hle-d3d12-amd.lnk on the desktop: it opens this window.'), say(shortcutSay)),
+      h('button', { class: 'ghost', id: 'make-shortcut', onclick: () => post('shortcut') }, 'Make it'));
+  }
+  const logs = k === '#logs';
+  return h('div', { class: 'row' },
+    h('div', { class: 'what' }, h('div', { class: 'name' }, logs ? 'Logs folder' : 'Choices file'),
+      h('div', { class: 'note' }, logs ? 'With Log file on, a file a start: run-<date>-<time>.log.' : "This window's choices, one NAME=value a line; scripts\\launcher.ps1 -Run starts the title with them without the window."),
+      h('div', { class: 'fact selectable', style: 'margin-top:4px' }, init ? (logs ? init.logs : init.settingsPath) : '')),
+    h('button', { class: 'ghost', onclick: () => post('open\n' + (logs ? 'logs' : 'settings')) }, logs ? 'Open logs folder' : 'Open choices file'));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Memory tab (launcher.ps1 -Memory), and Set it (scripts\pagefile.ps1 -Set)
+function askMemory() {
+  if (!init || !init.repo) return;
+  memAsked = true;
+  post('memory');
+}
+
+function renderMemory() {
+  const m = mem;
+  const fact = (k, v, color) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable', style: color ? 'color:' + color : null }, v == null || v === '' ? '-' : v)];
+  const setBusy = !!(memSet && memSet.busy);
+  const left = h('div', { class: 'card pane' },
+    h('h2', { class: 'disp' }, 'Page file'),
+    h('div', { class: 'note' }, 'Windows gives programs memory up to its commit limit: the RAM and the page files together. The title takes far more than it uses at once '
+      + '(35-44 GB at its peak, in bursts of 7 GB in 40 s), so a PC of 32 GB of RAM or less needs a page file. Too small, the layer first holds memory back '
+      + '(slower), then cuts textures, and at the limit the run ends with 0x8007000E.'),
+    m ? h('div', { class: 'facts' }, fact('RAM', m.ram), fact('Card memory', m.card), fact('Page files', m.files), fact('Commit limit', m.limit), fact('In use now', m.used))
+      : h('div', { class: 'note', style: memError ? 'color:var(--warn)' : null }, memError || 'Reading the page files and the commit…'),
+    m ? h('div', null, h('div', { class: 'lbl' }, 'Recommended for this PC'), h('div', { class: 'askgb', id: 'mem-ask', style: 'margin-top:4px' }, m.ask),
+      h('div', { class: 'note', style: 'margin-top:4px' }, m.why)) : null,
+    m ? h('div', { class: 'say', id: 'mem-now', style: 'color:' + (LEVEL[m.nowLevel] || 'var(--soft)') }, m.now) : null,
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'primary', id: 'mem-set', disabled: !m || !m.canSet || setBusy, onclick: askPageSet }, setBusy ? 'Setting it…' : 'Set it'),
+      h('button', { class: 'ghost', id: 'mem-look', disabled: memAsked || setBusy, onclick: askMemory }, memAsked ? 'Looking…' : 'Look again')),
+    memSet && memSet.text ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[memSet.level] || 'var(--soft)') }, memSet.text) : null,
+    h('div', { class: 'note' }, 'Set it runs scripts\\pagefile.ps1 -Set with these sizes: it asks first, then Windows asks for administrator rights. A larger file is '
+      + 'taken at once where Windows allows it, else at the next restart. To undo it: System > About > Advanced system settings > Performance > Settings > Advanced > Virtual memory.'));
+  const l = m && m.last;
+  const right = h('div', { class: 'card pane' },
+    h('h2', { class: 'disp' }, 'Measured in the starts made here'),
+    h('div', { class: 'note' }, "While a start of this window runs the title, the window reads the PC's commit every second: what all the programs took of the RAM and "
+      + `the page files together. Right is at least ${m ? m.margin : 6} GB left at the worst moment: from 4 GB left the layer holds memory back (slower), `
+      + 'from 1.5 GB it cuts textures, at none the run ends (0x8007000E). The most a start wanted sets the recommendation when it is more than the estimate.'),
+    h('div', { class: 'facts' }, fact('Last start', l && l.when), fact('PC at its peak', l && l.peak), fact('Least left', l && l.left, l && LEVEL[l.leftLevel]),
+      fact('The title', l && l.game), fact("The layer's words", l && l.layer, l && LEVEL[l.layerLevel])),
+    m ? h('div', { class: 'say', id: 'mem-verdict', style: 'font-size:13px;line-height:18px;color:' + (LEVEL[m.verdictLevel] || 'var(--mute2)') }, m.verdict) : null,
+    m && m.runs ? h('div', { class: 'note' }, m.runs) : null);
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-memory' }, h('div', { class: 'grid2' }, left, right));
+}
+
+function askPageSet() {
+  const m = mem;
+  if (!m || !m.canSet || !(m.pageGB > 0)) return;
+  ask(`Set the page file to ${m.pageGB} GB, up to ${m.maxGB} GB? Windows asks for administrator rights next. A larger file is taken at once where Windows allows it, else at the next restart.`,
+    'Set it', 'Not now', () => post(`pagefile\n${m.pageGB * 1024}\n${m.maxGB * 1024}`));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The caches, on the Engine tab (launcher.ps1 -Caches, -EmptyCaches)
+function askCaches() {
+  if (!init || !init.repo) return;
+  post('caches');
+}
+
+function cachesSection() {
+  const c = caches;
+  const fact = (k, v) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable' }, v)];
+  const off = !c || !c.parts || emptying || !!run || planBusy;
+  return h('section', null, h('h2', { class: 'lbl' }, 'Caches'),
+    h('div', { class: 'card pane' },
+      c ? h('div', { class: 'facts' }, fact('Folder', c.dir + (c.there ? '' : ' (not made yet)')), fact('Translations', c.shaders), fact('Pipelines', c.pipes),
+        fact("The title's list", c.book))
+        : h('div', { class: 'note', style: cachesError ? 'color:var(--warn)' : null }, cachesError || 'Looking at the caches…'),
+      h('div', { class: 'note' }, "Emptied, the shaders are translated again and the pipelines made again by themselves; the list of what the title made is kept. "
+        + "AMD's driver keeps its own cache. For a cache that went bad, or after trying settings of the shaders."),
+      h('div', { class: 'btnrow' },
+        h('button', { class: 'ghost', id: 'empty-caches', disabled: off, title: run ? 'Not while a start runs' : null, onclick: askEmpty }, emptying ? 'Emptying…' : 'Empty the caches'),
+        h('button', { class: 'ghost', id: 'open-caches', disabled: !c || !c.there, onclick: () => post('open\ncaches') }, 'Open the folder'),
+        cacheSay && cacheSay.text ? h('span', { class: 'say', style: 'color:' + (LEVEL[cacheSay.level] || 'var(--soft)') }, cacheSay.text) : null)));
+}
+
+function askEmpty() {
+  const c = caches;
+  if (!c) return;
+  ask(`Empty the caches in ${c.dir}? The shaders' translations (${c.shaders}) and the pipeline library (${c.pipes}) go. The next start translates the shaders `
+    + "again and makes the pipelines again at the title's menu (about 14 minutes on an RX 7900 XTX), from the list of those the title asked for, which is kept. AMD's driver keeps its own cache.",
+  'Empty them', 'Keep them', () => { emptying = true; cacheSay = null; render(); post('emptyCaches'); });
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pipelines the cache holds for the next start (launcher.ps1 -Plan: the library's files counted,
+// nothing run): one count at a time, never while a start runs, never for a photograph. Counted again
+// after a change of what names the cache (the settings file) or of the build.
+const PLAN_KEYS = new Set(['WarmPreset', 'Build', 'Config']);
+
+function canPlan() {
+  return !!(init && init.repo && !init.shot && !run && facts && !facts.blocked);
+}
+
+function askPlan() {
+  if (!canPlan() || planBusy) return;
+  planBusy = true;
+  render();
+  post('plan');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Get AMD's DLLs (launcher.ps1 -GetFidelityFX): asked first, unless Start just offered it.
+function getFfx(fromStart) {
+  if (ffxGet && ffxGet.busy) return;
+  const begin = () => { ffxFromStart = fromStart; post('ffx'); };
+  if (fromStart) return begin();
+  ask(`Get AMD's FidelityFX DLLs for PC from AMD's own FidelityFX SDK repository on GitHub (v2.4.0): the upscaler, frame generation, AMD's loader and AMD's license, `
+    + `about ${facts ? facts.ffxMB : '?'} MB, into ${facts ? facts.ffxHome : 'this PC'}? Each file is checked against the bytes AMD published and AMD's signature, and kept only `
+    + "if all are right. AMD's license applies to them.", 'Get them', 'Not now', begin);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Output tab: the start's output read from its file (the start under way, else the last one),
+// every half second while the tab is shown and a start runs; at most about a million characters
+// kept here (the whole output stays in its file).
+const OUT_KEEP = 1000000;
+const outPre = h('pre', { class: 'outtext selectable', id: 'outtext', 'data-scroll': 'output', 'data-cut': 'ok', tabindex: '0' });
+
+function pollOutput(now) {
+  if (page !== 'output' || out.asked || !init || !init.repo) return;
+  if (!now && (out.idle || init.shot)) return;
+  out.asked = true;
+  post('output\n' + out.to + '\n' + (out.log || ''));
+}
+
+function resetOutput(log) {
+  out.log = log;
+  out.to = 0;
+  out.len = 0;
+  out.carry = '';
+  out.skipped = 0;
+  out.idle = false;
+  outPre.textContent = '';
+}
+
+function appendOutput(text) {
+  const atEnd = outPre.scrollTop + outPre.clientHeight >= outPre.scrollHeight - 8;
+  outPre.append(text);
+  out.len += text.length;
+  if (out.len > OUT_KEEP) {
+    let keep = outPre.textContent.slice(-OUT_KEEP / 2);
+    const nl = keep.indexOf('\n');
+    if (nl >= 0) keep = keep.slice(nl + 1);
+    outPre.textContent = keep;
+    out.len = keep.length;
+    out.skipped = Math.max(out.skipped, 1);
+  }
+  if (atEnd) outPre.scrollTop = outPre.scrollHeight;
+}
+
+function onOutput(m) {
+  out.asked = false;
+  out.got = true;
+  const was = [out.log, out.running];
+  out.running = !!m.running;
+  if (!m.log) {
+    if (out.log) resetOutput(null);
+    out.idle = !m.running;
+  } else {
+    if (m.log !== out.log || m.from !== out.to) {
+      resetOutput(m.log);
+      out.skipped = m.skipped || 0;
+    }
+    out.to = m.to;
+    let text = out.carry + (m.text || '');
+    // A colour code cut at the end waits for the next read.
+    const cut = /\x1b(\[[0-9;]*)?$/.exec(text);
+    out.carry = cut ? cut[0] : '';
+    if (cut) text = text.slice(0, cut.index);
+    text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '');
+    if (text) appendOutput(text);
+    out.idle = !m.running && m.to === m.from;
+    // A whole chunk: more is waiting.
+    if (m.to - m.from >= 512 * 1024) setTimeout(() => pollOutput(true), 0);
+  }
+  if (page === 'output' && (was[0] !== out.log || was[1] !== out.running)) render();
+  shoot();
+}
+
+function renderOutput() {
+  const name = out.log ? out.log.split(/[\\/]/).pop() : '';
+  const status = !out.got ? 'Reading…'
+    : !out.log ? (run ? 'Starting…' : "No start yet: a start's output shows here as it prints it.")
+      : (out.running ? 'Live: ' : 'The last start: ') + name + (out.skipped ? ' (its beginning is in the file: Open the log)' : '');
+  return h('div', { class: 'outbody' },
+    h('div', { class: 'note', 'data-cut': 'ok', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', title: out.log || null }, status),
+    outPre,
+    h('div', { class: 'btnrow' },
+      run ? h('button', { class: 'ghost', id: 'out-stop', onclick: stopClick }, stopArmed ? 'Stop it?' : 'Stop') : null,
+      h('button', { class: 'ghost', id: 'out-open', disabled: !out.log, onclick: () => post('open\nlog') }, 'Open the log'),
+      h('button', { class: 'ghost', id: 'out-copy', disabled: !out.len, onclick: () => copyText(outPre.textContent) }, 'Copy all'),
+      h('button', { class: 'ghost', id: 'out-clear', disabled: !out.len, onclick: () => { outPre.textContent = ''; out.len = 0; render(); } }, 'Clear')));
+}
+
+setInterval(() => pollOutput(false), 500);
+
+// ---------------------------------------------------------------------------------------------
+// Questions and lists over the page, in its own colours and words; Escape or a click beside it
+// closes one without an answer.
+function ask(text, yes, no, onYes, onNo) {
+  modal = { kind: 'ask', text, yes, no, onYes, onNo };
+  renderModal();
+}
+
+function closeModal(then) {
+  modal = null;
+  renderModal();
+  if (then) then();
+}
+
+function renderModal() {
+  const old = document.getElementById('modal');
+  if (old) old.remove();
+  if (!modal) return;
+  const m = modal;
+  const box = m.kind === 'ask'
+    ? h('div', { class: 'box', role: 'alertdialog', 'aria-modal': 'true' },
+      h('div', { class: 'q selectable' }, m.text),
+      h('div', { class: 'btnrow', style: 'justify-content:flex-end' },
+        h('button', { class: 'ghost', id: 'modal-no', style: 'height:32px', onclick: () => closeModal(m.onNo) }, m.no),
+        h('button', { class: 'primary', id: 'modal-yes', onclick: () => closeModal(m.onYes) }, m.yes)))
+    : h('div', { class: 'box wide', role: 'dialog', 'aria-modal': 'true' },
+      h('div', { style: 'display:flex;align-items:center;gap:10px' },
+        h('div', { style: 'flex:1;min-width:0' }, h('h2', { class: 'disp', style: 'margin:0;font-size:18px;letter-spacing:.08em' }, m.title),
+          h('div', { class: 'note' }, m.note)),
+        h('button', { class: 'ghost', id: 'modal-copy', onclick: () => copyText(m.text) }, 'Copy all'),
+        h('button', { class: 'ghost', id: 'modal-no', onclick: () => closeModal() }, 'Close')),
+      h('pre', { class: 'outtext selectable' }, m.text));
+  const shade = h('div', { class: 'modal', id: 'modal', onclick: e => { if (e.target === shade) closeModal(); } }, box);
+  document.body.append(shade);
+  const first = document.getElementById('modal-no');
+  if (first) first.focus();
+}
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal) closeModal(); });
+
+function copyText(text) {
+  const t = h('textarea', { style: 'position:fixed;left:-9999px;top:0;opacity:0', 'aria-hidden': 'true' });
+  t.value = text;
+  document.body.append(t);
+  t.select();
+  let done = false;
+  try { done = document.execCommand('copy'); } catch (e) { done = false; }
+  t.remove();
+  if (!done && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => toast('Not copied: select the text and press Ctrl+C.'));
+  else if (!done) toast('Not copied: select the text and press Ctrl+C.');
+}
+
+// ---------------------------------------------------------------------------------------------
+// -Shot: what is out of place, for the photograph's .txt
+function report() {
+  const lines = [];
+  const W = window.innerWidth, H = window.innerHeight;
+  const label = el => {
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += '#' + el.id;
+    else if (el.className && typeof el.className === 'string') s += '.' + el.className.trim().split(/\s+/).join('.');
+    return s;
+  };
+  const text = el => el.textContent.replace(/\s+/g, ' ').trim().slice(0, 70);
+  const clipped = el => {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      const c = getComputedStyle(p);
+      if (c.overflowX !== 'visible' || c.overflowY !== 'visible') return true;
+    }
+    return false;
+  };
+  const found = [];
+  for (const el of document.querySelectorAll('#app *')) {
+    if (el.closest('[data-cut]') || el.closest('svg')) continue;
+    const c = getComputedStyle(el);
+    if (c.display === 'none' || c.visibility === 'hidden') continue;
+    const scrolls = /(auto|scroll)/.test(c.overflowX + ' ' + c.overflowY);
+    if (!scrolls && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && text(el)) found.push([el, `cut ${label(el)} ${el.scrollWidth}>${el.clientWidth}: "${text(el)}"`]);
+    else if (!scrolls && c.overflowY === 'hidden' && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1 && text(el)) found.push([el, `cut height ${label(el)} ${el.scrollHeight}>${el.clientHeight}: "${text(el)}"`]);
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && (r.right > W + 1 || r.bottom > H + 1 || r.left < -1 || r.top < -1) && !clipped(el)) {
+      found.push([el, `outside ${label(el)} ${Math.round(r.left)},${Math.round(r.top)}-${Math.round(r.right)},${Math.round(r.bottom)} of ${W}x${H}: "${text(el)}"`]);
+    }
+  }
+  // Only the innermost of a nest of cut ones.
+  for (const [el, line] of found) {
+    if (found.some(([o]) => o !== el && el.contains(o) && line.startsWith('cut'))) continue;
+    lines.push(line);
+  }
+  // Choices no tab shows.
+  const placed = new Set();
+  for (const t of Object.values(TABS)) for (const [, keys] of t.groups || []) for (const k of keys) placed.add(k.replace(/\*$/, ''));
+  const lost = ORDER.filter(k => !placed.has(k));
+  if (lost.length) lines.push('not on any tab: ' + lost.join(', '));
+  const head = `page=${page} expert=${expert} size=${W}x${H} facts=${facts ? 'ok' : factsError ? 'failed: ' + factsError : 'none'}`
+    + (facts ? ` blocked=${facts.blocked || '-'} warnings=${homeWarnings().length}` : '')
+    + ` memory=${mem ? 'ok' : memError ? 'failed: ' + memError : 'none'} caches=${caches ? 'ok' : cachesError ? 'failed: ' + cachesError : 'none'}`
+    + ` output=${outputState()}`;
+  return head + '\n' + (lines.length ? lines.slice(0, 60).join('\n') : 'nothing out of place') + '\n';
+}
+
+function outputState() {
+  if (!out.got) return 'none';
+  return out.log ? `${out.len} chars` : 'no log';
+}
+
+// The photograph, once what its tab shows is there (or after 15 s anyway).
+function shoot(force) {
+  if (shotSent || !init || !init.shot) return;
+  const ready = !init.repo || ((facts || factsError)
+    && (!['home', 'memory'].includes(page) || mem || memError)
+    && (page !== 'engine' || caches || cachesError)
+    && (page !== 'output' || out.got));
+  if (!ready && force !== true) return;
+  shotSent = true;
+  // Two frames: laid out and painted.
+  requestAnimationFrame(() => requestAnimationFrame(() => post('shown\n' + report())));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The exe's messages
+function onMessage(m) {
+  if (!m || typeof m !== 'object') return;
+  switch (m.kind) {
+    case 'init': {
+      init = m;
+      expert = /^\s*expert\s*=\s*on\s*$/im.test(m.view || '');
+      if (m.shot) {
+        expert = !!m.shot.expert;
+        const p = String(m.shot.page || 'home').toLowerCase();
+        page = has(TABS, p) ? p : 'home';
+        if (TABS[page].expert) expert = true;
+        setTimeout(() => shoot(true), 15000);
+      }
+      if (m.settings == null) {
+        S = defaults();
+        if (!m.shot) post('save\n' + serialize());
+      } else {
+        S = parseChoices(m.settings);
+      }
+      if (m.running) run = { preload: false, since: Date.now(), progress: null, cachesDone: true };
+      if (m.last) last = m.last;
+      render();
+      if (m.repo) {
+        askFacts();
+        // Home's page-file line, and the Memory tab.
+        askMemory();
+        if (page === 'engine') askCaches();
+        if (page === 'output') pollOutput(true);
+      } else {
+        shoot();
+      }
+      break;
+    }
+    case 'saved':
+      break;
+    case 'error':
+      toast(m.text || 'Something went wrong.');
+      break;
+    case 'facts': {
+      facts = m.facts || null;
+      factsError = '';
+      factsAsked = false;
+      // A resolution this screen does not offer is left at the default, as launcher.ps1 does.
+      if (facts && Array.isArray(facts.output) && !facts.output.some(o => o[0] === S.Output)) S.Output = SPEC.options.Output[0][0];
+      if (planWanted && canPlan() && !planBusy) { planWanted = false; askPlan(); }
+      render();
+      shoot();
+      break;
+    }
+    case 'factsFailed':
+      factsError = m.text || 'launcher.ps1 -Facts failed.';
+      factsAsked = false;
+      render();
+      shoot();
+      break;
+    case 'memory':
+      mem = m.memory || null;
+      memError = '';
+      memAsked = false;
+      render();
+      shoot();
+      break;
+    case 'memoryFailed':
+      memError = m.text || 'launcher.ps1 -Memory failed.';
+      memAsked = false;
+      render();
+      shoot();
+      break;
+    case 'pagefileStarted':
+      memSet = { busy: true, text: 'Setting it: Windows asks for administrator rights…', level: '' };
+      render();
+      break;
+    case 'pagefileDone': {
+      const lines = Array.isArray(m.lines) ? m.lines : [];
+      memSet = { busy: false, text: lines.length ? lines.slice(-3).join(' ') : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'warn' };
+      askMemory();
+      render();
+      break;
+    }
+    case 'caches':
+      caches = m.caches || null;
+      cachesError = '';
+      if (page === 'engine') render();
+      shoot();
+      break;
+    case 'cachesFailed':
+      cachesError = m.text || 'launcher.ps1 -Caches failed.';
+      if (page === 'engine') render();
+      shoot();
+      break;
+    case 'cachesEmptied': {
+      const r = m.result || {};
+      emptying = false;
+      if (r.caches) caches = r.caches;
+      cacheSay = r.done || null;
+      planWanted = true;
+      if (canPlan() && !planBusy) { planWanted = false; askPlan(); }
+      render();
+      break;
+    }
+    case 'plan':
+      if (m.plan) plan = m.plan;
+      planBusy = false;
+      if (planWanted && canPlan()) { planWanted = false; askPlan(); }
+      render();
+      break;
+    case 'ffxStarted':
+      ffxGet = { busy: true, text: `Getting them from AMD (${facts ? facts.ffxMB : '?'} MB)…`, level: '' };
+      render();
+      break;
+    case 'ffxStep':
+      if (ffxGet && ffxGet.busy) { ffxGet.text = m.text || ffxGet.text; render(); }
+      break;
+    case 'ffxDone': {
+      const lines = Array.isArray(m.lines) ? m.lines : [];
+      let text = lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`;
+      if (m.code === 0 && ffxFromStart) text += ' Press Start.';
+      ffxGet = { busy: false, text, level: m.code === 0 ? 'ok' : 'bad' };
+      // Looked for again: the folder they went to is the first place.
+      askFacts();
+      render();
+      break;
+    }
+    case 'picked':
+      if (has(FOUND, m.key)) setChoice(m.key, m.path || '');
+      break;
+    case 'shortcut':
+      shortcutSay = { text: m.text || '', level: m.level || '' };
+      render();
+      break;
+    case 'list':
+      modal = { kind: 'list', title: 'All settings', note: "Every setting play.ps1 would start with (play.ps1 -List): the preset's and these choices.", text: m.text || '' };
+      renderModal();
+      break;
+    case 'output':
+      onOutput(m);
+      break;
+    case 'started':
+      run = { preload: !!m.preload, log: m.log, since: Date.now(), progress: null, cachesDone: false };
+      stopArmed = false;
+      ffxFromStart = false;
+      resetOutput(m.log || null);
+      render();
+      pollOutput(true);
+      break;
+    case 'progress':
+      // Shown on Home only: the other tabs are left as they are.
+      if (run) { run.progress = m.state || null; if (page === 'home') render(); }
+      break;
+    case 'cachesDone':
+      if (run) { run.cachesDone = true; run.progress = null; render(); }
+      break;
+    case 'ended':
+      run = null;
+      stopArmed = false;
+      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload };
+      out.idle = false;
+      planWanted = true;
+      render();
+      askFacts();
+      // What the start measured, and its end on the Output tab.
+      askMemory();
+      pollOutput(true);
+      break;
+  }
+}
+
+if (view) view.addEventListener('message', e => onMessage(e.data));
+render();
+post('hello');
+</script>
+</body>
+</html>

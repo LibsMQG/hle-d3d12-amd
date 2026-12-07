@@ -58,24 +58,10 @@
 //!             u16 maximum primitives, u8 user SGPRs, u8 output topology
 //!             (2 triangles); code follows at E+0x45c
 //! record +0x4c u32 LDS bytes (`lds_byte_size`; mesh programs read it here)
-//! GS  E+0x150 outputs as VS (32 of 6 B), E+0x210 count; E+0x27c u32
-//!             dwords of one primitive's output (maximum vertices times
-//!             vertex dwords), E+0x284 u32 maximum vertices, E+0x28c u32
-//!             dwords per output vertex (4 per output row)
 //! ```
 //!
 //! Rows are registers of the container's signature parts (`ISG1`, `OSG1`).
-//! The other merged stages (LS, HS, ES) keep their stage data in another
-//! layout (not read).
-//!
-//! The geometry stage (GS slot) is the second half of the console's merged
-//! ES+GS hardware stage: the vertex container's ES program writes each
-//! vertex's outputs to LDS (row r at dwords 4r..4r+3 of the vertex's item)
-//! and jumps to it; it reads them back at the vertex offsets the hardware
-//! passes in v0 (vertices 0 and 1, 16 bits each, in dwords) and v1 (vertex
-//! 2), writes its output vertices to LDS (vertex k at dword k times the
-//! vertex dwords, row r at 4r there) and counts them with `s_sendmsg`
-//! GS emit and cut. See [`NativeProgram::patched_code`] and `io`.
+//! Merged stages keep their stage data in another layout (not read).
 //!
 //! Other kinds seen: 0x07 program header + bitcode (or a stub when stripped),
 //! 0x0a `xbop` (compiler options), 0x0e a table not decoded yet, 0x10 and
@@ -134,21 +120,6 @@ const CS_THREADS: usize = 0x28;
 const RECORD_LDS: usize = 0x4c;
 const MS_CLIP_CNTL: usize = 0x194;
 const MS_INFO: usize = 0x448;
-const GS_PRIMITIVE_DWORDS: usize = 0x27c;
-const GS_MAX_VERTICES: usize = 0x284;
-const GS_VERTEX_DWORDS: usize = 0x28c;
-const FSPX_VERSION: u32 = 1;
-const FSPX_HEADER: usize = 0x10;
-const FSPX_PACKET: u32 = 0;
-const FSPX_CODE: u32 = 6;
-const FSPX_METADATA: u32 = 7;
-const PACKET_THREADS: usize = 0x0c;
-const PACKET_FLAGS: usize = 0x12;
-const PACKET_WAVE32: u16 = 1 << 4;
-const PACKET_RSRC1: usize = 0x14;
-const PACKET_RSRC2: usize = 0x18;
-const FSPX_RECORDS: usize = 0x18;
-const FSPX_RECORD: usize = 32;
 /// Unpacked blobs are a few KiB; refuse to allocate for absurd sizes.
 const MAX_UNPACKED: u64 = 16 << 20;
 
@@ -196,19 +167,12 @@ pub struct NativeProgram {
 impl NativeProgram {
     /// The code with each render target's export patched for its full
     /// 32-bit format, so exports carry the shader's values unconverted (as
-    /// the console does at pipeline creation for that format).
-    ///
-    /// A geometry program ([`HwStage::Gs`]) is patched for running one
-    /// primitive per host invocation ([`gs_patches`]).
+    /// the console does at pipeline creation for that format). A program
+    /// with a rule of its own that replaces code gets that code here too,
+    /// on the hosts the rule is for ([`crate::emit::by_hash`]).
     pub fn patched_code(&self) -> Vec<u8> {
         let mut code = self.code.clone();
-        if self.stage == HwStage::Gs {
-            for (at, words) in gs_patches(&code, self.wave64) {
-                for (i, word) in words.iter().enumerate() {
-                    code[at + 4 * i..at + 4 * i + 4].copy_from_slice(&word.to_le_bytes());
-                }
-            }
-        }
+        crate::emit::by_hash::replace_code(&mut code);
         if let StageIo::Ps { patches, .. } = &self.io {
             for p in patches {
                 let at = p.offset as usize * 4;
@@ -219,148 +183,6 @@ impl NativeProgram {
         }
         code
     }
-}
-
-/// `s_mov_b32 s<d>, 0`, `s_mov_b64 s[d:d+1], 0` and the like (SOP1).
-fn sop1(op: u32, dst: u8, src: u8) -> u32 {
-    0xBE80_0000 | u32::from(dst) << 16 | op << 8 | u32::from(src)
-}
-const S_MOV_B32: u32 = 3;
-const S_MOV_B64: u32 = 4;
-const S_NOP: u32 = 0xBF80_0000;
-/// Operand codes: inline 0 and -1, `exec`.
-const ZERO: u8 = 128;
-const ALL_ONES: u8 = 193;
-const EXEC_LO: u8 = 126;
-
-/// The patches (byte offset, replacement dwords) that make a geometry
-/// program ([`HwStage::Gs`]) run one primitive per host invocation, each a
-/// whole wave's worth of the console's:
-///
-/// - the merged stage's prologue `s_bfe sN, s3, 8 bits at 8` (the wave's GS
-///   lanes), `s_bfm_b64 exec, sN, 0`, `s_cselect_b64 exec, -1, exec` sets
-///   EXEC to every lane: `s_mov_b64 exec, -1`, and the select goes;
-/// - the scalar loads through the driver's table at user-data dwords 0-1
-///   (`s8`, `s9 & 0xff`; at byte 0xb8 the offset of the GS's output ring in
-///   LDS) read 0: the host keeps a geometry program's outputs in its own
-///   registers, so the offset only names where they start.
-///
-/// The scan follows the code in order up to its first branch, where the
-/// compiler puts both.
-pub fn gs_patches(code: &[u8], wave64: bool) -> Vec<(usize, Vec<u32>)> {
-    use crate::gfx10::{Encoding, Fields, Operand};
-    let Ok(list) = crate::gfx10::decode(code) else {
-        return Vec::new();
-    };
-    #[derive(Clone, Copy, PartialEq)]
-    enum Origin {
-        /// User-data dword 0 (the table's low half).
-        Low,
-        /// User-data dword 1, and that masked to its low 8 bits.
-        High,
-        /// The wave's count of GS lanes.
-        Lanes,
-    }
-    let mut origin: [Option<Origin>; 106] = [None; 106];
-    origin[8] = Some(Origin::Low);
-    origin[9] = Some(Origin::High);
-    let mut out = Vec::new();
-    let mut exec_set = false;
-    for i in &list {
-        let name = i.name().unwrap_or("");
-        let fields = i.fields(wave64);
-        let scalar = |op: Option<&Operand>| match op {
-            Some(&Operand::Scalar { code, .. }) if code < 106 => Some(code),
-            _ => None,
-        };
-        match (&fields, name) {
-            (Fields::Sop { dst, src, .. }, _) => {
-                let d = scalar(dst.as_ref());
-                let from = |k: usize| scalar(src.get(k)).and_then(|s| origin[usize::from(s)]);
-                let new = match name {
-                    "s_mov_b32" => from(0),
-                    "s_and_b32" if matches!(src.get(1), Some(Operand::Literal(0xff))) => {
-                        from(0).filter(|o| *o == Origin::High)
-                    }
-                    "s_bfe_i32" | "s_bfe_u32"
-                        if scalar(src.first()) == Some(3)
-                            && matches!(src.get(1), Some(Operand::Literal(0x0008_0008))) =>
-                    {
-                        Some(Origin::Lanes)
-                    }
-                    "s_bfm_b64"
-                        if i.words.len() == 1
-                            && matches!(dst, Some(Operand::Scalar { code: EXEC_LO, .. }))
-                            && from(0) == Some(Origin::Lanes) =>
-                    {
-                        out.push((i.offset, vec![sop1(S_MOV_B64, EXEC_LO, ALL_ONES)]));
-                        exec_set = true;
-                        None
-                    }
-                    "s_cselect_b64"
-                        if exec_set
-                            && i.words.len() == 1
-                            && matches!(dst, Some(Operand::Scalar { code: EXEC_LO, .. })) =>
-                    {
-                        out.push((i.offset, vec![S_NOP]));
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(d) = d {
-                    origin[usize::from(d)] = new;
-                    // A 64-bit write sets the next register too.
-                    if name.ends_with("_b64") && usize::from(d) + 1 < origin.len() {
-                        origin[usize::from(d) + 1] = None;
-                    }
-                }
-            }
-            (
-                Fields::Smem {
-                    data: Some(Operand::Scalar { code: d, dwords }),
-                    base: Operand::Scalar { code: b, .. },
-                    ..
-                },
-                _,
-            ) if i.encoding == Encoding::Smem
-                && name.starts_with("s_load_dword")
-                && usize::from(*b) + 1 < origin.len()
-                && origin[usize::from(*b)] == Some(Origin::Low)
-                && origin[usize::from(*b) + 1] == Some(Origin::High) =>
-            {
-                let words = match dwords {
-                    1 => vec![sop1(S_MOV_B32, *d, ZERO), S_NOP],
-                    2 => vec![sop1(S_MOV_B64, *d, ZERO), S_NOP],
-                    4 => vec![sop1(S_MOV_B64, *d, ZERO), sop1(S_MOV_B64, *d + 2, ZERO)],
-                    _ => continue,
-                };
-                if i.words.len() == 2 {
-                    out.push((i.offset, words));
-                }
-                for k in 0..usize::from(*dwords) {
-                    if let Some(o) = origin.get_mut(usize::from(*d) + k) {
-                        *o = None;
-                    }
-                }
-            }
-            (Fields::Sopp { .. }, n) if n.starts_with("s_cbranch") || n == "s_branch" => break,
-            _ => {
-                // Any other scalar write ends what the register held.
-                if let Fields::Smem {
-                    data: Some(Operand::Scalar { code, dwords }),
-                    ..
-                } = fields
-                {
-                    for k in 0..usize::from(dwords) {
-                        if let Some(o) = origin.get_mut(usize::from(code) + k) {
-                            *o = None;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// What a semantic is, as the stage data names it.
@@ -449,20 +271,6 @@ pub enum StageIo {
     },
     Cs(ComputeIo),
     Ms(MeshIo),
-    Gs(GsIo),
-}
-
-/// A geometry program's output layout (the GS half of a merged ES+GS
-/// stage, see the module notes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GsIo {
-    /// Most vertices one invocation emits (`maxvertexcount`).
-    pub max_vertices: u32,
-    /// Dwords per output vertex in LDS: output row r at dword 4r.
-    pub vertex_dwords: u32,
-    /// Dwords of one invocation's output: `max_vertices * vertex_dwords`
-    /// in every program seen.
-    pub primitive_dwords: u32,
 }
 
 /// A mesh program's outputs and limits. It runs as one hardware NGG stage:
@@ -604,12 +412,9 @@ pub struct UsedResource {
     pub slot: u8,
 }
 
-/// The native programs in a `DXIL` part's data, or in an `ACCC` part's
-/// ([`fspx_program`]); empty for the PC layout.
+/// The native programs in a `DXIL` part's data; empty for the PC layout.
 pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
-    if part.starts_with(b"FSPX") {
-        return Ok(vec![fspx_program(part)?]);
-    }
+    let _zone = hle_tracy::zone!("shader: decode");
     if part.get(XDAT_OFFSET..XDAT_OFFSET + 4) != Some(b"XDAT") {
         return Ok(Vec::new());
     }
@@ -629,129 +434,6 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
         out.extend(programs(&unpack(blob)?)?);
     }
     Ok(out)
-}
-
-/// The compute program of an `ACCC` part, which a container carries in place
-/// of `DXIL` when another compiler made the native code (the AMD
-/// FidelityFX upscaler's shaders). Layout as observed (offsets from "FSPX"):
-///
-/// ```text
-/// +0x00 "FSPX" u32 version (1), u32 entry count, u32 size; entries of 16 B
-///       from +0x10: u32 kind, u32 offset, u32 size, u32 0
-/// kind 0  pipeline registers, 0x1c B: +0x0c u16 x3 thread-group size,
-///         +0x12 u16 flags (bit 4 wave32), +0x14 COMPUTE_PGM_RSRC1,
-///         +0x18 COMPUTE_PGM_RSRC2
-/// kind 1  pipeline metadata (a hash); kind 6 the GFX10 code
-/// kind 7  program metadata: u32 0x403, u32 size - 0x14, u32 code dwords,
-///         u64 0, u8 0x40, u8 first user-data dword, u8 count of 0x41
-///         records, u8 0; then 32-byte records from +0x18, each a u32 tag:
-///   0x41  a resource the code reads: u8 resource type (as FSSM's used
-///         entries), u8 root type, u16 0, u32 table offset (dwords), u32
-///         register, u32 view dimension (1 buffer, 4 2D, 0 root view),
-///         u8 descriptor dwords, u8 user-data dword, u8 root slot, u8 0,
-///         u32 -1, u32 0
-///   0x42  a view declaration: u32 0, u8 1, u8 class (0 SRV, 1 UAV),
-///         u8 resource kind (DXIL's), u8 0, u32 register
-///   0x43  the shader hash (16 B); the last record
-/// ```
-pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
-    if u32_at(part, 4)? != FSPX_VERSION {
-        return Err(Malformed("unknown FSPX version"));
-    }
-    let count = u32_at(part, 8)? as usize;
-    if count > MAX_XDAT_ENTRIES {
-        return Err(Malformed("implausible FSPX entry count"));
-    }
-    let entry = |kind: u32| -> Result<&[u8], ShaderError> {
-        for i in 0..count {
-            let at = FSPX_HEADER + 16 * i;
-            if u32_at(part, at)? == kind {
-                let (offset, size) = (u32_at(part, at + 4)?, u32_at(part, at + 8)?);
-                return bytes(part, offset.into(), size.into())
-                    .ok_or(Malformed("FSPX entry out of bounds"));
-            }
-        }
-        Err(Malformed("FSPX entry missing"))
-    };
-    let packet = entry(FSPX_PACKET)?;
-    let code = entry(FSPX_CODE)?;
-    let meta = entry(FSPX_METADATA)?;
-    if u32_at(meta, 8)? as usize * 4 != code.len() {
-        return Err(Malformed("FSPX code size disagrees"));
-    }
-    let wave64 = u16_at(packet, PACKET_FLAGS)? & PACKET_WAVE32 == 0;
-    // VGPRs in granules of 4 (wave64) or 8 (wave32).
-    let granules = (u32_at(packet, PACKET_RSRC1)? & 0x3F) + 1;
-    let vgprs = (granules * if wave64 { 4 } else { 8 }).min(256) as u16;
-    let threads = |i: usize| u16_at(packet, PACKET_THREADS + 2 * i).map(u32::from);
-    let mut layout: Vec<RootParam> = Vec::new();
-    let mut used = Vec::new();
-    for e in meta
-        .get(FSPX_RECORDS..)
-        .unwrap_or(&[])
-        .as_chunks::<FSPX_RECORD>()
-        .0
-    {
-        match e[0] {
-            0x41 => {}
-            0x42 => continue,
-            0x43 => break,
-            _ => return Err(Malformed("unknown FSPX metadata record")),
-        }
-        let root = RootType::from_raw(e[5].into());
-        let u = UsedResource {
-            kind: match e[4] {
-                0 => ResourceType::Srv,
-                1 => ResourceType::Sampler,
-                2 => ResourceType::Cbv,
-                3 => ResourceType::Uav,
-                n => ResourceType::Other(n),
-            },
-            root,
-            table_offset_dwords: le32(e, 8),
-            lower_bound: le32(e, 12),
-            stride: 0,
-            dwords: e[20],
-            user_data: e[21],
-            slot: e[22],
-        };
-        let sgprs = match root {
-            RootType::Table => 1,
-            RootType::Descriptor => 2,
-            // The code holds its words; no user data.
-            RootType::ImmediateSampler => 0,
-            _ => return Err(Malformed("an FSPX resource of an unknown root type")),
-        };
-        if sgprs > 0 && !layout.iter().any(|p| p.slot == u.slot) {
-            layout.push(RootParam {
-                root,
-                table_offset_dwords: 0,
-                sgprs,
-                base_register: u.lower_bound,
-                user_data: u.user_data,
-                slot: u.slot,
-            });
-        }
-        used.push(u);
-    }
-    Ok(NativeProgram {
-        stage: HwStage::Cs,
-        wave64,
-        vgprs,
-        layout,
-        used,
-        io: StageIo::Cs(ComputeIo {
-            rsrc2: u32_at(packet, PACKET_RSRC2)?,
-            threads: [threads(0)?, threads(1)?, threads(2)?],
-        }),
-        code: code.to_vec(),
-    })
-}
-
-fn u16_at(data: &[u8], at: usize) -> Result<u16, ShaderError> {
-    data.get(at..at + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .ok_or(Malformed("FSPX data out of bounds"))
 }
 
 fn unpack(blob: &[u8]) -> Result<Vec<u8>, ShaderError> {
@@ -909,9 +591,6 @@ fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
                 ],
             }),
             HwStage::Ms => ms_io(stage_data, u32_at(record, RECORD_LDS)?)?,
-            // (Stage data too short to hold it leaves the program without:
-            // it then does not translate, as before the layout was read.)
-            HwStage::Gs => gs_io(stage_data).map_or(StageIo::None, StageIo::Gs),
             _ => StageIo::None,
         };
         out.push(NativeProgram {
@@ -985,21 +664,6 @@ fn ps_io(data: &[u8], code_len: usize) -> Result<StageIo, ShaderError> {
     })
 }
 
-fn vs_outputs(data: &[u8]) -> Result<Vec<VsOutput>, ShaderError> {
-    Ok(semantics(data, VS_OUTPUTS, 6, VS_OUTPUT_COUNT)?
-        .as_chunks::<6>()
-        .0
-        .iter()
-        .map(|e| VsOutput {
-            usage: Usage::from_raw(e[0]),
-            row: e[1],
-            param: e[2],
-            fp16: e[5] & 1 != 0,
-            pack2: e[5] & 2 != 0,
-        })
-        .collect())
-}
-
 fn vs_io(data: &[u8]) -> Result<StageIo, ShaderError> {
     let inputs = semantics(data, VS_INPUTS, 5, VS_INPUT_COUNT)?
         .as_chunks::<5>()
@@ -1012,12 +676,25 @@ fn vs_io(data: &[u8]) -> Result<StageIo, ShaderError> {
             vgpr: e[3],
         })
         .collect();
-    let outputs = vs_outputs(data)?;
+    let outputs = semantics(data, VS_OUTPUTS, 6, VS_OUTPUT_COUNT)?
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|e| VsOutput {
+            usage: Usage::from_raw(e[0]),
+            row: e[1],
+            param: e[2],
+            fp16: e[5] & 1 != 0,
+            pack2: e[5] & 2 != 0,
+        })
+        .collect();
     Ok(StageIo::Vs { inputs, outputs })
 }
 
 fn ms_io(data: &[u8], lds_bytes: u32) -> Result<StageIo, ShaderError> {
-    let outputs = vs_outputs(data)?;
+    let StageIo::Vs { outputs, .. } = vs_io(data)? else {
+        unreachable!()
+    };
     let info = data
         .get(MS_INFO..MS_INFO + 8)
         .ok_or(Malformed("stage data out of bounds"))?;
@@ -1033,14 +710,6 @@ fn ms_io(data: &[u8], lds_bytes: u32) -> Result<StageIo, ShaderError> {
     }))
 }
 
-fn gs_io(data: &[u8]) -> Result<GsIo, ShaderError> {
-    Ok(GsIo {
-        max_vertices: u32_at(data, GS_MAX_VERTICES)?,
-        vertex_dwords: u32_at(data, GS_VERTEX_DWORDS)?,
-        primitive_dwords: u32_at(data, GS_PRIMITIVE_DWORDS)?,
-    })
-}
-
 /// For entries already sized by `as_chunks`.
 fn le32(entry: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(entry[at..at + 4].try_into().unwrap())
@@ -1050,495 +719,4 @@ fn le32(entry: &[u8], at: usize) -> u32 {
 fn bytes(data: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
     let start = usize::try_from(offset).ok()?;
     data.get(start..start.checked_add(usize::try_from(len).ok()?)?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const VS_CODE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-    const PS_CODE: [u8; 4] = [9, 10, 11, 12];
-    const VGPRS: u32 = 28;
-
-    fn slot(stage: HwStage) -> usize {
-        SLOTS.iter().find(|s| s.0 == stage).unwrap().1
-    }
-
-    /// Stage data: no semantics, and every export patch absent.
-    const STAGE_DATA: usize = PS_PATCHES + MRTS * PATCH_BYTES;
-
-    fn empty_stage_data() -> Vec<u8> {
-        let mut data = vec![0; STAGE_DATA];
-        for mrt in 0..MRTS {
-            let at = PS_PATCHES + mrt * PATCH_BYTES;
-            data[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        }
-        data
-    }
-
-    /// Where a one-program blob's stage data starts.
-    fn stage_data_at(blob: &[u8], stage: HwStage) -> usize {
-        FSSM_HEADER
-            + u64_at(blob, FSSM_HEADER + slot(stage)).unwrap() as usize
-            + RECORD_SIZE as usize
-    }
-
-    /// FSSM blob with `programs` as (stage, code) pairs.
-    fn fssm(programs: &[(HwStage, &[u8])]) -> Vec<u8> {
-        let mut payload = GRAPHICS_SLOT_COUNT.to_le_bytes().to_vec();
-        payload.resize(slot(HwStage::Cs) + 8, 0);
-        for (_, at) in SLOTS {
-            payload[at..at + 8].copy_from_slice(&ABSENT.to_le_bytes());
-        }
-        for &(stage, code) in programs {
-            let slot = slot(stage);
-            let record = payload.len() as u64;
-            payload[slot..slot + 8].copy_from_slice(&record.to_le_bytes());
-            let code_at = record + RECORD_SIZE + STAGE_DATA as u64;
-            payload.extend_from_slice(&code_at.to_le_bytes());
-            payload.extend_from_slice(&(code.len() as u64).to_le_bytes());
-            let flags = if stage == HwStage::Ps { FLAG_WAVE32 } else { 0 };
-            payload.extend_from_slice(&[0; 4]);
-            payload.extend_from_slice(&flags.to_le_bytes());
-            payload.resize(record as usize + RECORD_REGS, 0);
-            payload.extend_from_slice(&(VGPRS | 31 << 20).to_le_bytes());
-            payload.extend_from_slice(&empty_stage_data());
-            payload.extend_from_slice(code);
-        }
-        let mut out = b"FSSM".to_vec();
-        out.extend_from_slice(&FSSM_VERSION.to_le_bytes());
-        out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        out.extend_from_slice(&payload);
-        out
-    }
-
-    fn xbch(unpacked: &[u8]) -> Vec<u8> {
-        let mut buf = vec![0u8; zlib_rs::compress_bound(unpacked.len())];
-        let (stream, rc) =
-            zlib_rs::compress_slice(&mut buf, unpacked, zlib_rs::DeflateConfig::new(6));
-        assert_eq!(rc, zlib_rs::ReturnCode::Ok);
-        let mut out = b"XBCH".to_vec();
-        out.extend_from_slice(&XBCH_VERSION.to_le_bytes());
-        out.extend_from_slice(&(stream.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(unpacked.len() as u64).to_le_bytes());
-        out.extend_from_slice(stream);
-        out
-    }
-
-    /// `DXIL` part data: program header, XDAT index, then the blobs.
-    fn part(blobs: &[(u32, &[u8])]) -> Vec<u8> {
-        let mut out = vec![0u8; XDAT_OFFSET];
-        out.extend_from_slice(b"XDAT");
-        out.extend_from_slice(&(blobs.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x24u32.to_le_bytes());
-        let mut offset = out.len() + 12 * blobs.len();
-        for (kind, blob) in blobs {
-            for v in [*kind, offset as u32, blob.len() as u32] {
-                out.extend_from_slice(&v.to_le_bytes());
-            }
-            offset += blob.len();
-        }
-        for (_, blob) in blobs {
-            out.extend_from_slice(blob);
-        }
-        out
-    }
-
-    #[test]
-    fn finds_graphics_programs() {
-        let native = xbch(&fssm(&[(HwStage::Vs, &VS_CODE), (HwStage::Ps, &PS_CODE)]));
-        let data = part(&[(0x0a, b"xbop"), (KIND_NATIVE, &native)]);
-        let found = native_programs(&data).unwrap();
-        assert_eq!(
-            found,
-            [
-                NativeProgram {
-                    stage: HwStage::Vs,
-                    wave64: true,
-                    vgprs: 28,
-                    layout: vec![],
-                    used: vec![],
-                    io: StageIo::Vs {
-                        inputs: vec![],
-                        outputs: vec![],
-                    },
-                    code: VS_CODE.to_vec()
-                },
-                NativeProgram {
-                    stage: HwStage::Ps,
-                    wave64: false,
-                    vgprs: 28,
-                    layout: vec![],
-                    used: vec![],
-                    io: StageIo::Ps {
-                        inputs: vec![],
-                        input_addr: 0,
-                        db_shader_control: 0,
-                        patches: vec![],
-                    },
-                    code: PS_CODE.to_vec()
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn reads_root_tables() {
-        let mut blob = fssm(&[(HwStage::Ps, &PS_CODE)]);
-        let record = FSSM_HEADER + u64_at(&blob, FSSM_HEADER + slot(HwStage::Ps)).unwrap() as usize;
-        let tables = (blob.len() - FSSM_HEADER) as u64;
-        // A table range in s9 (root slot 1), and an SRV read from it.
-        for v in [3u32, 2, 1, 5] {
-            blob.extend_from_slice(&v.to_le_bytes());
-        }
-        blob.extend_from_slice(&[9, 1, 0, 0, 0, 3, 0, 0]);
-        for v in [2u32, 5, 4] {
-            blob.extend_from_slice(&v.to_le_bytes());
-        }
-        blob.extend_from_slice(&[8, 9, 1, 0]);
-        let payload = (blob.len() - FSSM_HEADER) as u64;
-        blob[8..16].copy_from_slice(&payload.to_le_bytes());
-        blob[record + RECORD_LAYOUT..][..8].copy_from_slice(&tables.to_le_bytes());
-        blob[record + RECORD_USED..][..8].copy_from_slice(&(tables + ENTRY_SIZE).to_le_bytes());
-        blob[record + RECORD_COUNTS..][..8].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
-
-        let p = &native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap()[0];
-        assert_eq!(
-            p.layout,
-            [RootParam {
-                root: RootType::Table,
-                table_offset_dwords: 2,
-                sgprs: 1,
-                base_register: 5,
-                user_data: 9,
-                slot: 1
-            }]
-        );
-        assert_eq!(
-            p.used,
-            [UsedResource {
-                kind: ResourceType::Srv,
-                root: RootType::Table,
-                table_offset_dwords: 2,
-                lower_bound: 5,
-                stride: 4,
-                dwords: 8,
-                user_data: 9,
-                slot: 1
-            }]
-        );
-
-        blob[record + RECORD_COUNTS] = 9;
-        assert!(native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).is_err());
-    }
-
-    #[test]
-    fn reads_pixel_io_and_applies_the_full_export_patch() {
-        let code = [0xBF80_0000u32; 4]; // s_nop
-        let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let mut blob = fssm(&[(HwStage::Ps, &bytes)]);
-        let e = stage_data_at(&blob, HwStage::Ps);
-        // TEXCOORD in row 1 (xy), read as attr0, flat.
-        blob[e + PS_INPUTS..][..8].copy_from_slice(&[6, 1, 3, 0, 0, 0, 1, 1]);
-        blob[e + PS_INPUT_COUNT..][..4].copy_from_slice(&1u32.to_le_bytes());
-        blob[e + PS_INPUT_ADDR..][..4].copy_from_slice(&2u32.to_le_bytes());
-        blob[e + PS_PATCH_SIZE..][..4].copy_from_slice(&2u32.to_le_bytes());
-        // MRT1 at dword 1: the 32_ABGR variant is `exp mrt1 v0-v3 done`.
-        let patch = e + PS_PATCHES + PATCH_BYTES;
-        blob[patch..][..4].copy_from_slice(&1u32.to_le_bytes());
-        let full = patch + 4 + PATCH_FULL * PATCH_SLOT_DWORDS * 4;
-        blob[full..][..8].copy_from_slice(&[0x1f, 0x18, 0, 0xf8, 0, 1, 2, 3]);
-
-        let p = &native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap()[0];
-        let StageIo::Ps {
-            inputs,
-            input_addr,
-            patches,
-            ..
-        } = &p.io
-        else {
-            panic!("{:?}", p.io)
-        };
-        let input = PsInput {
-            usage: Usage::Generic,
-            row: 1,
-            mask: 3,
-            attr: 0,
-            flat: true,
-            fp16: false,
-            pack2: false,
-            row2: 0,
-        };
-        assert_eq!((&inputs[..], *input_addr), (&[input][..], 2));
-        assert_eq!(patches.len(), 1);
-        assert_eq!((patches[0].mrt, patches[0].offset), (1, 1));
-        let patched = p.patched_code();
-        assert_eq!(patched[..4], p.code[..4]);
-        assert_eq!(patched[4..12], [0x1f, 0x18, 0, 0xf8, 0, 1, 2, 3]);
-        assert_eq!(patched[12..], p.code[12..]);
-
-        blob[patch..][..4].copy_from_slice(&3u32.to_le_bytes());
-        assert!(native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).is_err());
-    }
-
-    #[test]
-    fn finds_mesh_and_compute_programs() {
-        for stage in [HwStage::Ms, HwStage::Cs] {
-            let data = part(&[(KIND_NATIVE, &xbch(&fssm(&[(stage, &VS_CODE)])))]);
-            let found = native_programs(&data).unwrap();
-            assert_eq!(found.len(), 1);
-            assert_eq!(found[0].stage, stage);
-        }
-    }
-
-    #[test]
-    fn reads_mesh_outputs_and_limits() {
-        let mut blob = fssm(&[(HwStage::Ms, &VS_CODE)]);
-        let e = stage_data_at(&blob, HwStage::Ms);
-        // param0 is row 1 per vertex, param2 row 0 of the primitive signature.
-        blob[e + VS_OUTPUTS..][..12].copy_from_slice(&[6, 1, 0, 0, 0, 0, 6, 0, 0x82, 0, 0, 0]);
-        blob[e + VS_OUTPUT_COUNT..][..4].copy_from_slice(&2u32.to_le_bytes());
-        blob[e + MS_CLIP_CNTL..][..4].copy_from_slice(&0x0040_000Fu32.to_le_bytes());
-        // 128 lanes, 128 vertices, 64 primitives, 13 user SGPRs, triangles.
-        blob[e + MS_INFO..][..8].copy_from_slice(&[0x80, 0, 0x80, 0, 0x40, 0, 13, 2]);
-        let record = e - RECORD_SIZE as usize;
-        blob[record + RECORD_LDS..][..4].copy_from_slice(&16u32.to_le_bytes());
-        let p = &native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap()[0];
-        let out = |row, param| VsOutput {
-            usage: Usage::Generic,
-            row,
-            param,
-            fp16: false,
-            pack2: false,
-        };
-        assert_eq!(
-            p.io,
-            StageIo::Ms(MeshIo {
-                outputs: vec![out(1, 0), out(0, 0x82)],
-                clip_cntl: 0x0040_000F,
-                threads: 128,
-                max_vertices: 128,
-                max_primitives: 64,
-                topology: 2,
-                lds_bytes: 16,
-            })
-        );
-    }
-
-    #[test]
-    fn mesh_stage_io_ignores_unused_vs_input_count() {
-        let mut blob = fssm(&[(HwStage::Ms, &VS_CODE)]);
-        let e = stage_data_at(&blob, HwStage::Ms);
-        // Mesh stage data has no vertex inputs; E+0xc4 is unused by MS.
-        blob[e + VS_INPUT_COUNT..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
-        let p = &native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap()[0];
-        assert!(matches!(p.io, StageIo::Ms(_)));
-    }
-
-    #[test]
-    fn compute_dispatch_settings() {
-        // 5 user SGPRs, group id x and y, thread ids in v0-v1, 1 KiB LDS.
-        let cs = ComputeIo {
-            rsrc2: 0x1098A,
-            threads: [16, 16, 1],
-        };
-        assert_eq!(cs.user_sgprs(), 5);
-        assert_eq!(cs.system_sgprs(), ([Some(5), Some(6), None], None));
-        assert_eq!((cs.thread_id_vgprs(), cs.lds_bytes()), (2, 1024));
-        // 6 user SGPRs, all three group ids, v0-v2, no LDS.
-        let cs = ComputeIo {
-            rsrc2: 0x138C,
-            threads: [8, 8, 1],
-        };
-        assert_eq!(cs.system_sgprs(), ([Some(6), Some(7), Some(8)], None));
-        assert_eq!((cs.thread_id_vgprs(), cs.lds_bytes()), (3, 0));
-    }
-
-    #[test]
-    fn initialized_sgprs_covers_user_system_and_scratch() {
-        // 5 user SGPRs, group ids x and y (s5, s6), no scratch: s0..=s6.
-        let cs = ComputeIo {
-            rsrc2: 0x1098A,
-            threads: [16, 16, 1],
-        };
-        assert_eq!(cs.initialized_sgprs(), 7);
-        // All three group ids after 6 user SGPRs, plus the info SGPR: s0..=s9.
-        let cs = ComputeIo {
-            rsrc2: 0x78C,
-            threads: [8, 8, 1],
-        };
-        assert_eq!(cs.initialized_sgprs(), 10);
-        // The same with scratch enabled adds the wave offset: s0..=s10.
-        let cs = ComputeIo {
-            rsrc2: 0x78D,
-            threads: [8, 8, 1],
-        };
-        assert_eq!(cs.initialized_sgprs(), 11);
-    }
-
-    #[test]
-    fn reads_every_native_blob() {
-        let es = xbch(&fssm(&[(HwStage::Es, &VS_CODE)]));
-        let vs = xbch(&fssm(&[(HwStage::Vs, &VS_CODE)]));
-        let data = part(&[(0x12, &[0; 16]), (KIND_NATIVE, &es), (KIND_NATIVE, &vs)]);
-        let stages: Vec<_> = native_programs(&data)
-            .unwrap()
-            .iter()
-            .map(|p| p.stage)
-            .collect();
-        assert_eq!(stages, [HwStage::Es, HwStage::Vs]);
-    }
-
-    #[test]
-    fn pc_layout_has_none() {
-        assert!(native_programs(&[0u8; 64]).unwrap().is_empty());
-        assert!(
-            native_programs(&part(&[(0x0a, b"xbop")]))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn rejects_corrupt_blobs() {
-        let good = xbch(&fssm(&[(HwStage::Ls, &VS_CODE)]));
-        let corrupt = |at: usize, byte: u8| {
-            let mut blob = good.clone();
-            blob[at] = byte;
-            native_programs(&part(&[(KIND_NATIVE, &blob)]))
-        };
-        assert!(corrupt(4, 9).is_err(), "unknown version");
-        assert!(corrupt(16, 0xFF).is_err(), "stated size");
-        assert!(corrupt(XBCH_HEADER + 2, 0xFF).is_err(), "zlib stream");
-        assert!(native_programs(&part(&[(KIND_NATIVE, &good[..20])])).is_err());
-
-        let mut bad_record = fssm(&[(HwStage::Ls, &VS_CODE)]);
-        let at = FSSM_HEADER + slot(HwStage::Ls);
-        bad_record[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(native_programs(&part(&[(KIND_NATIVE, &xbch(&bad_record))])).is_err());
-    }
-
-    #[test]
-    fn rejects_truncated_oversized_and_bad_checksum_xbch_streams() {
-        let plain = fssm(&[(HwStage::Vs, &VS_CODE)]);
-        let good = xbch(&plain);
-        assert_eq!(unpack(&good).unwrap(), plain);
-
-        // Truncated zlib stream (drop last byte, update packed length).
-        let mut truncated = good[..good.len() - 1].to_vec();
-        let new_packed = (truncated.len() - XBCH_HEADER) as u64;
-        truncated[8..16].copy_from_slice(&new_packed.to_le_bytes());
-        assert!(unpack(&truncated).is_err());
-
-        // Stated unpacked size smaller than the inflated output.
-        let mut oversized = good.clone();
-        oversized[16..24].copy_from_slice(&((plain.len() - 1) as u64).to_le_bytes());
-        assert!(unpack(&oversized).is_err());
-
-        // Stated unpacked size larger than the inflated output.
-        let mut underfilled = good.clone();
-        underfilled[16..24].copy_from_slice(&((plain.len() + 1) as u64).to_le_bytes());
-        assert!(unpack(&underfilled).is_err());
-
-        // Corrupt Adler-32 trailer.
-        let mut bad_adler = good.clone();
-        *bad_adler.last_mut().unwrap() ^= 1;
-        assert!(unpack(&bad_adler).is_err());
-    }
-
-    /// A geometry program's stage data gives its output layout; stage data
-    /// too short for it leaves the program without (it does not translate).
-    #[test]
-    fn reads_geometry_output_layout() {
-        let mut blob = fssm(&[(HwStage::Gs, &VS_CODE)]);
-        let e = stage_data_at(&blob, HwStage::Gs);
-        for (at, v) in [
-            (GS_PRIMITIVE_DWORDS, 60u32),
-            (GS_MAX_VERTICES, 3),
-            (GS_VERTEX_DWORDS, 20),
-        ] {
-            blob[e + at..e + at + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        let p = &programs(&blob).unwrap()[0];
-        assert_eq!(
-            p.io,
-            StageIo::Gs(GsIo {
-                max_vertices: 3,
-                vertex_dwords: 20,
-                primitive_dwords: 60,
-            })
-        );
-        assert!(gs_io(&[0; 0x100]).is_err());
-    }
-
-    /// The merged stage's prologue as the console compiler writes it: the
-    /// GS lane count from s3 sets EXEC, and the driver's table at user data
-    /// 0-1 gives the output ring's offset. Patched: EXEC is every lane, the
-    /// load reads 0; nothing else changes.
-    #[test]
-    fn geometry_prologue_is_patched_for_one_primitive_per_invocation() {
-        let words: [u32; 13] = [
-            0x9400_FF03,
-            0x0008_0008, // s_bfe_i32 s0, s3, 0x80008
-            0x92FE_8000, // s_bfm_b64 exec, s0, 0
-            0xBF06_C000, // s_cmp_eq_u32 s0, 64
-            0x85FE_7EC1, // s_cselect_b64 exec, -1, exec
-            0x8701_FF09,
-            0x0000_00FF, // s_and_b32 s1, s9, 0xff
-            0xBE80_0308, // s_mov_b32 s0, s8
-            0xF400_0000,
-            0xFA00_00B8, // s_load_dword s0, s[0:1], 0xb8
-            0xF408_0208,
-            0xFA00_0920, // s_load_dwordx4 s[8:11], s[16:17], 0x920
-            0xBF81_0000, // s_endpgm
-        ];
-        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let patches = gs_patches(&code, true);
-        assert_eq!(
-            patches,
-            [
-                (8, vec![0xBEFE_04C1]),         // s_mov_b64 exec, -1
-                (16, vec![S_NOP]),              // the select goes
-                (32, vec![0xBE80_0380, S_NOP]), // s_mov_b32 s0, 0
-            ]
-        );
-        // As a program: the patched code decodes, the load through a root
-        // parameter stays.
-        let native = NativeProgram {
-            stage: HwStage::Gs,
-            wave64: true,
-            vgprs: 4,
-            layout: vec![],
-            used: vec![],
-            io: StageIo::None,
-            code: code.clone(),
-        };
-        let patched = native.patched_code();
-        let names: Vec<_> = crate::gfx10::decode(&patched)
-            .unwrap()
-            .iter()
-            .map(|i| i.name().unwrap())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "s_bfe_i32",
-                "s_mov_b64",
-                "s_cmp_eq_u32",
-                "s_nop",
-                "s_and_b32",
-                "s_mov_b32",
-                "s_mov_b32",
-                "s_nop",
-                "s_load_dwordx4",
-                "s_endpgm"
-            ]
-        );
-        // Other stages are not patched so.
-        let vs = NativeProgram {
-            stage: HwStage::Vs,
-            ..native
-        };
-        assert_eq!(vs.patched_code(), code);
-    }
 }

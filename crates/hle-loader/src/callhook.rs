@@ -1,3 +1,6 @@
+//! Ported from another GPL-3.0 tree for the native mouse camera
+//! (`hle_system::mousehook`). Unchanged but for this note.
+//!
 //! Small hooks in the title's code: a `call rel32` redirected to a thunk
 //! (call-site redirect), or a function entry turned into a jump to one
 //! (entry hook). Same mechanism as the static TLS redirect (`crate::tls`):
@@ -103,6 +106,10 @@ fn place(near_to: usize, code: &[u8]) -> Result<usize> {
     if unsafe { VirtualProtect(page as _, 4096, PAGE_EXECUTE_READ, &mut old) } == 0 {
         bail!("VirtualProtect(hook thunk) failed: {}", std::io::Error::last_os_error());
     }
+    // The page now contains executable code; make the generated thunk visible to the CPU.
+    unsafe {
+        FlushInstructionCache(GetCurrentProcess(), page as _, code.len());
+    }
     Ok(page as usize)
 }
 
@@ -178,35 +185,6 @@ pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Resul
     unsafe { write_code(entry, &jump) }
 }
 
-/// Turns the function entry at `entry`, whose first bytes must be
-/// `expected` (at least 5), into a jump to `with`, a function of ours that
-/// takes its place: the title's calls run ours, which returns to their
-/// callers. Nothing of the title's function runs any more unless ours calls
-/// on to code of the title. Refuses (and changes nothing) if the bytes
-/// differ.
-///
-/// # Safety
-/// `entry` is mapped title code that no thread runs yet, no code jumps into
-/// its first 5 bytes, and `with` has the function's calling convention.
-pub unsafe fn replace_entry(entry: usize, expected: &[u8], with: usize) -> Result<()> {
-    if expected.len() < 5 {
-        bail!("{} bytes have no room for a jump", expected.len());
-    }
-    // SAFETY: the caller's mapped code.
-    let found = unsafe { std::slice::from_raw_parts(entry as *const u8, expected.len()) };
-    if found != expected {
-        bail!("bytes at {entry:#x} are {found:02x?}, expected {expected:02x?}");
-    }
-    // jmp [rip]; with
-    let mut far = vec![0xFF, 0x25, 0, 0, 0, 0];
-    far.extend((with as u64).to_le_bytes());
-    let thunk = place(entry, &far)?;
-    let mut jump = vec![0xE9];
-    jump.extend(rel32(entry + 5, thunk)?);
-    // SAFETY: the caller's promise.
-    unsafe { write_code(entry, &jump) }
-}
-
 /// Writes `new` over the code at `at` if the bytes there are `expected`
 /// (refuses, changing nothing, otherwise; the error names what is there).
 ///
@@ -248,9 +226,7 @@ mod tests {
     use std::sync::Mutex;
 
     static SEEN: Mutex<Vec<Regs>> = Mutex::new(Vec::new());
-    /// The tests that call through a hook share `SEEN`: run in parallel, one
-    /// test's calls landed in the other's (an entry hook saw (1, 2)).
-    static ONE: Mutex<()> = Mutex::new(());
+    static ENTRY_SEEN: Mutex<Vec<Regs>> = Mutex::new(Vec::new());
     static RETURNED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
     static STUB: AtomicUsize = AtomicUsize::new(0);
 
@@ -271,7 +247,7 @@ mod tests {
     unsafe extern "C" fn take_return(regs: *mut Regs) {
         // SAFETY: the thunk's saved registers.
         let r = unsafe { &mut *regs };
-        SEEN.lock().unwrap().push(*r);
+        ENTRY_SEEN.lock().unwrap().push(*r);
         RETURNS.with(|s| s.borrow_mut().push(r.ret));
         r.ret = STUB.load(Ordering::Relaxed) as u64;
     }
@@ -309,7 +285,6 @@ mod tests {
 
     #[test]
     fn a_redirected_call_runs_the_routine_then_the_target_with_the_same_registers() {
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let t = target as *const () as usize;
         // sub rsp,0x28; call target; add rsp,0x28; ret
         let mut code = vec![0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3];
@@ -321,6 +296,7 @@ mod tests {
         // SAFETY: our page.
         unsafe { VirtualProtect(probe as _, 4096, PAGE_EXECUTE_READ, &mut old) };
         let site = probe + 4;
+        // SAFETY: our executable page with that four-argument Win64 routine.
         let f: extern "C" fn(u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(probe) };
         // Wrong target: refused, nothing changed.
         // SAFETY: our page, not running.
@@ -337,30 +313,8 @@ mod tests {
         assert_eq!((seen[1].rcx, seen[1].r9), (5, 8));
     }
 
-    extern "C" fn replacement(a: u64, b: u64) -> u64 {
-        a * 10 + b
-    }
-
-    #[test]
-    fn a_replaced_entry_runs_our_function() {
-        // lea rax,[rcx+rdx]; ret; padding
-        let code = [0x48, 0x8D, 0x04, 0x11, 0xC3, 0xCC, 0xCC, 0xCC];
-        let entry = code_page(replacement as *const () as usize, &code);
-        let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(entry) };
-        assert_eq!(f(4, 2), 6);
-        // Other bytes: refused, nothing changed.
-        // SAFETY: our page, not running.
-        assert!(unsafe { replace_entry(entry, &[0x48, 0x8D, 0x04, 0x11, 0xC2], replacement as *const () as usize) }.is_err());
-        assert_eq!(f(4, 2), 6);
-        // SAFETY: our page, not running.
-        unsafe { replace_entry(entry, &code[..5], replacement as *const () as usize) }.unwrap();
-        assert_eq!(f(4, 2), 42);
-        assert_eq!(f(7, 1), 71);
-    }
-
     #[test]
     fn an_entry_hook_sees_the_arguments_and_the_return() {
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         // push rsi; push rdi; push rbx; sub rsp,0x20 | lea rax,[rcx+rdx] |
         // add rsp,0x20; pop rbx; pop rdi; pop rsi; ret
         let prologue = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
@@ -374,12 +328,13 @@ mod tests {
         assert_eq!(unsafe { std::slice::from_raw_parts(entry as *const u8, 7) }, &prologue);
         // SAFETY: our page, not running.
         unsafe { hook_entry(entry, &prologue, take_return) }.unwrap();
+        // SAFETY: our executable page with that two-argument Win64 routine.
         let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(entry) };
-        SEEN.lock().unwrap().clear();
+        ENTRY_SEEN.lock().unwrap().clear();
         RETURNED.lock().unwrap().clear();
         assert_eq!(f(40, 2), 42);
         assert_eq!(f(7, 8), 15);
-        let seen = SEEN.lock().unwrap().clone();
+        let seen = ENTRY_SEEN.lock().unwrap().clone();
         assert_eq!((seen[0].rcx, seen[0].rdx), (40, 2));
         let back = RETURNED.lock().unwrap().clone();
         assert_eq!(back.iter().map(|b| b.0).collect::<Vec<_>>(), [42, 15]);

@@ -84,7 +84,7 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
-    tracing::info!(
+    tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),
         preferred = format_args!("{:#x}", loaded.info.image_base),
         path = %loaded.path.display(),
@@ -146,39 +146,17 @@ fn map_dll(
     seen: &mut HashSet<String>,
     loaded: &mut Vec<(String, LoadedImage)>,
 ) -> Result<()> {
-    let key = name.to_ascii_lowercase();
-    if !seen.insert(key.clone()) || !wanted(&key) {
+    let name = name.to_ascii_lowercase();
+    let path = dirs.0.join(&name);
+    if !seen.insert(name.clone()) || !wanted(&name) || !path.is_file() {
         return Ok(());
     }
-    let Some(path) = file_in(dirs.0, name) else {
-        return Ok(());
-    };
     let original = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let prepared = prepare(&original).with_context(|| format!("preparing {}", path.display()))?;
     let image = load(&prepared, dirs.1).with_context(|| format!("loading {}", path.display()))?;
     map_imports(&image.info, dirs, wanted, seen, loaded)?;
-    loaded.push((key, image));
+    loaded.push((name, image));
     Ok(())
-}
-
-/// The file `name` in `dir`, its case ignored as the Windows loader ignores
-/// it. A folder can be case-sensitive (WSL makes the folders it creates
-/// so), where joining the name finds only that exact spelling.
-fn file_in(dir: &Path, name: &str) -> Option<PathBuf> {
-    let exact = dir.join(name);
-    if exact.is_file() {
-        return Some(exact);
-    }
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .find(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-        })
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
 }
 
 /// Resolves through `inner`, then through the exports of the title's DLLs.
@@ -205,8 +183,13 @@ impl ImportResolver for WithTitleDlls<'_> {
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
-    crate::publish::write_if_changed(path, bytes)
-        .with_context(|| format!("publishing {}", path.display()))
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        return Ok(());
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
+    Ok(())
 }
 
 impl LoadedImage {
@@ -292,13 +275,96 @@ impl LoadedImage {
         }
 
         self.write_slots(&slots)?;
-        tracing::info!(
-            hle = report.hle,
-            host = report.host,
-            missing = report.missing.len(),
-            "imports bound"
-        );
         Ok(report)
+    }
+
+    /// The IAT slot (RVA) of the import of a DLL whose name holds `dll`
+    /// (any case) and whose symbol name holds `symbol`, and the address it
+    /// was bound to; None if the image has no such import.
+    pub fn bound_import(&self, dll: &str, symbol: &str) -> Option<(u32, usize)> {
+        let dll = dll.to_ascii_lowercase();
+        let entry = self
+            .info
+            .imports
+            .iter()
+            .filter(|m| m.dll.to_ascii_lowercase().contains(&dll))
+            .flat_map(|m| &m.entries)
+            .find(|e| matches!(&e.symbol, ImportSymbol::Name { name, .. } if name.contains(symbol)))?;
+        let slot = (self.base() + entry.iat_slot_rva as usize) as *const u64;
+        // SAFETY: the parser only yields slots inside the image, which are
+        // readable once mapped.
+        Some((entry.iat_slot_rva, unsafe { slot.read_volatile() } as usize))
+    }
+
+    /// Puts `hook` in the IAT slot [`Self::bound_import`] finds, once
+    /// imports are bound; returns what the slot held (the function to call
+    /// on). None if the image has no such import. The title must not run
+    /// yet.
+    pub fn hook_import(&self, dll: &str, symbol: &str, hook: usize) -> Result<Option<usize>> {
+        let Some((rva, original)) = self.bound_import(dll, symbol) else {
+            return Ok(None);
+        };
+        self.write_slots(&[(rva, hook)])?;
+        Ok(Some(original))
+    }
+
+    fn in_code(&self, rva: u32, len: u32) -> Option<bool> {
+        const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+        let end = rva.checked_add(len)?;
+        self.info
+            .sections
+            .iter()
+            .find(|section| {
+                let section_end = section.rva.checked_add(section.virtual_size);
+                rva >= section.rva && section_end.is_some_and(|section_end| end <= section_end)
+            })
+            .map(|section| section.characteristics & SCN_MEM_EXECUTE != 0)
+    }
+
+    fn pointer_slot(&self, rva: u32) -> Result<*mut usize, SlotError> {
+        if !rva
+            .checked_add(8)
+            .is_some_and(|end| end <= self.info.size_of_image)
+        {
+            return Err(SlotError::OutsideImage { rva });
+        }
+        if !rva.is_multiple_of(8) {
+            return Err(SlotError::Misaligned { rva });
+        }
+        if self.in_code(rva, 8) != Some(false) {
+            return Err(SlotError::NotData { rva });
+        }
+        Ok((self.base() + rva as usize) as *mut usize)
+    }
+
+    /// The address of the code at `rva`, in a code section.
+    pub fn code_address(&self, rva: u32) -> Result<usize, SlotError> {
+        if rva >= self.info.size_of_image {
+            return Err(SlotError::OutsideImage { rva });
+        }
+        if self.in_code(rva, 1) != Some(true) {
+            return Err(SlotError::NotCode { rva });
+        }
+        Ok(self.base() + rva as usize)
+    }
+
+    /// The pointer in the slot at `rva`, read before a hook is placed there.
+    ///
+    /// # Safety
+    /// No title thread runs yet, and the slot's page is readable.
+    pub unsafe fn read_pointer(&self, rva: u32) -> Result<usize, SlotError> {
+        let slot = self.pointer_slot(rva)?;
+        Ok(unsafe { slot.read_volatile() })
+    }
+
+    /// Puts `pointer` in the slot at `rva`, for a hook placed before the
+    /// title runs.
+    ///
+    /// # Safety
+    /// No title thread runs yet.
+    pub unsafe fn write_pointer(&self, rva: u32, pointer: usize) -> Result<(), SlotError> {
+        let slot = self.pointer_slot(rva)?;
+        unsafe { write_slot(slot, rva, pointer) }
     }
 
     /// Protects and restores each slot on its own: import tables can sit in
@@ -401,13 +467,15 @@ impl LoadedImage {
     /// Starts the title: on a new thread with the stack size from the image
     /// header, attaches `dlls` in order (see [`Self::attach`]), runs the
     /// image's TLS callbacks (`DLL_PROCESS_ATTACH`), then its original entry
-    /// point. Returns the thread so the caller can join it.
+    /// point. `on_start` runs first on that thread, before any title code.
+    /// Returns the thread so the caller can join it.
     ///
     /// # Safety
     /// Runs title code. Imports of the image and of `dlls` must be bound.
     pub unsafe fn spawn_main(
         self: Arc<Self>,
         dlls: Vec<(String, LoadedImage)>,
+        on_start: fn(),
     ) -> Result<std::thread::JoinHandle<Result<u32>>> {
         if self.info.entry_rva == 0 {
             bail!("image has no entry point");
@@ -419,6 +487,9 @@ impl LoadedImage {
             .name("title-main".into())
             .stack_size(stack)
             .spawn(move || {
+                on_start();
+                #[cfg(feature = "diagnostics")]
+                crate::tls_watch::arm_this_thread();
                 for (name, dll) in &dlls {
                     // SAFETY: forwarded from the caller of `spawn_main`.
                     unsafe { dll.attach() }.with_context(|| format!("attaching {name}"))?;
@@ -446,4 +517,33 @@ impl LoadedImage {
         // SAFETY: guaranteed by the caller.
         unsafe { FreeLibrary(self.module) };
     }
+}
+
+/// Why an address in an image could not be used for a hook.
+#[derive(Debug, thiserror::Error)]
+pub enum SlotError {
+    #[error("{rva:#x} is outside the image")]
+    OutsideImage { rva: u32 },
+    #[error("the pointer slot at {rva:#x} is not 8-byte aligned")]
+    Misaligned { rva: u32 },
+    #[error("the pointer slot at {rva:#x} is not in a data section")]
+    NotData { rva: u32 },
+    #[error("{rva:#x} is not in a code section")]
+    NotCode { rva: u32 },
+    #[error("the page of the slot at {rva:#x} could not be made writable: {error}")]
+    Unwritable { rva: u32, error: std::io::Error },
+}
+
+unsafe fn write_slot(slot: *mut usize, rva: u32, value: usize) -> Result<(), SlotError> {
+    let mut old = 0;
+    if unsafe { VirtualProtect(slot as *const c_void, 8, PAGE_READWRITE, &mut old) } == 0 {
+        return Err(SlotError::Unwritable {
+            rva,
+            error: std::io::Error::last_os_error(),
+        });
+    }
+    unsafe { slot.write_volatile(value) };
+    let mut ignored = 0;
+    unsafe { VirtualProtect(slot as *const c_void, 8, old, &mut ignored) };
+    Ok(())
 }
