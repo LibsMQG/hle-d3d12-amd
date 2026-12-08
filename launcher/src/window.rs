@@ -737,12 +737,12 @@ fn on_message(text: &str) {
             }
         }
         // The Saves tab: `saves\n<Extra settings>\n<settings file>`, `savesBackup\n<data>\n<title>`,
-        // `savesCopy\n<from>\n<data>\n<title>`, `savesOpen\n<folder>`.
+        // `savesCopy\n<from>\n<data>\n<title>`, `savesRestore\n<backup>\n<data>\n<title>`, `savesOpen\n<folder>`.
         "saves" => {
             let (more, config) = rest.split_once('\n').unwrap_or((rest, ""));
             saves_job(more.to_string(), config.trim().to_string(), None);
         }
-        "savesBackup" | "savesCopy" => saves_change(what, rest),
+        "savesBackup" | "savesCopy" | "savesRestore" => saves_change(what, rest),
         "savesOpen" => saves_open(rest.trim()),
         "setupOpen" => later(Later::Installed { dir: setup_dir() }),
         // Uninstall (the page asked first): not while the game runs, only for a ready-made copy.
@@ -1243,7 +1243,8 @@ fn saves_job(more: String, config: String, said: Option<(String, &'static str)>)
             .or_else(|| others.first().map(|p| p.title.clone()))
             .unwrap_or_default();
         let mine = crate::saves::read_place(&data, &title);
-        let mut j = crate::saves::json(&mine, from, &others, &backups);
+        let last = crate::saves::last_backup(&backups, &title);
+        let mut j = crate::saves::json(&mine, from, &others, &backups, last.as_ref());
         if let Some((text, level)) = said {
             j.pop();
             j.push_str(&format!(r#","said":{{"text":{},"level":{}}}}}"#, json_str(&text), json_str(level)));
@@ -1252,7 +1253,8 @@ fn saves_job(more: String, config: String, said: Option<(String, &'static str)>)
     });
 }
 
-/// Back up now, or Copy into mine: never while a start runs (the game writes its saves).
+/// Back up now, Copy into mine, or Restore the last backup: never while a start runs (the game writes
+/// its saves).
 fn saves_change(what: &str, rest: &str) {
     if lock(&RUN).pid != 0 {
         return send(error("Not while the game runs: it writes its saves. Close it first."));
@@ -1266,11 +1268,24 @@ fn saves_change(what: &str, rest: &str) {
             Ok(d) => (format!("Backed up in {}.", d.display()), "ok"),
             Err(e) => (format!("Not backed up: {e}"), "bad"),
         },
-        ("savesCopy", [from, data, title]) => match crate::saves::copy_in(Path::new(from), Path::new(data), title, &backups, &stamp) {
-            Ok(Some(d)) => (format!("Copied in. What was there is backed up in {}.", d.display()), "ok"),
-            Ok(None) => ("Copied in.".to_string(), "ok"),
-            Err(e) => (format!("Not copied: {e}"), "bad"),
-        },
+        ("savesCopy", [from, data, title]) => {
+            match crate::saves::copy_in(Path::new(from), Path::new(data), title, &backups, &format!("{stamp}-before-copy")) {
+                Ok(Some(d)) => (format!("Copied in. What was there is backed up in {}.", d.display()), "ok"),
+                Ok(None) => ("Copied in.".to_string(), "ok"),
+                Err(e) => (format!("Not copied: {e}"), "bad"),
+            }
+        }
+        ("savesRestore", [backup, data, title]) => {
+            use crate::saves::Restored;
+            match crate::saves::restore(Path::new(backup), Path::new(data), title, &backups, &stamp) {
+                Ok(Restored::Done(Some(d))) => {
+                    (format!("Your last backup is back in place. The saves that were there are backed up in {}.", d.display()), "ok")
+                }
+                Ok(Restored::Done(None)) => ("Your last backup is back in place.".to_string(), "ok"),
+                Ok(Restored::Same) => ("Your saves are already those of your last backup: nothing changed.".to_string(), "ok"),
+                Err(e) => (format!("Not put back: {e}"), "bad"),
+            }
+        }
         _ => return,
     };
     let (more, config) = lock(&SAVES_ASKED).clone();

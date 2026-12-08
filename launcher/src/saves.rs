@@ -316,6 +316,88 @@ pub(crate) fn back_up(data: &Path, title: &str, backups: &Path, stamp: &str) -> 
     Ok(dest)
 }
 
+/// The name of a backup Back up now made: the time it was made, `YYYYMMDD-HHMMSS` (the backups made
+/// before a copy or a restore have a word after it, and folders put there by hand other names).
+fn made_by_back_up(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() == 15 && b[8] == b'-' && b.iter().enumerate().all(|(i, c)| i == 8 || c.is_ascii_digit())
+}
+
+/// The last backup Back up now made (of `title`, when it is known): the newest such folder in the
+/// backups with a title's saves in it.
+pub(crate) fn last_backup(backups: &Path, title: &str) -> Option<Place> {
+    let mut names: Vec<String> = fs::read_dir(backups)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| made_by_back_up(n))
+        .collect();
+    // The name is the time: the last one sorts last.
+    names.sort();
+    names.into_iter().rev().find_map(|n| {
+        let dir = backups.join(n);
+        let title = if title.is_empty() { titles(&dir).into_iter().next()? } else { title.to_string() };
+        dir.join(&title).join("saves").is_dir().then(|| read_place(&dir, &title))
+    })
+}
+
+/// The files of a folder and all its folders, by their path in it (none when it is not there).
+fn files_in(root: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let mut out = Vec::new();
+    if !root.is_dir() {
+        return Ok(out);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in fs::read_dir(&dir)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                stack.push(e.path());
+            } else {
+                let rel = e.path().strip_prefix(root).map(Path::to_path_buf).unwrap_or_default();
+                out.push((rel, e.metadata()?.len()));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The same files with the same bytes in both folders.
+fn same_files(a: &Path, b: &Path) -> bool {
+    match (files_in(a), files_in(b)) {
+        (Ok(x), Ok(y)) => x == y && x.iter().all(|(rel, _)| fs::read(a.join(rel)).ok() == fs::read(b.join(rel)).ok()),
+        _ => false,
+    }
+}
+
+/// How a restore went.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Restored {
+    /// Put back; what was there is in this backup (none when there was nothing).
+    Done(Option<PathBuf>),
+    /// The saves in use are already the backup's: nothing changed.
+    Same,
+}
+
+/// A backup (a folder in the backups) put back into the data folder in use: what is there now is
+/// backed up first (`<stamp>-before-restore`), then the backup's `saves` and `storage` take its place.
+pub(crate) fn restore(backup: &Path, data: &Path, title: &str, backups: &Path, stamp: &str) -> Result<Restored, String> {
+    let up = backup.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    if up || !backup.starts_with(backups) || same(backup, backups) {
+        return Err(format!("{} is not a backup.", backup.display()));
+    }
+    let (from, mine) = (backup.join(title), data.join(title));
+    if !from.join("saves").is_dir() {
+        return Err(format!("{} has no saves.", from.display()));
+    }
+    if ["saves", "storage"].iter().all(|part| same_files(&from.join(part), &mine.join(part))) {
+        return Ok(Restored::Same);
+    }
+    copy_in(backup, data, title, backups, &format!("{stamp}-before-restore")).map(Restored::Done)
+}
+
 /// The saves of `from` (a found folder) copied into the data folder in use, after a backup of what is
 /// there; what was there is set aside whole, not mixed. The backup made, if any.
 pub(crate) fn copy_in(from: &Path, data: &Path, title: &str, backups: &Path, stamp: &str) -> Result<Option<PathBuf>, String> {
@@ -352,8 +434,8 @@ pub(crate) fn copy_in(from: &Path, data: &Path, title: &str, backups: &Path, sta
     Ok(kept)
 }
 
-/// The JSON the page takes.
-pub(crate) fn json(place: &Place, from: &str, others: &[Place], backups: &Path) -> String {
+/// The JSON the page takes (`last`: the last backup Back up now made, which Restore puts back).
+pub(crate) fn json(place: &Place, from: &str, others: &[Place], backups: &Path, last: Option<&Place>) -> String {
     let save = |s: &Save| {
         format!(
             r#"{{"container":{},"name":{},"when":{},"bytes":{},"auto":{}}}"#,
@@ -376,12 +458,13 @@ pub(crate) fn json(place: &Place, from: &str, others: &[Place], backups: &Path) 
         )
     };
     format!(
-        r#"{{"kind":"saves","mine":{},"from":{},"there":{},"others":[{}],"backups":{}}}"#,
+        r#"{{"kind":"saves","mine":{},"from":{},"there":{},"others":[{}],"backups":{},"last":{}}}"#,
         place_json(place),
         json_str(from),
         place.data.join(&place.title).join("saves").is_dir(),
         others.iter().map(place_json).collect::<Vec<_>>().join(","),
-        json_path(backups)
+        json_path(backups),
+        last.map_or_else(|| "null".to_string(), place_json)
     )
 }
 
@@ -475,7 +558,47 @@ mod tests {
         assert_eq!(read_place(&kept, "7952987A").saves[0].name, "(Autosave) Mine");
         assert_eq!(read_place(&mine, "7952987A").saves[0].name, "Gone Fishing");
         assert!(copy_in(&mine, &mine, "7952987A", &backups, "x").is_err());
-        assert!(json(&read_place(&mine, "7952987A"), "the default", &found, &backups).starts_with(r#"{"kind":"saves""#));
+        assert!(json(&read_place(&mine, "7952987A"), "the default", &found, &backups, None).starts_with(r#"{"kind":"saves""#));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_last_backup_is_put_back() {
+        let root = std::env::temp_dir().join(format!("hle-saves-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, backups) = (root.join("data"), root.join("save-backups"));
+        assert_eq!(last_backup(&backups, "7952987A"), None);
+
+        // Two backups made with Back up now, then the saves go on; a folder put there by hand and a
+        // backup made before a copy are newer, but not the last one Back up now made.
+        save(&mine, "SARC0000", 1, Some("First"), 100);
+        back_up(&mine, "7952987A", &backups, "20261208-100000").unwrap();
+        save(&mine, "SARC0000", 2, Some("Second"), 200);
+        back_up(&mine, "7952987A", &backups, "20261208-110000").unwrap();
+        save(&mine, "SARC0000", 3, Some("Third"), 300);
+        back_up(&mine, "7952987A", &backups, "20261208-120000-before-copy").unwrap();
+        back_up(&mine, "7952987A", &backups, "20261208-1300-by-hand").unwrap();
+        let last = last_backup(&backups, "7952987A").unwrap();
+        assert!(same(&last.data, &backups.join("20261208-110000")));
+        assert_eq!(last.saves[0].name, "Second");
+        assert!(json(&read_place(&mine, "7952987A"), "the default", &[], &backups, Some(&last)).contains(r#""last":{"data""#));
+        // With no title known yet, the one in the backup.
+        assert_eq!(last_backup(&backups, "").map(|p| p.title), Some("7952987A".to_string()));
+
+        // Put back: the saves of now are backed up first, then the backup's are the ones in use.
+        let Restored::Done(Some(kept)) = restore(&last.data, &mine, "7952987A", &backups, "20261208-140000").unwrap() else {
+            panic!("not put back");
+        };
+        assert!(kept.ends_with("20261208-140000-before-restore"));
+        assert_eq!(read_place(&kept, "7952987A").saves[0].name, "Third");
+        assert_eq!(read_place(&mine, "7952987A").saves[0].name, "Second");
+        // That backup is not the last one Back up now made: Restore again puts back the same.
+        assert!(same(&last_backup(&backups, "7952987A").unwrap().data, &last.data));
+        assert_eq!(restore(&last.data, &mine, "7952987A", &backups, "20261208-150000"), Ok(Restored::Same));
+        assert!(!backups.join("20261208-150000-before-restore").exists());
+        // Only a folder in the backups.
+        assert!(restore(&mine, &mine, "7952987A", &backups, "x").is_err());
+        assert!(restore(&backups.join("..").join("data"), &mine, "7952987A", &backups, "x").is_err());
         let _ = fs::remove_dir_all(&root);
     }
 }

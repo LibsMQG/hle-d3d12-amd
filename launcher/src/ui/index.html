@@ -319,7 +319,7 @@ const TABS = {
     groups: [['Language', ['GameLanguage', 'Language']]] },
   loading: { title: 'Loading', icon: 'loading', desc: 'What happens before you play: the intro videos and the one-time shader preparation.',
     groups: [['Start of the game', ['SkipMovies']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
-  saves: { title: 'Saves', icon: 'save', desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, and a backup." },
+  saves: { title: 'Saves', icon: 'save', desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
   updates: { title: 'Updates', icon: 'update', desc: 'New versions from the public repository: checked when this window opens, downloaded and built only when you say so.' },
   engine: { title: 'Engine', icon: 'engine', expert: true, desc: 'For testing and troubleshooting: which build starts, the hardware preset, processor cores, mods and extra settings.',
     groups: [['Build and preset', ['Build', 'Preset']], ['Processor', ['Cores']], ['GPU work', ['EmptyLists']], ['Mods', ['Mods']],
@@ -1438,7 +1438,8 @@ function folderName(dir, sv) {
   if (p.toLowerCase() === def.toLowerCase()) return "This PC's default folder";
   if (p.toLowerCase().startsWith(sv.backups.toLowerCase())) {
     const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(p.slice(sv.backups.length));
-    return m ? `Backup of ${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}, ${m[4]}:${m[5]}` : 'Backup';
+    const why = /-before-restore$/i.test(p) ? ' (before a restore)' : /-before-copy$/i.test(p) ? ' (before a copy)' : '';
+    return (m ? `Backup of ${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}, ${m[4]}:${m[5]}` : 'Backup') + why;
   }
   const parts = p.split(/[\\/]/);
   const last = parts[parts.length - 1] || p;
@@ -1500,6 +1501,21 @@ function renderSaves() {
   const copyIn = o => ask(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first, so nothing is lost.`, 'Copy them', 'Not now',
     () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); });
   const count = n => `${n} save${n === 1 ? '' : 's'}`;
+  // The last backup Back up now made, and Restore, which puts it back (what is there now is backed
+  // up first). Its newest save is the first of its list.
+  const last = sv.last;
+  const lastWhen = last ? (/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(last.data).slice(sv.backups.length)) || null) : null;
+  const lastText = !last ? '' : (lastWhen ? `${+lastWhen[3]} ${MONTHS[+lastWhen[2] - 1]} ${lastWhen[1]} · ${lastWhen[4]}:${lastWhen[5]}` : folderName(last.data, sv));
+  const lastTop = last && last.saves.length ? last.saves[0] : null;
+  const restore = () => ask(`Restore your last backup, made ${lastText}?`
+      + (lastTop ? ` Its newest save is "${saveName(lastTop)}", ${dateText(lastTop.when)}.` : '')
+      + (m.saves.length ? ` The saves in "${mineName}" now are backed up first, so nothing is lost.` : ''),
+    'Restore it', 'Not now', () => { savesBusy = true; render(); post(`savesRestore\n${last.data}\n${m.data}\n${last.title}`); });
+  const restoreButton = () => h('button', { class: 'ghost', disabled: busy || !last, onclick: restore,
+    title: notWhile || (last ? `${folderName(last.data, sv)} · ${count(last.saves.length)}` : 'No backup yet: Back up now makes one.') }, 'Restore last backup');
+  const lastLine = () => h('div', { class: 'note' }, last
+    ? `Last backup: ${lastText} · ${count(last.saves.length)}` + (lastTop ? `, the newest "${saveName(lastTop)}" (${dateText(lastTop.when)})` : '')
+    : 'No backup yet: Back up now makes one, and Restore last backup puts it back.');
   const where = (text, dir) => h('div', { title: dir, style: 'display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mute2)' },
     icon('files', 'width:14px;height:14px;opacity:.7;flex:none'), text);
 
@@ -1515,7 +1531,9 @@ function renderSaves() {
       h('div', { class: 'btnrow' },
         h('button', { class: 'primary', disabled: busy, title: notWhile, onclick: () => useFolder(found) }, 'Play with these saves'),
         h('button', { class: 'ghost', disabled: busy, title: notWhile, onclick: () => copyIn(found) }, `Copy them into ${mineIn}`),
-        h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')))
+        last ? restoreButton() : null,
+        h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
+      last ? lastLine() : null)
     : h('div', { class: 'card pane' },
       h('div', { style: 'display:flex;align-items:baseline;gap:10px' },
         h('h2', { class: 'disp', style: 'flex:1' }, 'Your saves'),
@@ -1525,10 +1543,12 @@ function renderSaves() {
       h('div', { class: 'btnrow' },
         h('button', { class: 'primary', disabled: busy || !m.saves.length, title: notWhile,
           onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, savesBusy ? 'Working…' : 'Back up now'),
+        restoreButton(),
         h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, 'Open the folder'),
         /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
           onclick: () => { S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
-        h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')));
+        h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
+      lastLine());
   const said = sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null;
 
   // 2. The other folders, newest first: closed they show their two latest saves, opened all of them.
@@ -1563,7 +1583,7 @@ function renderSaves() {
   return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' },
     main, said,
     section('Other folders with saves', games, 'None found on this PC.'),
-    section('Backups', backups, 'None yet: Back up now makes one, and copying saves in makes one first.'),
+    section('Backups', backups, 'None yet: Back up now makes one, and copying saves in or restoring makes one first.'),
     h('div', { class: 'note', style: 'margin-top:4px' }, 'Names, dates and times are read from each save as the game shows them. '
       + "The completion percentage is inside the save's game data, which the game encrypts with its own key, so it shows only in the game. "
       + 'Nothing here deletes a save.'));
