@@ -19,6 +19,9 @@
 //!                                                            what the page found wrong in <png>.txt)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod saves;
+#[cfg(windows)]
+mod setup;
 #[cfg(windows)]
 mod window;
 

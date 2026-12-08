@@ -688,6 +688,14 @@ fn on_message(text: &str) {
             }
         }
         "setupInstall" => setup_install(),
+        // The Saves tab: `saves\n<Extra settings>\n<settings file>`, `savesBackup\n<data>\n<title>`,
+        // `savesCopy\n<from>\n<data>\n<title>`, `savesOpen\n<folder>`.
+        "saves" => {
+            let (more, config) = rest.split_once('\n').unwrap_or((rest, ""));
+            saves_job(more.to_string(), config.trim().to_string(), None);
+        }
+        "savesBackup" | "savesCopy" => saves_change(what, rest),
+        "savesOpen" => saves_open(rest.trim()),
         "setupOpen" => later(Later::Installed { dir: setup_dir() }),
         "ffx" => get_ffx(),
         "get" => get_thing(rest.trim()),
@@ -765,9 +773,6 @@ fn hello() {
 // hle-d3d12-amd-setup.exe is): it installs the newest ready-made copy into its folder, makes the desktop
 // shortcut, and opens that copy's launcher, which gets the rest by itself.
 
-/// What the setup runs (`setup.ps1`, written to `%LOCALAPPDATA%\hle` first).
-const SETUP_SCRIPT: &str = include_str!("setup.ps1");
-
 /// Where the setup installs: `%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights needed).
 /// `HLE_SETUP_DIR` names another folder, for a test (and then no desktop shortcut is made).
 fn setup_dir() -> PathBuf {
@@ -778,48 +783,39 @@ fn setup_dir() -> PathBuf {
     local.join("Programs").join("hle-d3d12-amd")
 }
 
-/// The setup script written where it runs from, with a BOM (Windows PowerShell reads the file so).
-fn setup_script() -> std::result::Result<PathBuf, String> {
-    let kept = paths().logs.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
-    let _ = fs::create_dir_all(&kept);
-    let file = kept.join("setup.ps1");
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(SETUP_SCRIPT.as_bytes());
-    fs::write(&file, bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
-    Ok(file)
-}
-
-fn setup_command(script: &Path) -> Command {
-    let mut c = Command::new("powershell.exe");
-    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
-    c
-}
-
-/// The newest release and this program's own SHA-256 (`setup.ps1 -Facts`).
+/// The newest release and this program's own SHA-256 (`setup::facts`).
 fn setup_facts_now() -> String {
-    let failed = |t: &str| format!(r#"{{"kind":"setupFacts","facts":null,"text":{}}}"#, json_str(t));
-    let script = match setup_script() {
-        Ok(s) => s,
-        Err(e) => return failed(&e),
-    };
-    let out = temp_file("setup-facts", "json");
-    let _ = fs::remove_file(&out);
     let me = std::env::current_exe().unwrap_or_default();
-    let status = setup_command(&script).arg("-Facts").arg("-Self").arg(&me).arg("-Log").arg(&out).status();
-    let raw = fs::read_to_string(&out);
-    let _ = fs::remove_file(&out);
-    match (status, raw) {
-        (Ok(s), Ok(raw)) if s.success() => match json_object(&raw) {
-            Some(j) => format!(r#"{{"kind":"setupFacts","facts":{j}}}"#),
-            None => failed("setup.ps1 wrote something that is not its JSON."),
-        },
-        (Ok(s), _) => failed(&format!("setup.ps1 ended with {s}.")),
-        (Err(e), _) => failed(&format!("powershell.exe did not start: {e}")),
+    format!(r#"{{"kind":"setupFacts","facts":{}}}"#, crate::setup::facts(&me))
+}
+
+/// An install's progress and lines, sent to the page as Update now's are.
+struct SetupTell {
+    lines: Vec<String>,
+    state: String,
+}
+
+impl SetupTell {
+    fn send_state(&self) {
+        let from = self.lines.len().saturating_sub(UPDATE_LINES);
+        send(format!(r#"{{"kind":"updateProgress","state":{},"lines":{}}}"#, self.state, json_lines(&self.lines[from..])));
     }
 }
 
-/// Install: `setup.ps1 -Install -To <setup_dir>`, its progress sent as it changes (as Update now).
+impl crate::setup::Tell for SetupTell {
+    fn progress(&mut self, p: &crate::setup::Progress) {
+        self.state = p.json();
+        self.send_state();
+    }
+
+    fn line(&mut self, text: &str) {
+        self.lines.push(text.to_string());
+        self.send_state();
+    }
+}
+
+/// Install: `setup::install` into `setup_dir`, on a thread of its own, its progress sent as it
+/// changes (as Update now).
 fn setup_install() {
     if paths().repo.is_some() {
         return;
@@ -831,48 +827,15 @@ fn setup_install() {
         }
         b.updating = true;
     }
-    let script = match setup_script() {
-        Ok(s) => s,
-        Err(e) => {
-            lock(&BUSY).updating = false;
-            return send(error(&e));
-        }
-    };
     let dir = setup_dir();
-    let state = temp_file("setup-state", "json");
-    let lines = temp_file("setup-lines", "txt");
-    let _ = fs::remove_file(&state);
-    let _ = fs::remove_file(&lines);
-    let child = setup_command(&script).arg("-Install").arg("-To").arg(&dir).arg("-State").arg(&state).arg("-Log").arg(&lines).spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            lock(&BUSY).updating = false;
-            return send(error(&format!("powershell.exe did not start: {e}")));
-        }
-    };
     send(r#"{"kind":"updateStarted"}"#.to_string());
     thread::spawn(move || {
-        let mut said = (None, 0u64);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break Ok(s),
-                Err(e) => break Err(e),
-                Ok(None) => {}
-            }
-            let seen = (fs::metadata(&state).and_then(|m| m.modified()).ok(), fs::metadata(&lines).map(|m| m.len()).unwrap_or(0));
-            if seen != said {
-                said = seen;
-                let j = fs::read_to_string(&state).ok();
-                let j = j.as_deref().and_then(json_object).unwrap_or("null");
-                send(format!(r#"{{"kind":"updateProgress","state":{j},"lines":{}}}"#, json_lines(&read_tail(&lines, UPDATE_LINES))));
-            }
-            thread::sleep(UPDATE_EVERY);
+        let mut tell = SetupTell { lines: Vec::new(), state: "null".to_string() };
+        let code = match crate::setup::install(&dir, &mut tell) {
+            Ok(()) => 0,
+            Err(_) => 1,
         };
-        let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-        let tail = read_tail(&lines, 60);
-        let _ = fs::remove_file(&state);
-        let _ = fs::remove_file(&lines);
+        let tail = tell.lines[tell.lines.len().saturating_sub(60)..].to_vec();
         lock(&BUSY).updating = false;
         send(format!(r#"{{"kind":"updateDone","code":{code},"lines":{}}}"#, json_lines(&tail)));
         if code == 0 {
@@ -897,6 +860,103 @@ fn installed(dir: &Path) {
         Ok(_) => post(WM_CLOSE),
         Err(e) => send(error(&format!("Installed, but {} did not start ({e}): open it from the desktop shortcut.", exe.display()))),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Saves tab (`saves.rs`): the saves of the next start, the others found on this PC, a backup.
+
+/// The Extra settings and settings file the page last asked with (a backup or a copy answers with
+/// the list again, from the same).
+static SAVES_ASKED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+fn local_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+/// The settings file of the next start, as `launcher.ps1` takes it: the one picked, else `HLE_CONFIG`,
+/// else `hle.toml` in the repository folder.
+fn config_file(picked: &str) -> Option<PathBuf> {
+    let picked = picked.trim().trim_matches('"');
+    if !picked.is_empty() {
+        return Some(PathBuf::from(picked));
+    }
+    if let Some(c) = std::env::var_os("HLE_CONFIG").filter(|c| !c.is_empty()) {
+        return Some(PathBuf::from(c));
+    }
+    paths().repo.as_ref().map(|r| r.join("hle.toml")).filter(|f| f.is_file())
+}
+
+/// The list, made on a thread (the search of the other folders takes a moment); `said` goes with it
+/// (how a backup or a copy went).
+fn saves_job(more: String, config: String, said: Option<(String, &'static str)>) {
+    *lock(&SAVES_ASKED) = (more.clone(), config.clone());
+    thread::spawn(move || {
+        let local = local_dir();
+        let (data, from) = crate::saves::data_dir(&more, config_file(&config).as_deref(), &local);
+        let backups = crate::saves::backups(&local);
+        // Where other saves may be: this user's hle folder (the default data and the backups) and
+        // the folders beside the copy (other copies and their data).
+        let mut roots = vec![local.join("hle")];
+        if let Some(beside) = paths().repo.as_ref().and_then(|r| r.parent()) {
+            roots.push(beside.to_path_buf());
+        }
+        let others = crate::saves::find_others(&roots, 3, &data);
+        let title = fs::read_dir(&data)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .find(|n| n.len() == 8 && n.bytes().all(|b| b.is_ascii_hexdigit()) && data.join(n).join("saves").is_dir())
+            .or_else(|| others.first().map(|p| p.title.clone()))
+            .unwrap_or_default();
+        let mine = crate::saves::read_place(&data, &title);
+        let mut j = crate::saves::json(&mine, from, &others, &backups);
+        if let Some((text, level)) = said {
+            j.pop();
+            j.push_str(&format!(r#","said":{{"text":{},"level":{}}}}}"#, json_str(&text), json_str(level)));
+        }
+        send(j);
+    });
+}
+
+/// Back up now, or Copy into mine: never while a start runs (the game writes its saves).
+fn saves_change(what: &str, rest: &str) {
+    if lock(&RUN).pid != 0 {
+        return send(error("Not while the game runs: it writes its saves. Close it first."));
+    }
+    let parts: Vec<&str> = rest.split('\n').map(str::trim).collect();
+    let local = local_dir();
+    let backups = crate::saves::backups(&local);
+    let stamp = local_time(true);
+    let said = match (what, parts.as_slice()) {
+        ("savesBackup", [data, title]) => match crate::saves::back_up(Path::new(data), title, &backups, &stamp) {
+            Ok(d) => (format!("Backed up in {}.", d.display()), "ok"),
+            Err(e) => (format!("Not backed up: {e}"), "bad"),
+        },
+        ("savesCopy", [from, data, title]) => match crate::saves::copy_in(Path::new(from), Path::new(data), title, &backups, &stamp) {
+            Ok(Some(d)) => (format!("Copied in. What was there is backed up in {}.", d.display()), "ok"),
+            Ok(None) => ("Copied in.".to_string(), "ok"),
+            Err(e) => (format!("Not copied: {e}"), "bad"),
+        },
+        _ => return,
+    };
+    let (more, config) = lock(&SAVES_ASKED).clone();
+    saves_job(more, config, Some(said));
+}
+
+/// Open the folder: only a folder of saves (one with a title's `saves` in it) or the backups.
+fn saves_open(dir: &str) {
+    let dir = Path::new(dir);
+    let backups = crate::saves::backups(&local_dir());
+    let ok = dir.is_dir()
+        && (dir.starts_with(&backups)
+            || fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().join("saves").is_dir()));
+    if !ok {
+        return send(error("Not there yet."));
+    }
+    let h = HSTRING::from(dir);
+    // SAFETY: Windows opens the folder; the string lives through the call.
+    unsafe { ShellExecuteW(None, w!("open"), PCWSTR(h.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
 }
 
 /// The newest `run-*.log` in the logs folder.

@@ -1,6 +1,12 @@
-//! The commit this exe is built from, for the Updates tab (`HLE_LAUNCHER_COMMIT`): `git rev-parse HEAD`
-//! in this folder, "unknown" without git. Built again when HEAD moves (its file and its reflog).
+//! What the build adds to the exe:
+//! - the commit it is built from, for the Updates tab (`HLE_LAUNCHER_COMMIT`): `git rev-parse HEAD` in
+//!   this folder, "unknown" without git. Built again when HEAD moves (its file and its reflog).
+//! - its resources: the version information Windows shows in the file's Properties (name, maker,
+//!   licence, version) and the manifest `res/hle-launcher.manifest` (runs as the user, no
+//!   administrator rights; Windows 10 and 11). Compiled by the Windows SDK's `rc.exe` (the SDK is
+//!   needed for the engine anyway); without it a warning, and the exe has no resources.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn git(args: &[&str]) -> Option<String> {
@@ -8,13 +14,96 @@ fn git(args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// The SDK's `rc.exe` for this PC: the highest version in `Windows Kits\10\bin` that has one.
+fn rc_exe() -> Option<PathBuf> {
+    let root = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from)?.join("Windows Kits").join("10").join("bin");
+    let mut found: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&root)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let version: Vec<u32> = name.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+            let rc = e.path().join("x64").join("rc.exe");
+            rc.is_file().then_some((version, rc))
+        })
+        .collect();
+    found.sort();
+    found.pop().map(|(_, rc)| rc)
+}
+
+/// A string for the `.rc` file: in quotes, with its quotes doubled and backslashes doubled.
+fn rc_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\"\""))
+}
+
+/// The `.rc` file: version information and the manifest (resource type 24, id 1).
+fn rc_text(version: &str, commit: &str, manifest: &Path) -> String {
+    let mut n: Vec<u16> = version.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
+    n.resize(4, 0);
+    let numbers = format!("{},{},{},{}", n[0], n[1], n[2], n[3]);
+    let product = match commit.get(..8) {
+        Some(short) if commit != "unknown" => format!("{version} ({short})"),
+        _ => version.to_string(),
+    };
+    let value = |k: &str, v: &str| format!("            VALUE {}, {}\n", rc_str(k), rc_str(v));
+    let mut strings = String::new();
+    strings += &value("CompanyName", "libs");
+    strings += &value("FileDescription", "hle-d3d12-amd start window and setup");
+    strings += &value("FileVersion", version);
+    strings += &value("InternalName", "hle-launcher");
+    strings += &value("LegalCopyright", "GPL-3.0-or-later");
+    strings += &value("OriginalFilename", "hle-launcher.exe");
+    strings += &value("ProductName", "hle-d3d12-amd");
+    strings += &value("ProductVersion", &product);
+    // VOS_NT_WINDOWS32 0x40004, VFT_APP 1; language 0x409 (English, US) in Unicode (1200).
+    format!(
+        "1 VERSIONINFO\n\
+         FILEVERSION {numbers}\n\
+         PRODUCTVERSION {numbers}\n\
+         FILEFLAGSMASK 0x3F\n\
+         FILEFLAGS 0x0\n\
+         FILEOS 0x40004\n\
+         FILETYPE 0x1\n\
+         FILESUBTYPE 0x0\n\
+         BEGIN\n    BLOCK \"StringFileInfo\"\n    BEGIN\n        BLOCK \"040904B0\"\n        BEGIN\n{strings}        END\n    END\n    \
+         BLOCK \"VarFileInfo\"\n    BEGIN\n        VALUE \"Translation\", 0x409, 1200\n    END\nEND\n\n\
+         1 24 {}\n",
+        rc_str(&manifest.to_string_lossy())
+    )
+}
+
+fn resources(commit: &str) {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("res").join("hle-launcher.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let Some(rc) = rc_exe() else {
+        println!("cargo:warning=no rc.exe of the Windows SDK found: hle-launcher.exe is built without its version information and manifest");
+        return;
+    };
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let rc_file = out.join("hle-launcher.rc");
+    let res_file = out.join("hle-launcher.res");
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    std::fs::write(&rc_file, rc_text(&version, commit, &manifest)).expect("the .rc file written");
+    let status = Command::new(&rc).arg("/nologo").arg("/fo").arg(&res_file).arg(&rc_file).status();
+    match status {
+        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
+        Ok(s) => panic!("{} {} ended with {s}", rc.display(), rc_file.display()),
+        Err(e) => panic!("{} did not start: {e}", rc.display()),
+    }
+}
+
 fn main() {
     let commit = git(&["rev-parse", "HEAD"]).filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
-    println!("cargo:rustc-env=HLE_LAUNCHER_COMMIT={}", commit.as_deref().unwrap_or("unknown"));
+    let commit = commit.as_deref().unwrap_or("unknown");
+    println!("cargo:rustc-env=HLE_LAUNCHER_COMMIT={commit}");
     println!("cargo:rerun-if-changed=build.rs");
     for p in ["HEAD", "logs/HEAD"] {
-        if let Some(path) = git(&["rev-parse", "--git-path", p]).filter(|p| std::path::Path::new(p).exists()) {
+        if let Some(path) = git(&["rev-parse", "--git-path", p]).filter(|p| Path::new(p).exists()) {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+    resources(commit);
 }

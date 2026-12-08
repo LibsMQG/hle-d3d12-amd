@@ -319,6 +319,7 @@ const TABS = {
     groups: [['Language', ['GameLanguage', 'Language']]] },
   loading: { title: 'Loading', icon: 'loading', desc: 'What happens before you play: the intro videos and the one-time shader preparation.',
     groups: [['Start of the game', ['SkipMovies']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
+  saves: { title: 'Saves', icon: 'save', desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, and a backup." },
   updates: { title: 'Updates', icon: 'update', desc: 'New versions from the public repository: checked when this window opens, downloaded and built only when you say so.' },
   engine: { title: 'Engine', icon: 'engine', expert: true, desc: 'For testing and troubleshooting: which build starts, the hardware preset, processor cores, mods and extra settings.',
     groups: [['Build and preset', ['Build', 'Preset']], ['Processor', ['Cores']], ['GPU work', ['EmptyLists']], ['Mods', ['Mods']],
@@ -408,6 +409,7 @@ const ICONS = {
   check: '<path d="M5 12l5 5 9-10"/>',
   language: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>',
   update: '<path d="M20 12a8 8 0 11-2.34-5.66M20 4v5h-5"/><path d="M12 8v5l3 2"/>',
+  save: '<path d="M5 3h11l3 3v13a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><path d="M7 3v6h8V3M7 21v-7h10v7"/>',
 };
 
 function icon(name, style) {
@@ -470,6 +472,7 @@ function pageShown(p) {
   if (p === 'memory') askMemory();
   if (p === 'engine') askCaches();
   if (p === 'updates' && !upd && !updChecking) checkUpdates();
+  if (p === 'saves') askSaves();
   if (p === 'output') {
     pollOutput(true);
     requestAnimationFrame(() => { outPre.scrollTop = outPre.scrollHeight; });
@@ -1162,6 +1165,7 @@ function renderTab(p) {
   if (p === 'memory') return tabFrame(p, null, renderMemory(), false);
   if (p === 'output') return tabFrame(p, null, renderOutput(), false);
   if (p === 'updates') return tabFrame(p, null, renderUpdates(), false);
+  if (p === 'saves') return tabFrame(p, null, renderSaves(), false);
   const t = TABS[p];
   const q = query.trim().toLowerCase();
   const groups = [];
@@ -1386,6 +1390,83 @@ function renderMemory() {
     m ? h('div', { class: 'say', id: 'mem-verdict', style: 'font-size:13px;line-height:18px;color:' + (LEVEL[m.verdictLevel] || 'var(--mute2)') }, m.verdict) : null,
     m && m.runs ? h('div', { class: 'note' }, m.runs) : null);
   return h('div', { class: 'scroll', 'data-scroll': 'tab-memory' }, h('div', { class: 'grid2' }, left, right));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Saves tab (the exe's saves.rs): read from each save's own header, as the game's load menu
+// shows it.
+let saves = null;         // the last `saves`
+let savesAsked = false;
+let savesBusy = false;    // Back up now or Copy into mine under way
+
+function askSaves() {
+  savesAsked = true;
+  post('saves\n' + (S.More || '') + '\n' + (S.Config || ''));
+  render();
+}
+
+function whenText(secs) {
+  if (!secs) return '-';
+  const d = new Date(secs * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// The Extra settings with HLE_DATA_DIR set to `dir` (or taken out).
+function moreWithData(dir) {
+  const parts = String(S.More || '').split(';').map(x => x.trim()).filter(x => x && !/^HLE_DATA_DIR\s*=/i.test(x));
+  if (dir) parts.push('HLE_DATA_DIR=' + dir);
+  return parts.join(';');
+}
+
+function saveRows(list) {
+  if (!list.length) return h('div', { class: 'note' }, 'No saves in this folder.');
+  return h('div', { class: 'facts', style: 'grid-template-columns:auto 1fr auto' }, list.flatMap(s => [
+    h('span', { class: 'k' }, s.auto ? 'Autosave' : 'Slot ' + (parseInt(s.container.replace(/\D/g, ''), 10) + 1 || s.container)),
+    h('span', { class: 'v selectable' }, s.name.replace(/^\([^)]*\)\s*/, '')),
+    h('span', { class: 'v', style: 'color:var(--mute2)' }, whenText(s.when))]));
+}
+
+function renderSaves() {
+  const sv = saves;
+  if (!sv) return h('div', { class: 'scroll' }, h('div', { class: 'card pane' }, h('div', { class: 'note' }, savesAsked ? 'Looking for your saves…' : '')));
+  const m = sv.mine;
+  const busy = savesBusy || !!run;
+  const titleNote = m.title ? '' : ' No saves yet: the game makes them in this folder the first time it saves.';
+  const left = h('div', { class: 'card pane' },
+    h('h2', { class: 'disp' }, 'The saves the next start loads'),
+    h('div', { class: 'note' }, `The engine keeps them in ${m.data}${m.title ? '\\' + m.title + '\\saves' : ''}, set by ${sv.from}.` + titleNote
+      + ' Names and times are read from each save, as the game shows them; the completion and the time played are inside the game\'s own data, which it keeps closed.'),
+    saveRows(m.saves),
+    m.profile ? h('div', { class: 'note' }, "The game's own settings are kept there too.") : null,
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'primary', disabled: busy || !m.saves.length, title: run ? 'Not while the game runs' : null,
+        onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, savesBusy ? 'Working…' : 'Back up now'),
+      h('button', { class: 'ghost', disabled: !sv.there, onclick: () => post('savesOpen\n' + m.data) }, 'Open the folder'),
+      /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy,
+        onclick: () => { S.More = moreWithData(''); changed(); askSaves(); } }, 'Use the default folder') : null,
+      h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
+    sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null,
+    h('div', { class: 'note' }, 'Back up now copies them to ' + sv.backups + ', with the date in the name. The starts never delete a save.'));
+  const others = sv.others.slice(0, 12).map(o => h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:6px' },
+    h('div', { style: 'display:flex;gap:8px;align-items:baseline' },
+      h('span', { class: 'v selectable', style: 'flex:1;word-break:break-all' }, o.data + (o.backup ? '  (backup)' : '')),
+      h('span', { class: 'note' }, `${o.saves.length} save${o.saves.length === 1 ? '' : 's'}, newest ${whenText(o.newest)}`)),
+    h('div', { class: 'note' }, o.saves.slice(0, 3).map(s => s.name).join(' · ')),
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'ghost small', disabled: busy, title: 'The next starts load and write the saves in this folder',
+        onclick: () => ask(`Play with the saves in ${o.data}? The next starts load them and save there (Extra settings: HLE_DATA_DIR).`, 'Use this folder', 'Not now',
+          () => { S.More = moreWithData(o.data); changed(); askSaves(); }) }, 'Use this folder'),
+      h('button', { class: 'ghost small', disabled: busy || !m.data,
+        onclick: () => ask(`Copy the saves of ${o.data} into ${m.data}? What is there now is backed up first.`, 'Copy them', 'Not now',
+          () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); }) }, 'Copy into mine'),
+      h('button', { class: 'ghost small', onclick: () => post('savesOpen\n' + o.data) }, 'Open'))));
+  const right = h('div', { class: 'card pane' },
+    h('h2', { class: 'disp' }, 'Other saves on this PC'),
+    h('div', { class: 'note' }, "Found in this user's hle folder (backups included) and in the folders beside this copy, newest first."),
+    others.length ? others : h('div', { class: 'note' }, 'None found.'),
+    sv.others.length > 12 ? h('div', { class: 'note' }, `And ${sv.others.length - 12} older ones.`) : null);
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' }, h('div', { class: 'grid2' }, left, right));
 }
 
 function askPageSet() {
@@ -1652,7 +1733,8 @@ function shoot(force) {
   const ready = !init.repo || ((facts || factsError)
     && (!['home', 'memory'].includes(page) || mem || memError)
     && (page !== 'engine' || caches || cachesError)
-    && (page !== 'output' || out.got));
+    && (page !== 'output' || out.got)
+    && (page !== 'saves' || saves));
   if (!ready && force !== true) return;
   shotSent = true;
   // Two frames: laid out and painted.
@@ -1691,6 +1773,7 @@ function onMessage(m) {
         // Updates: checked once at the opening (no account; nothing changes until Update now).
         if (!m.shot) checkUpdates();
         if (page === 'engine') askCaches();
+        if (page === 'saves') askSaves();
         if (page === 'output') pollOutput(true);
       } else {
         if (m.setup && !m.shot) post('setupFacts');
@@ -1701,6 +1784,7 @@ function onMessage(m) {
     case 'saved':
       break;
     case 'error':
+      if (savesBusy) { savesBusy = false; render(); }
       toast(m.text || 'Something went wrong.');
       break;
     case 'facts': {
@@ -1823,6 +1907,12 @@ function onMessage(m) {
       updChecking = false;
       updError = '';
       render();
+      break;
+    case 'saves':
+      saves = m;
+      savesAsked = false;
+      savesBusy = false;
+      if (page === 'saves') render();
       break;
     case 'setupFacts':
       setupFacts = m.facts || null;
