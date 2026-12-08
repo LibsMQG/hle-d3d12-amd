@@ -892,7 +892,8 @@ fn installed(dir: &Path) {
     if let (false, Some(desktop)) = (test, desktop()) {
         let _ = write_shortcut(&desktop.join(SHORTCUT), &exe, dir, "");
     }
-    match Command::new(&exe).current_dir(dir).spawn() {
+    // The window is one (another_is_open): the installed launcher waits for this one to close.
+    match Command::new(&exe).arg("-After").arg(std::process::id().to_string()).current_dir(dir).spawn() {
         Ok(_) => post(WM_CLOSE),
         Err(e) => send(error(&format!("Installed, but {} did not start ({e}): open it from the desktop shortcut.", exe.display()))),
     }
