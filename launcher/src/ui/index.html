@@ -629,9 +629,11 @@ function warnAction(w, i) {
     return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(ffxGet && ffxGet.busy), onclick: () => getFfx(true) },
       ffxGet && ffxGet.busy ? 'Getting them…' : 'Get them');
   }
-  if (/^Agility SDK/.test(w)) {
-    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(agility && agility.busy) || !!run, onclick: getAgility },
-      agility && agility.busy ? 'Getting it…' : 'Get it');
+  const what = getWhat(w);
+  if (what) {
+    const g = got[what];
+    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: anyGetting() || !!run, onclick: () => getThing(what) },
+      g && g.busy ? 'Getting it…' : 'Get it');
   }
   if (/^Not built/.test(w)) return h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder');
   return null;
@@ -639,18 +641,26 @@ function warnAction(w, i) {
 
 // How a Get went, under its warning: the step it is at, or why it was not got.
 function gotText(w) {
-  const g = /^Agility SDK/.test(w) ? agility : /^AMD FSR files/.test(w) ? ffxGet : null;
+  const what = getWhat(w);
+  const g = what ? got[what] : /^AMD FSR files/.test(w) ? ffxGet : null;
   if (!g || !g.text) return null;
   return h('span', { style: 'display:block;margin-top:3px;color:' + (g.busy ? 'var(--accent)' : LEVEL[g.level] || 'var(--mute)') }, g.text);
 }
 
-// Get the Agility SDK (launcher.ps1 -GetAgility): one click, nothing asked; checked before it is placed.
-let agility = null;       // { busy, text, level }
-function getAgility() {
-  if (agility && agility.busy) return;
-  agility = { busy: true, text: 'Starting…', level: '' };
+// Get what a start needs from where its maker publishes it (launcher.ps1 -Get <what>): one click, nothing
+// asked, checked before it is put in place. One at a time.
+const got = {};           // what -> { busy, text, level }
+function getWhat(w) {
+  if (/^Agility SDK/.test(w)) return 'agility';
+  if (/^Runtime:/.test(w)) return 'vcruntime';
+  return '';
+}
+function anyGetting() { return Object.values(got).some(g => g && g.busy); }
+function getThing(what) {
+  if (anyGetting()) return;
+  got[what] = { busy: true, text: 'Starting…', level: '' };
   render();
-  post('agility');
+  post('get\n' + what);
 }
 
 function renderHome() {
@@ -746,7 +756,7 @@ function busyWhy() {
   if (updRun) return 'An update is running: Start when it ends (Updates tab).';
   if (planBusy) return 'Counting the shaders in the cache first (a moment).';
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
-  if (agility && agility.busy) return 'Getting the Agility SDK: ' + (agility.text || '…');
+  if (anyGetting()) return 'Getting: ' + (Object.values(got).find(g => g && g.busy).text || '…');
   if (emptying) return 'Emptying the caches…';
   return '';
 }
@@ -1699,16 +1709,16 @@ function onMessage(m) {
       if (planWanted && canPlan()) { planWanted = false; askPlan(); }
       render();
       break;
-    case 'agilityStarted':
-      agility = { busy: true, text: 'Getting the Agility SDK…', level: '' };
+    case 'getStarted':
+      got[m.what] = { busy: true, text: 'Starting…', level: '' };
       render();
       break;
-    case 'agilityStep':
-      if (agility && agility.busy) { agility.text = m.text || agility.text; render(); }
+    case 'getStep':
+      if (got[m.what] && got[m.what].busy) { got[m.what].text = m.text || got[m.what].text; render(); }
       break;
-    case 'agilityDone': {
+    case 'getDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
-      agility = { busy: false, text: lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'bad' };
+      got[m.what] = { busy: false, text: lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'bad' };
       askFacts();
       render();
       break;

@@ -125,7 +125,7 @@ static CACHES: Mutex<Job> = Mutex::new(Job::IDLE);
 static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
 static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
 /// What runs once at a time, and keeps Start back while it runs.
-static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, agility: false, pagefile: false, emptying: false, updating: false });
+static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, getting: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
 static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// What waits for `WM_LATER`.
@@ -152,7 +152,7 @@ impl Job {
 /// Get AMD's DLLs, Set it (the page file), Empty the caches, Update now: running.
 struct Busy {
     ffx: bool,
-    agility: bool,
+    getting: bool,
     pagefile: bool,
     emptying: bool,
     updating: bool,
@@ -677,7 +677,7 @@ fn on_message(text: &str) {
         }
         "updateNow" => update_now(),
         "ffx" => get_ffx(),
-        "agility" => get_agility(),
+        "get" => get_thing(rest.trim()),
         "pagefile" => set_pagefile(rest),
         "list" => list_settings(),
         "output" => output(rest),
@@ -976,46 +976,59 @@ fn get_ffx() {
     });
 }
 
+/// Who signs what is got from the platform maker (the Agility SDK's DLLs, the Visual C++ runtime's
+/// installer): `launcher.ps1` refuses a file without this signer's valid signature.
+const MAKER_SIGNER: &str = "Microsoft Corporation";
+
 /// The D3D12 Agility SDK the engine asks Windows for (`apps/hle/src/agility.rs`: 620): Microsoft's
 /// NuGet package Microsoft.Direct3D.D3D12 1.620.2, its size and SHA-512 as NuGet's catalog publishes
-/// them, and who signs its DLLs. `launcher.ps1 -GetAgility` takes them from here.
+/// them. `launcher.ps1 -Get agility` takes them from here.
 const AGILITY_URL: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg";
 const AGILITY_BYTES: u64 = 35_006_223;
 const AGILITY_SHA512: &str = "1oP/f1cmkGw/Q9KZ9s3UscrSL4MpzNJ7NJLQoUE9mQQQK41UNBm+w7NUXIa/SfalAOv0LZXJmaoJaeXWkwMnNQ==";
-const AGILITY_SIGNER: &str = "Microsoft Corporation";
 
-/// Get the Agility SDK: `launcher.ps1 -GetAgility`, its steps sent as it says them (as Get AMD's DLLs).
-fn get_agility() {
+/// The Visual C++ runtime hle.exe needs (vcruntime140.dll, msvcp140.dll): Microsoft's current x64
+/// installer. Its bytes change with each release, so only its signature is checked.
+const VCRUNTIME_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+
+/// What Get can get (the page's `get\n<what>`): `launcher.ps1 -Get <what>` with what to get it from.
+fn get_args(what: &str) -> Option<Vec<String>> {
+    let v = |a: &[&str]| Some(a.iter().map(|s| (*s).to_string()).collect());
+    match what {
+        "agility" => v(&["-From", AGILITY_URL, "-Bytes", &AGILITY_BYTES.to_string(), "-Sha512", AGILITY_SHA512, "-Signer", MAKER_SIGNER]),
+        "vcruntime" => v(&["-From", VCRUNTIME_URL, "-Signer", MAKER_SIGNER]),
+        _ => None,
+    }
+}
+
+/// Get one of the files a start needs from where its maker publishes it (`launcher.ps1 -Get <what>`),
+/// one at a time, its steps sent as it says them (as Get AMD's DLLs): `getStarted`, `getStep`,
+/// `getDone` with `what`.
+fn get_thing(what: &str) {
+    let Some(extra) = get_args(what) else { return };
     if lock(&RUN).pid != 0 {
-        return send(error("Not while a start runs: hle.exe holds the D3D12 files open."));
+        return send(error("Not while a start runs: hle.exe holds these files open."));
     }
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
     {
         let mut b = lock(&BUSY);
-        if b.agility || b.updating {
+        if b.getting || b.updating {
             return;
         }
-        b.agility = true;
+        b.getting = true;
     }
-    let steps = temp_file("agility", "txt");
+    let what = what.to_string();
+    let steps = temp_file(&format!("get-{what}"), "txt");
     let _ = fs::remove_file(&steps);
-    let child = match engine(&script)
-        .arg("-GetAgility")
-        .args(["-From", AGILITY_URL, "-Bytes", &AGILITY_BYTES.to_string(), "-Sha512", AGILITY_SHA512, "-Signer", AGILITY_SIGNER])
-        .arg("-Settings")
-        .arg(&p.settings)
-        .arg("-Log")
-        .arg(&steps)
-        .spawn()
-    {
+    let child = match engine(&script).args(["-Get", &what]).args(&extra).arg("-Settings").arg(&p.settings).arg("-Log").arg(&steps).spawn() {
         Ok(c) => c,
         Err(e) => {
-            lock(&BUSY).agility = false;
+            lock(&BUSY).getting = false;
             return send(error(&format!("powershell.exe did not start: {e}")));
         }
     };
-    send(r#"{"kind":"agilityStarted"}"#.to_string());
+    send(format!(r#"{{"kind":"getStarted","what":{}}}"#, json_str(&what)));
     thread::spawn(move || {
         let mut child = child;
         let mut said = String::new();
@@ -1028,7 +1041,7 @@ fn get_agility() {
             if let Some(line) = read_lines(&steps).pop()
                 && line != said
             {
-                send(format!(r#"{{"kind":"agilityStep","text":{}}}"#, json_str(&line)));
+                send(format!(r#"{{"kind":"getStep","what":{},"text":{}}}"#, json_str(&what), json_str(&line)));
                 said = line;
             }
             thread::sleep(STEPS_EVERY);
@@ -1036,8 +1049,8 @@ fn get_agility() {
         let lines = read_lines(&steps);
         let _ = fs::remove_file(&steps);
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-        lock(&BUSY).agility = false;
-        send(format!(r#"{{"kind":"agilityDone","code":{code},"lines":{}}}"#, json_lines(&lines)));
+        lock(&BUSY).getting = false;
+        send(format!(r#"{{"kind":"getDone","what":{},"code":{code},"lines":{}}}"#, json_str(&what), json_lines(&lines)));
     });
 }
 
@@ -1610,7 +1623,13 @@ fn shortcut() -> String {
         );
     }
     let made = || -> std::result::Result<PathBuf, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        // The release launcher of this folder when there is one: the one Update builds again in the same
+        // place, so the shortcut keeps opening the newest.
+        let release = paths().repo.as_ref().map(|r| r.join("target").join("release").join("hle-launcher.exe")).filter(|e| e.is_file());
+        let exe = match release {
+            Some(e) => e,
+            None => std::env::current_exe().map_err(|e| e.to_string())?,
+        };
         let desktop = desktop().ok_or_else(|| "the desktop folder was not found".to_string())?;
         let lnk = desktop.join(SHORTCUT);
         let dir = paths().repo.clone().or_else(|| exe.parent().map(Path::to_path_buf)).unwrap_or_default();

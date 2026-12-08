@@ -18,10 +18,13 @@
 #   -PrintArgs               prints the scripts\play.ps1 line the kept choices make, and stops
 #   -ListSettings            every setting play.ps1 would start with (play.ps1 -List)
 #   -Plan                    the pipelines the cache holds for the next start, counted, as JSON
-#   -GetAgility -From <url> -Bytes <n> -Sha512 <base64> -Signer <name>
+#   -Get agility -From <url> -Bytes <n> -Sha512 <base64> -Signer <name>
 #                            gets the D3D12 Agility SDK package hle-launcher.exe names, checks its size and
 #                            SHA-512 and its DLLs' signature, and puts D3D12Core.dll and d3d12SDKLayers.dll
 #                            in target\<build>\D3D12 of every build there is (0 when got)
+#   -Get vcruntime -From <url> -Signer <name>
+#                            gets the Visual C++ runtime's installer, checks its signature and runs it
+#                            (Windows asks for administrator rights itself; 0 when installed)
 #   -GetFidelityFX           gets AMD's FidelityFX DLLs for PC from AMD's own SDK repository into
 #                            %LOCALAPPDATA%\hle\fidelityfx, each checked against the bytes AMD published
 #                            and AMD's signature, each step said as it happens (the window's Get AMD's
@@ -60,7 +63,7 @@ param(
     [string]$Log = '',
     [switch]$Plan,
     [switch]$GetFidelityFX,
-    [switch]$GetAgility,
+    [string]$Get = '',
     [string]$From = '',
     [long]$Bytes = 0,
     [string]$Sha512 = '',
@@ -704,6 +707,48 @@ function Get-AgilitySdk([scriptblock]$Say) {
     }
 }
 
+# Whether this PC has the Visual C++ runtime hle.exe needs (its two DLLs in System32).
+function Test-VcRuntime {
+    $sys = [Environment]::GetFolderPath('System')
+    @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $sys $_) -PathType Leaf) }).Count -eq 0
+}
+
+# Gets the Visual C++ runtime's installer ($From), checks it carries $Signer's valid signature and runs
+# it without questions (/install /quiet /norestart; Windows asks for administrator rights itself).
+function Get-VcRuntime([scriptblock]$Say) {
+    if (-not $From -or -not $Signer) { & $Say 'Not got: hle-launcher.exe gave nothing to get.'; return 1 }
+    if (Test-VcRuntime) { & $Say 'Already there: this PC has the Visual C++ runtime.'; return 0 }
+    $work = Join-Path $env:LOCALAPPDATA 'hle\downloads'
+    $exe = Join-Path $work 'vc_redist.x64.exe'
+    $web = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        New-Item -ItemType Directory -Force $work | Out-Null
+        if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
+        & $Say 'Downloading the Visual C++ runtime (about 25 MB)...'
+        $web = New-Object Net.WebClient
+        $web.Headers['User-Agent'] = 'hle-d3d12-amd start window'
+        $web.DownloadFile($From, $exe)
+        $sig = Get-AuthenticodeSignature -LiteralPath $exe
+        if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch [regex]::Escape($Signer)) {
+            throw "the installer does not carry its maker's signature (Windows says $($sig.Status))"
+        }
+        & $Say 'Installing it (Windows asks for administrator rights: say yes)...'
+        $p = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -PassThru -Wait
+        # 1638: a newer one is there already; 3010: installed, Windows wants a restart for files in use.
+        if ($p.ExitCode -notin @(0, 1638, 3010)) { throw "the installer ended with code $($p.ExitCode)" }
+        if (-not (Test-VcRuntime)) { throw 'the installer ended, but the runtime is still not in System32' }
+        & $Say $(if ($p.ExitCode -eq 3010) { 'Got: the Visual C++ runtime is installed. Restart Windows before the first start.' } else { 'Got: the Visual C++ runtime is installed.' })
+        0
+    } catch {
+        & $Say "Not got: $($_.Exception.Message)."
+        1
+    } finally {
+        if ($web) { $web.Dispose() }
+        Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Paths in the environment that another PC set (a copied launcher's start, or a moved drive): the
 # ones whose folder this PC has not are removed before play.ps1, so that the program reads this PC's
 # settings file or its own defaults instead of failing on a path that is not here.
@@ -1073,6 +1118,7 @@ function Get-Warnings($S) {
     $dir = Join-Path $repo "target\$build"
     if (-not (Test-Path (Join-Path $dir 'hle.exe'))) { $w += "Not built: target\$build\hle.exe is missing. Build it (README.md, Build), or use Updates to build it." }
     elseif (-not (Test-Path (Join-Path $dir 'D3D12\D3D12Core.dll'))) { $w += "Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
+    if (-not (Test-VcRuntime)) { $w += "Runtime: the Visual C++ runtime (vcruntime140.dll, msvcp140.dll) is not on this PC, and the engine cannot start without it. Get it installs it." }
     $ffxPath = (Find-FidelityFX $S).Path
     if ($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') {
         $ffx = Test-FidelityFX $ffxPath
@@ -1872,13 +1918,17 @@ if ($GetFidelityFX) {
     }
     exit (Get-FidelityFXFromAmd $ffxHome $sayStep)
 }
-if ($GetAgility) {
+if ($Get) {
     $sayStep = {
         param([string]$Text)
         Write-Host $Text
         if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
     }
-    exit (Get-AgilitySdk $sayStep)
+    switch ($Get) {
+        'agility' { exit (Get-AgilitySdk $sayStep) }
+        'vcruntime' { exit (Get-VcRuntime $sayStep) }
+        default { & $sayStep "Not known: -Get $Get."; exit 1 }
+    }
 }
 if ($Run) {
     $code = @(Invoke-Start $s $WarmOnly.IsPresent)[-1]

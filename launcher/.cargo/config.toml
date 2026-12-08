@@ -1,3 +1,8 @@
 # The exe goes to the repository's own target folder, where launcher.cmd and scripts\launcher.ps1 look.
 [build]
 target-dir = "../target"
+
+# The C runtime linked in: the window opens on a PC without the Visual C++ runtime, and offers to get it
+# for the engine (Home, Get it).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
