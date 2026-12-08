@@ -52,7 +52,8 @@ is not signed with a paid certificate. The checks below are how you can tell it 
   `target\release\hle-launcher.exe` in the zip (same bytes, same hash).
 - **Antivirus scan.** Each release's notes give the result of a Windows Security scan of the files and a
   [VirusTotal](https://www.virustotal.com) link for each SHA-256, so you can see what many antivirus engines say.
-  You can also upload the file there yourself.
+  You can also upload the file there yourself. [SECURITY.md](SECURITY.md) keeps every release's SHA-256 and scan
+  results in one table, and says how to report a security problem.
 - **What it downloads, and from where.** The copy: only this repository's releases, checked by size and SHA-256
   against `hle-release.json` (a zip that differs is thrown away, and nothing is installed). The Agility SDK: its
   package from nuget.org, checked by size, SHA-512 and the maker's digital signature. The Visual C++ runtime: the

@@ -1,0 +1,44 @@
+# Security
+
+## Reporting a problem
+
+If you find a security problem in this repository's code or releases, report it privately through the
+repository's **Security** tab (Report a vulnerability). If that is not available to you, open an issue that says
+only that you have a security report, without the details, and you will be given a private way to send them.
+
+## Checking a release
+
+Every release publishes `hle-d3d12-amd-setup.exe`, `hle-d3d12-amd-windows-x64.zip`, `hle-release.json` and
+`SHA256SUMS.txt`. The setup is the same program as `target\release\hle-launcher.exe` in the zip (same bytes, same
+SHA-256), and it shows its own SHA-256 before it does anything.
+
+1. **SHA-256.** Compare the file you downloaded with the table below and with the release's `SHA256SUMS.txt`:
+
+   ```powershell
+   Get-FileHash .\hle-d3d12-amd-setup.exe
+   ```
+
+2. **Properties.** From 2026-12-08 (second release) on, the program's Properties, Details tab, show its name
+   (hle-d3d12-amd), its version and the source commit it was built from.
+3. **Antivirus.** Each file is scanned with Windows Security before upload, and its VirusTotal report is linked
+   below by SHA-256. You can upload the file to VirusTotal yourself too.
+4. **Source.** Everything in a release is built from this repository: the commit is in the program's
+   Properties and in the release notes.
+
+## Releases
+
+| Release | Setup SHA-256 | Zip SHA-256 | Windows Security | VirusTotal (setup) |
+|---|---|---|---|---|
+| v2026.12.08.1816 | `f17a88586f2b5197e7fcbdcaead48dbf0d7e181e2dc9448502ce5949860640e5` | `ca7ee5b6ffb80822d5354acf063cfdf9715664076557663fdadf79b2f6107c62` | no threats (signatures 1.463.660.0) | [report](https://www.virustotal.com/gui/file/f17a88586f2b5197e7fcbdcaead48dbf0d7e181e2dc9448502ce5949860640e5) |
+| v2026.12.08.1717 | `dccdd66649127b8bee42adaca2773cdd6c7f0660afc011433a14a3d51d0db97f` | `ca2d9e7a24a21e71628bb7eb1f7a26ab6db1b26227421c785c91bc13e64319c5` | no threats (signatures 1.463.660.0) | [4/67](https://www.virustotal.com/gui/file/dccdd66649127b8bee42adaca2773cdd6c7f0660afc011433a14a3d51d0db97f), machine-learning labels only |
+
+## About antivirus detections
+
+The programs are not signed with a paid certificate, so Windows may say the publisher is unknown ("Windows
+protected your PC": More info, Run anyway), and a few antivirus engines that judge new files by machine learning
+(labels ending in `!ml`, or "malicious confidence") may flag them. Those are guesses from the file's traits (new,
+unsigned, downloads a zip and makes a shortcut), not a known threat. The first release's setup carried a
+PowerShell script inside it and had no version information; from the second release on, the setup does the
+download, the SHA-256 check and the install itself and carries its version information and manifest, which is
+what brought the count down. Each row above gives the count as it was when the release was published; the link
+always shows the current one.

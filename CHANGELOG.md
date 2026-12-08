@@ -3,6 +3,17 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-08 Saves page and a lighter setup
+
+- New Saves page: your saves as the game lists them, each with its name, date and time and slot; the latest
+  autosave and the latest save made by hand are marked. The launcher finds them by itself on any PC (the
+  starts' own logs and a search of AppData\Local); if they are in another folder, one click plays with them or
+  copies them over (what was there is backed up first). Back up now keeps a dated copy. Nothing deletes a save.
+- The setup no longer runs a PowerShell script: download, SHA-256 check and install are done by the program
+  itself, with a progress bar.
+- The program's Properties (Details) show its name, version and source commit, and it runs without
+  administrator rights.
+
 ## 2026-12-08 Launcher and updates
 
 - Home fits the window: every choice of the start is changed right there, the warnings are always in view,
