@@ -1526,6 +1526,187 @@ function Clear-Caches($S) {
 # repository and are never touched.
 $updateSource = $(if ($env:HLE_UPDATE_SOURCE) { $env:HLE_UPDATE_SOURCE } else { 'https://github.com/LibsMQG/hle-d3d12-amd' })
 $updateBranch = $(if ($env:HLE_UPDATE_BRANCH) { $env:HLE_UPDATE_BRANCH } else { 'main' })
+
+# A ready-made copy (scripts\make-release.ps1 made it: release.json beside launcher.cmd) is updated from the
+# newest release of the public repository, with no Git and no Rust on this PC: hle-release.json says the
+# version, the zip, its size and SHA-256 and what is new; the zip has every file of the copy. HLE_RELEASE_SOURCE
+# names another place (an https address or a folder holding the two files), for a test.
+$releaseFile = Join-Path $repo 'release.json'
+$releaseSource = $(if ($env:HLE_RELEASE_SOURCE) { $env:HLE_RELEASE_SOURCE.TrimEnd('/', '\') } else { 'https://github.com/LibsMQG/hle-d3d12-amd/releases/latest/download' })
+$releaseManifest = 'hle-release.json'
+
+# A file of the release source as text: from a folder, or over https.
+function Read-ReleaseText([string]$Name) {
+    if (Test-Path -LiteralPath $releaseSource -PathType Container) { return [IO.File]::ReadAllText((Join-Path $releaseSource $Name)) }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $web = New-Object Net.WebClient
+    try {
+        $web.Headers['User-Agent'] = 'hle-d3d12-amd start window'
+        $web.Encoding = [Text.Encoding]::UTF8
+        $web.DownloadString("$releaseSource/$Name")
+    } finally { $web.Dispose() }
+}
+
+# CHANGELOG.md of this copy: its versions' headings.
+function Get-LocalChangelogHeads {
+    $f = Join-Path $repo 'CHANGELOG.md'
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return @() }
+    @([IO.File]::ReadAllLines($f) | Where-Object { $_ -match '^##\s+(.+?)\s*$' } | ForEach-Object { ($_ -replace '^##\s+', '').Trim() })
+}
+
+# -UpdateCheck for a ready-made copy: the installed release.json against the newest hle-release.json.
+function Get-ReleaseFacts {
+    $f = [ordered]@{ mode = 'release'; source = $releaseSource; branch = ''; built = ''; builtShort = ''; head = ''; latest = ''; latestShort = ''
+        state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(); canUpdate = $false; running = $false; bytes = 0
+    }
+    $f.running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+    try { $mine = [IO.File]::ReadAllText($releaseFile) | ConvertFrom-Json } catch { $f.state = 'norelease'; $f.text = "release.json of this copy could not be read ($($_.Exception.Message))."; return $f }
+    $f.head = [string]$mine.version; $f.built = $f.head; $f.builtShort = $f.head
+    try { $new = (Read-ReleaseText $releaseManifest) | ConvertFrom-Json }
+    catch {
+        $f.state = 'offline'
+        $f.text = "Could not read the newest release from $releaseSource ($($_.Exception.Message -replace '\s+$', '')). Check the internet connection and try again."
+        return $f
+    }
+    $f.latest = [string]$new.version; $f.latestShort = $f.latest; $f.bytes = [long]$new.bytes
+    if ($f.latest -eq $f.head) { $f.state = 'current'; $f.text = "Up to date: version $($f.head) is the newest."; return $f }
+    if ([string]$new.built -le [string]$mine.built) { $f.state = 'ahead'; $f.text = "This copy ($($f.head)) is not older than the newest release ($($f.latest)): nothing to update."; return $f }
+    $have = @(Get-LocalChangelogHeads)
+    $f.changes = @(@($new.changes) | Where-Object { $_ -and $have -notcontains [string]$_.head } | ForEach-Object { [ordered]@{ head = [string]$_.head; items = @($_.items | ForEach-Object { [string]$_ }) } })
+    $f.count = [math]::Max(1, $f.changes.Count)
+    $f.state = 'available'
+    $f.text = "Update available: version $($f.latest) ($([math]::Round($f.bytes / 1MB)) MB, ready to use: nothing is built on this PC)."
+    $f.canUpdate = -not $f.running
+    $f
+}
+
+# -Update for a ready-made copy: the zip downloaded (with its progress), its size and SHA-256 checked, its
+# files put in place of this copy's (the old ones kept aside in .update-backup until every new one is in;
+# the running window's exe renamed .old, which the new window removes), the files the new version has not
+# any more taken away. On a failure everything goes back.
+function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
+    $work = Join-Path $env:LOCALAPPDATA 'hle\downloads'
+    $zipFile = Join-Path $work 'hle-release.zip'
+    $stage = Join-Path $work 'hle-release.part'
+    $backup = Join-Path $repo '.update-backup'
+    $placed = [Collections.Generic.List[string]]::new()   # new files written where there was none
+    $kept = [Collections.Generic.List[string]]::new()     # old files moved into $backup (relative paths)
+    $winExe = Join-Path $repo 'target\release\hle-launcher.exe'
+    $renamed = $false
+    $undo = {
+        foreach ($r in $placed) { Remove-Item -LiteralPath (Join-Path $repo $r) -Force -ErrorAction SilentlyContinue }
+        foreach ($r in $kept) {
+            $to = Join-Path $repo $r
+            New-Item -ItemType Directory -Force (Split-Path $to -Parent) | Out-Null
+            Move-Item -LiteralPath (Join-Path $backup $r) -Destination $to -Force -ErrorAction SilentlyContinue
+        }
+        if ($renamed -and (Test-Path -LiteralPath "$winExe.old")) {
+            if (Test-Path -LiteralPath $winExe) { Remove-Item -LiteralPath $winExe -Force -ErrorAction SilentlyContinue }
+            Move-Item -LiteralPath "$winExe.old" -Destination $winExe -Force -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $web = $null
+    try {
+        & $SetState 1 'Checking what is needed'
+        & $Say "Update of the ready-made copy in $repo from $releaseSource"
+        if (Get-Process -Name hle -ErrorAction SilentlyContinue) { throw 'the game (hle.exe) is running. Close it first.' }
+        $mine = [IO.File]::ReadAllText($releaseFile) | ConvertFrom-Json
+        $new = (Read-ReleaseText $releaseManifest) | ConvertFrom-Json
+        & $Say "Now at version $($mine.version); the newest is $($new.version)."
+        if (-not $new.zip -or [string]$new.zip -match '[\\/]' -or -not $new.sha256 -or [long]$new.bytes -le 0) { throw "$releaseManifest names no zip to get." }
+
+        & $SetState 2 'Downloading the new version'
+        New-Item -ItemType Directory -Force $work | Out-Null
+        foreach ($x in @($zipFile, $stage)) { if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force } }
+        $Progress.unit = 'MB'
+        $Progress.total = [int][math]::Ceiling([long]$new.bytes / 1MB)
+        if (Test-Path -LiteralPath $releaseSource -PathType Container) {
+            Copy-Item -LiteralPath (Join-Path $releaseSource $new.zip) -Destination $zipFile
+            $Progress.done = $Progress.total
+        } else {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $req = [Net.HttpWebRequest]::Create("$releaseSource/$($new.zip)")
+            $req.UserAgent = 'hle-d3d12-amd start window'
+            $web = $req.GetResponse()
+            $in = $web.GetResponseStream()
+            $out = [IO.File]::Create($zipFile)
+            try {
+                $buf = New-Object byte[] (1MB)
+                $got = 0L
+                $last = [Diagnostics.Stopwatch]::StartNew()
+                while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $out.Write($buf, 0, $n)
+                    $got += $n
+                    if ($last.ElapsedMilliseconds -ge 300) { $Progress.done = [int]($got / 1MB); $Progress.line = "Downloaded $([int]($got / 1MB)) of $($Progress.total) MB"; & $SetState 0 ''; $last.Restart() }
+                }
+            } finally { $out.Dispose(); $in.Dispose() }
+            $Progress.done = $Progress.total
+        }
+        $Progress.unit = ''
+        & $SetState 3 'Checking the download'
+        $len = (Get-Item -LiteralPath $zipFile).Length
+        if ($len -ne [long]$new.bytes) { throw "the zip came with $len bytes, not the $($new.bytes) the release lists" }
+        $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipFile).Hash
+        if ($sha -ne ([string]$new.sha256).ToUpperInvariant()) { throw 'the zip is not the one the release lists (its SHA-256 differs)' }
+        & $Say 'The zip is the one the release lists (size and SHA-256).'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $stage)
+        $newInfo = [IO.File]::ReadAllText((Join-Path $stage 'release.json')) | ConvertFrom-Json
+        $newFiles = @($newInfo.files | ForEach-Object { [string]$_ })
+        if (-not ($newFiles -contains 'target\release\hle.exe') -or -not ($newFiles -contains 'target\release\hle-launcher.exe')) { throw 'the zip has no hle.exe or hle-launcher.exe' }
+        foreach ($r in $newFiles) {
+            if ($r -match '(^|\\)\.\.(\\|$)' -or [IO.Path]::IsPathRooted($r)) { throw "the zip names a file outside the copy ($r)" }
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $r) -PathType Leaf)) { throw "the zip lacks $r, which its release.json lists" }
+        }
+
+        & $SetState 4 'Putting the new files in place'
+        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+        New-Item -ItemType Directory -Force $backup | Out-Null
+        if (Test-Path -LiteralPath $winExe) {
+            if (Test-Path -LiteralPath "$winExe.old") { Remove-Item -LiteralPath "$winExe.old" -Force -ErrorAction SilentlyContinue }
+            Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop
+            $renamed = $true
+        }
+        $oldFiles = @($mine.files | ForEach-Object { [string]$_ })
+        $all = @($newFiles + $oldFiles | Where-Object { $_ -and $_ -ne 'target\release\hle-launcher.exe' } | Sort-Object -Unique)
+        $i = 0
+        $Progress.total = $all.Count
+        foreach ($r in $all) {
+            $i++
+            $to = Join-Path $repo $r
+            if (Test-Path -LiteralPath $to -PathType Leaf) {
+                $aside = Join-Path $backup $r
+                New-Item -ItemType Directory -Force (Split-Path $aside -Parent) | Out-Null
+                Move-Item -LiteralPath $to -Destination $aside -Force -ErrorAction Stop
+                $kept.Add($r)
+            }
+            if ($newFiles -contains $r) {
+                New-Item -ItemType Directory -Force (Split-Path $to -Parent) | Out-Null
+                Copy-Item -LiteralPath (Join-Path $stage $r) -Destination $to -Force -ErrorAction Stop
+                if (-not $kept.Contains($r)) { $placed.Add($r) }
+            }
+            $Progress.done = $i
+            if ($i % 25 -eq 0) { & $SetState 0 '' }
+        }
+        Copy-Item -LiteralPath (Join-Path $stage 'target\release\hle-launcher.exe') -Destination $winExe -Force -ErrorAction Stop
+        Copy-Item -LiteralPath (Join-Path $stage 'release.json') -Destination $releaseFile -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+        & $SetState 5 'Done'
+        & $Say ''
+        & $Say "Updated to version $($newInfo.version). The launcher restarts now."
+        0
+    } catch {
+        & $undo
+        & $Say ''
+        & $Say "Update failed: $($_.Exception.Message -replace '\s+$', '')"
+        & $Say 'Nothing changed: the version you had is still the one that runs.'
+        1
+    } finally {
+        if ($web) { $web.Dispose() }
+        foreach ($x in @($zipFile, $stage)) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
 # How many crates each build had last time (its progress bar's length).
 $unitsFile = Join-Path $kept 'update-units.ini'
 
@@ -1631,6 +1812,7 @@ function Get-ShortSha([string]$Sha) { if ($Sha.Length -ge 8) { $Sha.Substring(0,
 
 # -UpdateCheck: what the Updates tab and Home say, as JSON.
 function Get-UpdateFacts([string]$Built) {
+    if (Test-Path -LiteralPath $releaseFile -PathType Leaf) { return Get-ReleaseFacts }
     $f = [ordered]@{ source = $updateSource; branch = $updateBranch; built = $Built; builtShort = (Get-ShortSha $Built); head = ''; latest = ''; latestShort = ''
         state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(Get-UpdateNeeds); canUpdate = $false; running = $false
     }
@@ -1693,14 +1875,19 @@ function Invoke-Update {
         $writer.AutoFlush = $true
     }
     $say = { param([string]$Text) Write-Host $Text; if ($writer) { $writer.WriteLine($Text) } }
-    $progress = @{ step = 0; steps = 5; title = ''; done = 0; total = 0; line = '' }
+    $progress = @{ step = 0; steps = 5; title = ''; done = 0; total = 0; line = ''; unit = '' }
     $setState = {
         param([int]$Step, [string]$Title)
         if ($Step -gt 0) { $progress.step = $Step; $progress.title = $Title; $progress.done = 0; $progress.total = 0 }
         if ($State) {
-            $j = [ordered]@{ step = $progress.step; steps = $progress.steps; title = $progress.title; done = $progress.done; total = $progress.total; line = $progress.line } | ConvertTo-Json -Compress
+            $j = [ordered]@{ step = $progress.step; steps = $progress.steps; title = $progress.title; done = $progress.done; total = $progress.total; line = $progress.line; unit = $progress.unit } | ConvertTo-Json -Compress
             try { [IO.File]::WriteAllText("$State.new", $j, (New-Object Text.UTF8Encoding $false)); Move-Item -LiteralPath "$State.new" -Destination $State -Force } catch { }
         }
+    }
+    if (Test-Path -LiteralPath $releaseFile -PathType Leaf) {
+        $code = @(Invoke-ReleaseUpdate $say $setState $progress)[-1]
+        if ($writer) { $writer.Close() }
+        return $code
     }
     $release = Join-Path $repo 'target\release'
     $hleExe = Join-Path $release 'hle.exe'
