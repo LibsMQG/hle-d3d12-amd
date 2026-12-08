@@ -32,6 +32,11 @@
 #                            that file) in %LOCALAPPDATA%\hle\memory.ini
 #   -Caches                  the cache folder and what emptying it removes, as JSON (the Engine tab)
 #   -EmptyCaches             empties them (not while hle.exe runs) and says how it went, as JSON
+#   -UpdateCheck -Built <c>  the public repository's newest commit against <c> (the commit the window was
+#                            built from) and what an update needs on this PC, as JSON (the Updates tab)
+#   -Update -State <f> -Log <f>  moves this repository to that commit and builds the engine and the window,
+#                            its progress in the -State file and its lines in the -Log file; everything put
+#                            back when a step fails (the window's Update now, after the user said yes)
 # Every choice is a switch of scripts\play.ps1, one of the engine's settings (docs/environment-variables.md):
 # the window only keeps them and starts play.ps1 with them. What is not chosen here is the engine's own,
 # or the in-game menu's (F10), which keeps its choices in the saves folder. Nothing is downloaded but AMD's
@@ -56,7 +61,10 @@ param(
     [switch]$Memory,
     [string]$MemoryRun = '',
     [switch]$Caches,
-    [switch]$EmptyCaches
+    [switch]$EmptyCaches,
+    [switch]$UpdateCheck,
+    [switch]$Update,
+    [string]$Built = ''
 )
 $ErrorActionPreference = 'Stop'
 # Numbers and times in English, whatever the PC's language.
@@ -74,35 +82,33 @@ $ffxFound = $null
 # The choices: the value kept in the file, then what the window shows. The first one is the default,
 # which the start then does not name (the engine's own, or its generic preset's, or F10's).
 $options = [ordered]@{
-    Build           = @(@('auto', 'found by itself'), @('release', 'release'), @('diag', 'diag (the same code, its own folder)'))
-    Preset          = @(@('auto', "by this PC's card, RAM and processors"), @('off', "off: the engine's own defaults"))
-    Console         = @(@('auto', "the preset's (Series X from 14 GB of the card's memory)"), @('series-x', 'full-size (series-x)'), @('series-s', 'smaller (series-s)'))
+    Build           = @(@('auto', 'Automatic (release if built)'), @('release', 'Release'), @('diag', 'Diagnostic copy'))
+    Preset          = @(@('auto', 'Automatic (reads this PC)'), @('off', "Off (the engine's defaults)"))
+    Console         = @(@('auto', 'Automatic (by graphics memory)'), @('series-x', 'High (Series X)'), @('series-s', 'Lower (Series S)'))
     # (Made for this screen once its size is known: Get-OutputOptions.)
-    Output          = @(@('title', "the title's own (3840x2160)"), @('screen', "the screen's size"), @('2560x1440', '2560x1440'),
+    Output          = @(@('title', 'Game default (3840x2160)'), @('screen', 'Match this screen'), @('2560x1440', '2560x1440'),
         @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
-    Window          = @(@('pc', "this PC's setting"), @('borderless', 'borderless fullscreen'), @('window', 'a window'))
-    FrameRate       = @(@('title', "the title's own (30)"), @('40', '40'), @('60', '60'), @('120', '120'), @('240', '240'),
-        @('unlimited', "unlimited (the engine's top, 1000)"))
-    Hdr             = @(@('off', 'off'), @('on', 'on (with Windows HDR on)'))
-    Counter         = @(@('off', 'off: F9 shows it'), @('small', 'small, from the start'), @('medium', 'medium, from the start'))
-    Fsr             = @(@('auto', "the engine's pick (FSR where AMD's DLLs are found)"), @('off', "off (the title's own upscaler)"),
-        @('native', 'FSR native (the output size)'), @('quality', 'FSR quality (2/3)'), @('balanced', 'FSR balanced (0.58)'),
-        @('performance', 'FSR performance (1/2)'))
-    FrameGen        = @(@('off', 'off'), @('2x', '2x'), @('3x', '3x'), @('4x', '4x'))
-    AntiLag         = @(@('off', 'off'), @('on', 'on'))
-    SkipMovies      = @(@('off', 'play them'), @('once', 'skip the opening ones'), @('all', 'skip all (menus stay dark)'))
-    Controls        = @(@('auto', "the F10 menu's, else mouse and keyboard until a pad is used"), @('pad', 'joypad'),
-        @('mnk', 'mouse and keyboard'))
-    Prompts         = @(@('auto', "the F10 menu's, else by the controls and the pad connected"), @('xbox', 'Xbox'),
-        @('playstation', 'PlayStation'), @('keys', 'keyboard keys'))
-    Language        = @(@('auto', "Windows' language"), @('it', 'Italiano'), @('en', 'English'))
-    GameLanguage    = @(@('auto', "this PC's (Windows' language)"), @('it', "Italiano: the title's text and subtitles"), @('en', 'English'))
-    Mods            = @(@('on', "loaded from mods\ (the engine's default)"), @('off', 'none'))
-    PipelineThreads = @(@('auto', 'by processors and RAM'), @('4', '4'), @('8', '8'), @('12', '12'), @('16', '16'))
-    Cores           = @(@('fast', "the better cores (the engine's default)"), @('ccd', 'one CCD'), @('title', "the title's own"), @('free', 'free: as Windows puts them'))
-    EmptyLists      = @(@('skip', "left out (the engine's default)"), @('send', 'sent as the title makes them'))
-    FrameTimes      = @(@('off', 'off'), @('on', 'on: a file a start, beside the logs'))
-    LogFile         = @(@('on', 'on'), @('off', 'off'))
+    Window          = @(@('pc', 'Automatic'), @('borderless', 'Borderless fullscreen'), @('window', 'Windowed'))
+    FrameRate       = @(@('title', 'Game default (30 fps)'), @('40', '40 fps'), @('60', '60 fps'), @('120', '120 fps'), @('240', '240 fps'),
+        @('unlimited', 'Unlimited'))
+    Hdr             = @(@('off', 'Off'), @('on', 'On'))
+    Counter         = @(@('off', 'Hidden (F9 shows it)'), @('small', 'Small'), @('medium', 'Detailed'))
+    Fsr             = @(@('auto', 'Automatic'), @('off', "Off (the game's own)"),
+        @('native', 'Native AA (100 %)'), @('quality', 'Quality (67 %)'), @('balanced', 'Balanced (58 %)'),
+        @('performance', 'Performance (50 %)'))
+    FrameGen        = @(@('off', 'Off'), @('2x', '2x'), @('3x', '3x'), @('4x', '4x'))
+    AntiLag         = @(@('off', 'Off'), @('on', 'On'))
+    SkipMovies      = @(@('off', 'Play them'), @('once', 'Skip the intro videos'), @('all', 'Skip all videos'))
+    Controls        = @(@('auto', 'Automatic'), @('pad', 'Controller'), @('mnk', 'Mouse and keyboard'))
+    Prompts         = @(@('auto', 'Automatic'), @('xbox', 'Xbox'), @('playstation', 'PlayStation'), @('keys', 'Keyboard'))
+    Language        = @(@('auto', 'Same as Windows'), @('it', 'Italiano'), @('en', 'English'))
+    GameLanguage    = @(@('auto', 'Same as Windows'), @('it', 'Italiano'), @('en', 'English'))
+    Mods            = @(@('on', 'Load mods'), @('off', "Don't load mods"))
+    PipelineThreads = @(@('auto', 'Automatic'), @('4', '4'), @('8', '8'), @('12', '12'), @('16', '16'))
+    Cores           = @(@('fast', 'Fastest cores'), @('ccd', 'One CCD'), @('title', "The game's own"), @('free', 'Let Windows decide'))
+    EmptyLists      = @(@('skip', 'Skip them (faster)'), @('send', 'Send them'))
+    FrameTimes      = @(@('off', 'Off'), @('on', 'On'))
+    LogFile         = @(@('on', 'On'), @('off', 'Off'))
 }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
@@ -113,43 +119,44 @@ $translationKeys = @()
 # the title waits there (the panel at the top of the picture counts them); the next starts load them
 # from the cache. One way, kept as the window's one "preset".
 $warmPresets = [ordered]@{
-    menu = @{ Name = 'At the menu'; Minutes = 0; Near = 0; Time = 'about 14 min once, then seconds'; Mark = 'the engine''s way'
-        Text = 'Every pipeline the title asks for, made while it waits at its menu.'
-        Help = "The title waits at its menu until every pipeline it asked for is made (compute first, the slowest), with a panel at the top of the picture: percentage, made of all, the pace and the time left. Measured on an RX 7900 XTX with a Ryzen 9 5900X: 60,619 pipelines in about 14 minutes, the first time and after a new driver. The next starts load them from the cache, and nothing is made in game."
+    menu = @{ Name = 'At the menu'; Minutes = 0; Near = 0; Time = 'about 14 min the first time, then seconds'; Mark = 'recommended'
+        Text = 'The game prepares every shader while it waits at its menu, so nothing stutters in game.'
+        Help = "The first time (and after a new graphics driver) the game waits at its menu until every shader pipeline it asked for is prepared, with a panel at the top of the picture: percentage, done of all, pace and time left. Measured on an RX 7900 XTX with a Ryzen 9 5900X: 60,619 pipelines in about 14 minutes. Later starts load them from the cache in seconds, and nothing is prepared during play."
     }
 }
 # The earlier engine's preload names, read as this one.
 $renamedPresets = @{ played = 'menu'; likely = 'menu'; most = 'menu'; all = 'menu'; base = 'menu'; near5 = 'menu'; near20 = 'menu'; around = 'menu'; complete = 'menu'; none = 'menu'; off = 'menu' }
 # Kept as text: a path, or nothing for the one found by itself.
 $texts = @('Exe', 'Config', 'FidelityFX', 'More')
-# What each choice does, as its tooltip (docs/environment-variables.md has every setting).
+# What each choice does, shown under its name: the first sentence says what changes in the game, the next
+# ones what is recommended and the details (docs/environment-variables.md has every setting).
 $help = @{
-    Exe             = "Your own copy's executable. Found by itself: the one the manifest names in game_dir of hle.toml (or HLE_GAME_DIR), else a copy found on this PC."
-    Config          = 'The settings file of the start (hle.toml: where your copy, the caches and the saves are, [paths] game_dir, cache_dir, data_dir). Found by itself: HLE_CONFIG, else hle.toml in the repository folder; none, the engine uses %LOCALAPPDATA%\hle.'
-    FidelityFX      = "The folder with AMD's FidelityFX DLLs for PC (amd_fidelityfx_loader_dx12.dll and the ones beside it), for FSR and frame generation (HLE_FSR_PATH). Found by itself: an fsr folder beside hle.exe, where Get AMD's DLLs puts them, or a folder of them next to the repository folder."
-    Build           = 'release: target\release\hle.exe. diag: target\diag\hle.exe, the same code in its own folder (to keep a second build). Found by itself: release if it is built, else diag.'
-    Preset          = "The engine's generic preset (HLE_PRESET): at the start it reads the card (its memory), the RAM and the processors, and picks where nothing else did: the console Series X with 14 GB of card memory or more, Series S below; pipelines kept in RAM from 60 GB of RAM. The log says what it saw and what it picked. Off: the engine's own defaults."
-    Console         = "The console model the title starts as (--console). The preset's: Series X from 14 GB of the card's memory, Series S below. Series S: a smaller scene and that model's memory budgets, for cards with 8 to 12 GB."
-    Output          = "The size the title draws and lays out its picture for (HLE_RESOLUTION), in place of its own 3840x2160 (16:9 sizes). This screen's size: the largest of them that fits this screen."
-    Window          = "Borderless fullscreen or a window (HLE_DISPLAY_MODE). This PC's setting: HLE_DISPLAY_MODE when this PC sets it, a window when HLE_FULLSCREEN or VICTORY_FULLSCREEN is 0, else borderless. Alt+Enter switches it in game."
-    FrameRate       = "The frame rate the title aims for (HLE_FRAME_RATE), in place of its own 30; it wins over the F10 menu's. It goes into the title's own setting (its frame interval and the least step of its game clock) and into the engine's frame clock. Unlimited: the engine's top cap, 1000 (a 1 ms clock), so the card and the processor set the pace; presents never wait for the screen (with tearing where Windows allows it). With frame generation the generated frames come on top."
-    Hdr             = 'Native HDR10 output (HLE_HDR) when Windows HDR is on.'
-    Counter         = 'The performance panel (frame rate and time, the layer''s counters) shown from the start (HLE_PERF_OVERLAY); F9 shows and hides it in game at any time.'
-    Fsr             = "AMD FSR upscaling (HLE_UPSCALER, HLE_UPSCALER_SCALE). The engine's pick: FSR where AMD's DLLs are found, at its own scale (performance, 1/2), else the title's own. Native renders at the output size, quality at 2/3, balanced at 0.58, performance at 1/2. Off: the title's own upscaler. Needs AMD's DLLs (Files)."
-    FrameGen        = "Pictures generated between the title's frames (HLE_FRAME_GENERATION): more frames shown, not more of the title's, and a little more latency. Needs FSR. Never together with AFMF in AMD Software."
-    AntiLag         = "AMD Radeon Anti-Lag 2 (HLE_ANTILAG2): the driver paces each frame's game tick just before the title reads input. Off while frame generation runs. Also a row of the F10 menu."
-    SkipMovies      = 'Skips the movies (HLE_SKIP_BINK): the logos and intros, or also the looping menu backgrounds, which then stay dark.'
-    Controls        = "How you play (HLE_CONTROLS). Joypad: the pad only, the mouse is not captured. Mouse and keyboard: the PC's own controls all the time (controls.ini has the keys). The F10 menu's: its Controls row, else mouse and keyboard until a pad is used. Also a row of the F10 menu; this choice, when named, wins over it."
-    Prompts         = "The button icons the title shows (HLE_PROMPTS), chosen once at the start. The F10 menu's: its row, else keyboard keys with mouse and keyboard or no pad connected, PlayStation symbols with a DualSense or DualShock 4, else Xbox. Also a row of the F10 menu; this choice, when named, wins over it."
-    Language        = "The language of the engine's menu (F10), panels and messages (HLE_LANGUAGE). Windows' language: Italian on an Italian Windows. Also a row of the F10 menu."
-    GameLanguage    = "The language the title itself asks for (HLE_GAME_LANGUAGE): its own text, menus and subtitles. The voice stays the one the title ships (the original English). This PC's: Windows' language, Italian on an Italian Windows. Takes effect at the next start."
-    Mods            = 'The .dll and .asi files of the mods folder beside hle.exe, loaded or not (HLE_NO_MODS).'
-    PipelineThreads = "The threads that make pipelines (HLE_PRELOAD_THREADS). By processors and RAM: while the title waits at its menu one a logical processor, capped by the RAM and at 8 on AMD cards (for a compiler crash on RX 9070 XT, which the compiler guard now covers). Measured: all pipelines from scratch in 2,104 s with 8 and 1,723 s with 12 (12 threads, 32 GB)."
-    Cores           = "Where the title's threads run (HLE_CORES). The better cores: on an X3D part the larger-cache CCD, on a hybrid CPU the performance cores; on a CPU whose cores are all alike nothing is bound. One CCD: also binds a CCD of a symmetric Ryzen when it has enough processors (a 5900X's 12 are fewer than the 14 the console wants: nothing changes there)."
-    EmptyLists      = "Lists with nothing for the card left out of a submission (HLE_SKIP_EMPTY_LISTS): about 190 a frame on the title, +6.5 % average fps (RX 7900 XTX). Also a row of the F10 menu. Off with the D3D12 crash marks (HLE_D3D12_DRED)."
-    FrameTimes      = "The time between presents, one line a present, to a file beside the start's log (HLE_FRAMETIMES): for 1 % lows and frame pacing."
-    LogFile         = "The start's output kept in $logs too, a file a start."
-    More            = 'Any other setting, NAME=value;NAME=value (play.ps1 -More), over the ones the tabs make: docs/environment-variables.md lists them.'
+    Exe             = "The game's own .exe, from your copy of the game. Leave it empty and the launcher finds it: game_dir of hle.toml (or HLE_GAME_DIR), the copy it found last time, then a search of this PC (Xbox app folders, Steam libraries, Desktop, Documents, Downloads, every fixed and USB drive). Browse picks it by hand and is remembered."
+    Config          = "The engine's settings file, hle.toml: where your copy of the game, the caches and the saves are ([paths] game_dir, cache_dir, data_dir). Leave it empty to use HLE_CONFIG or hle.toml in the repository folder; without one the engine keeps caches and saves in %LOCALAPPDATA%\hle."
+    FidelityFX      = "The folder with AMD's FidelityFX DLLs (amd_fidelityfx_loader_dx12.dll and the ones beside it), needed only for AMD FSR and frame generation (HLE_FSR_PATH). Leave it empty and it is found: an fsr folder beside hle.exe, the folder Get AMD's DLLs fills, or a folder of them near the repository."
+    Build           = "Which copy of the engine starts: target\release\hle.exe or target\diag\hle.exe (the same code, kept apart). Recommended: Automatic, which takes release when it is built."
+    Preset          = "Lets the engine pick settings for this PC's graphics card, RAM and processor at each start (HLE_PRESET): the console model by graphics memory (High from 14 GB), and shader data kept in RAM from 60 GB of RAM. Recommended: Automatic; the log says what it saw and picked."
+    Console         = "How detailed the game's world is: the game starts as one of two console models (--console). High is the full detail; Lower draws a smaller scene with smaller memory budgets, for graphics cards with 8 to 12 GB. Recommended: Automatic (High from 14 GB of graphics memory)."
+    Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160; all sizes are 16:9. Match this screen takes the largest one that fits your screen. A lower resolution means more frames per second and a softer picture."
+    Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN or VICTORY_FULLSCREEN is 0, else borderless fullscreen."
+    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30; it wins over the F10 menu. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
+    Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
+    Counter         = 'Shows the performance overlay (frame rate, frame time and the engine''s counters) from the first frame (HLE_PERF_OVERLAY). F9 shows and hides it in game at any time.'
+    Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Advanced > Files)."
+    FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more."
+    AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu."
+    SkipMovies      = 'Skips the logo and intro videos at the start (HLE_SKIP_BINK). Skip all videos also stops the looping menu backgrounds, which then stay dark. Recommended: Skip the intro videos.'
+    Controls        = "What you play with (HLE_CONTROLS). Controller: the gamepad only, the mouse is left free. Mouse and keyboard: the PC controls all the time (keys in controls.ini). Automatic: the F10 menu's choice, else mouse and keyboard until a gamepad is used. When set here, it wins over the F10 menu."
+    Prompts         = "Which button icons the game shows on screen (HLE_PROMPTS), chosen at the start. Automatic: the F10 menu's choice, else keyboard keys with mouse and keyboard, PlayStation symbols with a DualSense or DualShock 4, otherwise Xbox. When set here, it wins over the F10 menu."
+    Language        = "The language of the engine's own overlay: the F10 menu, the panels and the messages (HLE_LANGUAGE). Same as Windows: Italian on an Italian Windows, else English. Also a row of the F10 menu."
+    GameLanguage    = "The language of the game's own text, menus and subtitles (HLE_GAME_LANGUAGE). The voices stay in the original English. Same as Windows: Italian on an Italian Windows. Takes effect at the next start."
+    Mods            = 'Loads the .dll and .asi files from the mods folder beside hle.exe (HLE_NO_MODS turns them off). Turn mods off to rule them out when something goes wrong.'
+    PipelineThreads = "How many processor threads prepare the game's shaders while it waits at its menu (HLE_PRELOAD_THREADS). More threads finish sooner but use more RAM. Automatic: one per logical processor, capped by the RAM and at 8 on AMD cards. Measured from scratch: 2,104 s with 8 threads, 1,723 s with 12 (32 GB of RAM)."
+    Cores           = "Which processor cores run the game's threads (HLE_CORES). Fastest cores: on an X3D processor the large-cache CCD, on a hybrid one the performance cores; on a processor whose cores are all alike nothing is bound. One CCD also binds one CCD of a regular Ryzen when it has enough threads. Recommended: Fastest cores."
+    EmptyLists      = "Leaves out GPU command lists that hold no work (HLE_SKIP_EMPTY_LISTS): about 190 a frame, measured +6.5 % average fps on an RX 7900 XTX. Recommended: Skip them. Also a row of the F10 menu; off with HLE_D3D12_DRED."
+    FrameTimes      = "Writes the time between frames, one line per frame, to a file beside the start's log (HLE_FRAMETIMES): for measuring 1 % lows and frame pacing. Recommended: Off unless you are measuring."
+    LogFile         = "Keeps each start's output in $logs, one file per start: what you send when reporting a problem. Recommended: On."
+    More            = 'Any other engine setting, as NAME=value;NAME=value (play.ps1 -More), applied over the ones above: docs/environment-variables.md lists them all.'
 }
 # The time of this start, for the files it names (frame times).
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -232,8 +239,8 @@ function Get-ScreenMode {
 # The resolutions the window offers: the title's own, the screen's, and its other sizes.
 function Get-OutputOptions {
     $mode = Get-ScreenMode
-    $list = @(@('title', "the title's own (3840x2160)"),
-        @('screen', $(if ($mode -ne 'title') { "this screen's size ($mode)" } else { "the screen's size" })))
+    $list = @(@('title', 'Game default (3840x2160)'),
+        @('screen', $(if ($mode -ne 'title') { "Match this screen ($mode)" } else { 'Match this screen' })))
     foreach ($m in $wideSizes) { if ($m -ne '3840x2160') { $list += , @($m, $m) } }
     $list
 }
@@ -281,64 +288,234 @@ function Find-TitleExe([string]$Dir) {
     ''
 }
 
-# Where a copy of the title is kept on this PC, for choices that came from another PC (a picked path
-# or a game_dir that is not here). A folder is preferred when it holds the same executable's name
-# ($ExeName) or has the same folder name ($FolderName); failing both, any copy beside this repository,
-# where the copy of a PC set up for this title usually is. The manifest in the usual places, one
-# folder down: beside the repository, the user's folders, and the games folders of each fixed drive.
-# '' if none. Looked for once.
-function Search-GameDir([string]$ExeName, [string]$FolderName) {
-    $roots = @()
-    $beside = (Split-Path $repo -Parent)
-    foreach ($p in @($beside, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'),
-            (Join-Path $env:USERPROFILE 'Documents'))) {
-        if ($p) { $roots += $p }
+# Where a copy of the game is kept on this PC, when no path is picked and hle.toml names none that is
+# here (a new PC, or choices from another PC). Looked for in the places games are put, a few folders
+# deep, with a cap on the folders and the time:
+#   - the folder this one was found in last time (%LOCALAPPDATA%\hle\game-found.txt), checked again;
+#   - beside the repository, the Desktop, Documents and Downloads as Windows names them (moved to
+#     OneDrive or another drive too: [Environment]::GetFolderPath and the shell's own folders);
+#   - on every fixed and USB drive: the Xbox app's games folder, read from the hidden .GamingRoot file
+#     the app writes at the drive's root (its folder may have any name: XboxGames by default, where a
+#     game is <folder>\<game>\Content), and the usual games folders (Games, XboxGames, Epic Games, ...);
+#   - Steam's libraries (steamapps\libraryfolders.vdf);
+#   - each drive's own root, two folders down.
+# A folder is a copy when it holds MicrosoftGame.config. Preferred: the same executable's name
+# ($ExeName), then the same folder name ($FolderName), then one beside this repository. Where it looked
+# goes to $searchLog and to %LOCALAPPDATA%\hle\logs\game-search.log. '' if none.
+$foundFile = Join-Path $kept 'game-found.txt'
+$searchLogFile = Join-Path $logs 'game-search.log'
+$searchLog = New-Object Collections.Generic.List[string]
+$searchSeconds = 0.0
+# At most this many folders looked into, and this long, for a whole search.
+$searchFolders = 25000
+$searchTime = 12
+# Folders never gone into: Windows' own, other programs' data, build folders.
+$searchSkip = @('Windows', '$Recycle.Bin', 'System Volume Information', '$WINDOWS.~BT', '$WinREAgent', 'Recovery', 'ProgramData',
+    'AppData', 'WindowsApps', 'node_modules', '.git', 'target', 'Config.Msi', 'MSOCache', 'PerfLogs', 'Intel', 'AMD', 'NVIDIA',
+    'Windows Kits', 'WindowsPowerShell', 'Common Files', 'Reference Assemblies', 'dotnet', 'Python', 'cache', 'Caches')
+
+# A shell folder as Windows names it now (moved ones too), '' if not known: one .NET knows by its name,
+# else one the shell knows (shell:Downloads).
+function Get-ShellFolder([string]$Name, [string]$Shell) {
+    if ($Name) {
+        try {
+            $p = [Environment]::GetFolderPath($Name)
+            if ($p) { return $p }
+        } catch { }
     }
-    try {
-        foreach ($d in [IO.DriveInfo]::GetDrives()) {
-            if ($d.DriveType -eq 'Fixed' -and $d.IsReady) {
-                foreach ($sub in @('Games', 'Game', 'XboxGames', 'SteamLibrary\steamapps\common', 'Epic Games')) {
-                    $roots += (Join-Path $d.RootDirectory.FullName $sub)
-                }
-            }
-        }
-    } catch { }
-    $found = @()
-    foreach ($r in $roots) {
-        if (-not (Test-Path -LiteralPath $r -PathType Container)) { continue }
-        foreach ($c in @($r) + @(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })) {
-            if (Test-Path -LiteralPath (Join-Path $c 'MicrosoftGame.config') -PathType Leaf) { $found += $c }
-        }
+    if ($Shell) {
+        try {
+            $p = (New-Object -ComObject Shell.Application).NameSpace("shell:$Shell").Self.Path
+            if ($p -and (Test-Path -LiteralPath $p -PathType Container)) { return $p }
+        } catch { }
     }
-    if ($ExeName) {
-        foreach ($c in $found) { if (@(Get-ManifestExeNames $c) -contains $ExeName) { return $c } }
-    }
-    if ($FolderName) {
-        foreach ($c in $found) { if ((Split-Path $c -Leaf) -ieq $FolderName) { return $c } }
-    }
-    if (-not $ExeName -and -not $FolderName) {
-        foreach ($c in $found) { if (Test-Inside $c $beside) { return $c } }
-    }
-    # Nothing with the same name: a copy beside this repository is still the likely one.
-    foreach ($c in $found) { if (Test-Inside $c $beside) { return $c } }
     ''
 }
 
+# The games folders the Xbox app keeps on a drive, from the .GamingRoot file at its root: "RGBX", a
+# count, then the folders as UTF-16 text, each ended by a zero (relative to the drive's root).
+function Read-GamingRoot([string]$Drive) {
+    $f = Join-Path $Drive '.GamingRoot'
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return @() }
+    try { $b = [IO.File]::ReadAllBytes($f) } catch { return @() }
+    if ($b.Length -lt 6 -or $b.Length -gt 65536) { return @() }
+    $at = $(if ([Text.Encoding]::ASCII.GetString($b, 0, 4) -eq 'RGBX') { 8 } else { 0 })
+    if ($b.Length -le $at) { return @() }
+    $n = ($b.Length - $at) - (($b.Length - $at) % 2)
+    $text = [Text.Encoding]::Unicode.GetString($b, $at, $n)
+    @($text -split [char]0 | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '[\x00-\x1f<>|"?*]' } | ForEach-Object {
+            if ($_ -match '^[A-Za-z]:') { $_ } else { Join-Path $Drive $_.TrimStart('\') }
+        })
+}
+
+# Steam's library folders (their steamapps\common), from libraryfolders.vdf.
+function Get-SteamLibraries {
+    $steam = @()
+    try { $steam += (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath } catch { }
+    if (${env:ProgramFiles(x86)}) { $steam += (Join-Path ${env:ProgramFiles(x86)} 'Steam') }
+    $libs = @()
+    foreach ($s in @($steam | Where-Object { $_ })) {
+        $s = $s -replace '/', '\'
+        $libs += (Join-Path $s 'steamapps\common')
+        $vdf = Join-Path $s 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf -PathType Leaf) {
+            try {
+                foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vdf), '"path"\s+"([^"]+)"')) {
+                    $libs += (Join-Path ($m.Groups[1].Value -replace '\\\\', '\') 'steamapps\common')
+                }
+            } catch { }
+        }
+    }
+    @($libs | Select-Object -Unique)
+}
+
+# The places looked in, in order: @(@{ Path; Depth; Why }).
+function Get-SearchPlaces {
+    $places = New-Object Collections.Generic.List[object]
+    $add = { param($p, [int]$depth, [string]$why) if ($p) { $places.Add(@{ Path = [string]$p; Depth = $depth; Why = $why }) } }
+    & $add (Split-Path $repo -Parent) 2 'beside the repository'
+    & $add (Get-ShellFolder 'Desktop' '') 3 'Desktop'
+    & $add (Get-ShellFolder 'MyDocuments' '') 3 'Documents'
+    & $add (Get-ShellFolder '' 'Downloads') 3 'Downloads'
+    if ($env:USERPROFILE) { & $add (Join-Path $env:USERPROFILE 'Downloads') 3 'Downloads' }
+    if ($env:OneDrive) { & $add $env:OneDrive 3 'OneDrive' }
+    $drives = @()
+    try { $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { ($_.DriveType -eq 'Fixed' -or $_.DriveType -eq 'Removable') -and $_.IsReady }) } catch { }
+    foreach ($d in $drives) {
+        $root = $d.RootDirectory.FullName
+        foreach ($g in @(Read-GamingRoot $root)) { & $add $g 2 "Xbox app games folder on $root (.GamingRoot)" }
+        foreach ($sub in @('XboxGames', 'Games', 'Game', 'Giochi', 'Epic Games', 'GOG Games', 'SteamLibrary\steamapps\common',
+                'Program Files\ModifiableWindowsApps', 'Program Files\Epic Games', 'Program Files (x86)\Steam\steamapps\common')) {
+            & $add (Join-Path $root $sub) 2 "games folder on $root"
+        }
+    }
+    foreach ($lib in @(Get-SteamLibraries)) { & $add $lib 2 'Steam library' }
+    foreach ($d in $drives) { & $add $d.RootDirectory.FullName 2 "$($d.DriveType.ToString().Replace('Removable', 'USB').ToLower()) drive $($d.RootDirectory.FullName)" }
+    # Each folder once (the first, the deepest look wins as it comes first or the same).
+    $seen = @{}
+    @($places | Where-Object {
+            $k = $_.Path.TrimEnd('\').ToLowerInvariant()
+            if ($seen.ContainsKey($k)) { $false } else { $seen[$k] = $true; $true }
+        })
+}
+
+function Add-SearchNote([string]$Text) { $script:searchLog.Add($Text) }
+
+function Search-GameDir([string]$ExeName, [string]$FolderName) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $script:searchLog.Clear()
+    $beside = (Split-Path $repo -Parent)
+    $found = New-Object Collections.Generic.List[string]
+    $budget = $searchFolders
+    $hint = [bool]($ExeName -or $FolderName)
+    $pick = {
+        if ($ExeName) { foreach ($c in $found) { if (@(Get-ManifestExeNames $c) -contains $ExeName) { return $c } } }
+        if ($FolderName) { foreach ($c in $found) { if ((Split-Path $c -Leaf) -ieq $FolderName) { return $c } } }
+        foreach ($c in $found) { if (Test-Inside $c $beside) { return $c } }
+        if ($found.Count) { return $found[0] }
+        ''
+    }
+    $skip = @{}
+    foreach ($n in $searchSkip) { $skip[$n.ToLowerInvariant()] = $true }
+    $done = @{}
+    foreach ($place in @(Get-SearchPlaces)) {
+        if (-not (Test-Path -LiteralPath $place.Path -PathType Container)) { continue }
+        if ($clock.Elapsed.TotalSeconds -gt $searchTime -or $budget -le 0) {
+            Add-SearchNote "stopped: the search's cap ($searchFolders folders, $searchTime s) was reached before $($place.Path)"
+            break
+        }
+        $looked = 0
+        $hits = 0
+        $other = 0
+        $queue = New-Object Collections.Generic.Queue[object]
+        $queue.Enqueue(@($place.Path, 0))
+        while ($queue.Count -and $budget -gt 0 -and $clock.Elapsed.TotalSeconds -le $searchTime) {
+            $item = $queue.Dequeue()
+            $dir = [string]$item[0]
+            $key = $dir.TrimEnd('\').ToLowerInvariant()
+            if ($done.ContainsKey($key)) { continue }
+            $done[$key] = $true
+            $looked++
+            $budget--
+            if (Test-Path -LiteralPath (Join-Path $dir 'MicrosoftGame.config') -PathType Leaf) {
+                # Other games of the Xbox app (PC ones) have a manifest too: only a console title's counts.
+                if (Test-ConsoleManifest $dir) { $found.Add($dir); $hits++ } else { $other++ }
+                continue
+            }
+            if ($item[1] -ge $place.Depth) { continue }
+            try {
+                foreach ($sub in [IO.Directory]::EnumerateDirectories($dir)) {
+                    $leaf = [IO.Path]::GetFileName($sub)
+                    if ($skip.ContainsKey($leaf.ToLowerInvariant()) -or $leaf.StartsWith('.')) { continue }
+                    $queue.Enqueue(@($sub, ($item[1] + 1)))
+                }
+            } catch { }
+        }
+        Add-SearchNote ("looked in {0} ({1}, {2} folders deep): {3} folders{4}{5}" -f $place.Path, $place.Why, $place.Depth, $looked,
+            $(if ($hits) { ", found $hits" } else { '' }), $(if ($other) { ", $other other game(s) skipped (not an Xbox Series title)" } else { '' }))
+        # A copy found and nothing to prefer among several, or the one preferred: no need to look further.
+        if ($found.Count -and -not $hint) { break }
+        $same = @($found | Where-Object { ($ExeName -and @(Get-ManifestExeNames $_) -contains $ExeName) -or ($FolderName -and (Split-Path $_ -Leaf) -ieq $FolderName) })
+        if ($same.Count) { break }
+    }
+    $script:searchSeconds = $clock.Elapsed.TotalSeconds
+    $result = & $pick
+    Add-SearchNote ([string]::Format($en, '{0} in {1:0.0} s: {2}', $(if ($result) { 'found' } else { 'not found' }), $script:searchSeconds,
+            $(if ($result) { $result } else { 'no folder with MicrosoftGame.config in the places above' })))
+    foreach ($c in $found) { if ($c -ne $result) { Add-SearchNote "also a copy: $c" } }
+    try {
+        New-Item -ItemType Directory -Force $logs | Out-Null
+        $head = "Game search $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') (hle launcher)"
+        [IO.File]::WriteAllLines($searchLogFile, [string[]](@($head) + $script:searchLog), (New-Object Text.UTF8Encoding $false))
+    } catch { }
+    $result
+}
+
+# Whether a folder with a MicrosoftGame.config holds a console title, as the games this engine runs are:
+# an executable its manifest names, there, 64-bit, importing DLLs this PC has not (the console's own, which
+# the engine serves). A PC game of the Xbox app has a manifest too, and imports only this PC's DLLs.
+function Test-ConsoleManifest([string]$Dir) {
+    foreach ($n in @(Get-ManifestExeNames $Dir)) {
+        $exe = Join-Path $Dir $n
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        $pe = Read-PeImports $exe
+        if ($pe -and $pe.Machine -eq 0x8664 -and @(Get-ForeignImports $exe $pe.Dlls).Count) { return $true }
+    }
+    $false
+}
+
+# The folder the game was found in last time, when it still holds the game ('' if not).
+function Get-FoundBefore {
+    if (-not (Test-Path -LiteralPath $foundFile -PathType Leaf)) { return '' }
+    try { $d = ([IO.File]::ReadAllText($foundFile)).Trim() } catch { return '' }
+    if ($d -and (Test-Path -LiteralPath (Join-Path $d 'MicrosoftGame.config') -PathType Leaf)) { $d } else { '' }
+}
+
+function Save-FoundBefore([string]$Dir) {
+    try {
+        New-Item -ItemType Directory -Force $kept | Out-Null
+        [IO.File]::WriteAllText($foundFile, $Dir, (New-Object Text.UTF8Encoding $false))
+    } catch { }
+}
+
 # Your copy's executable: the one picked, when it is still there (the choices may come from another
-# PC); else that in HLE_GAME_DIR or in the game folder of hle.toml; else a copy found on this PC.
-# @{ Path; From }.
+# PC); else that in HLE_GAME_DIR or in the game folder of hle.toml; else the one found last time; else a
+# copy found on this PC. @{ Path; From }.
 function Resolve-Exe($S) {
-    if ($S.Exe -and (Test-Path -LiteralPath $S.Exe -PathType Leaf)) { return @{ Path = $S.Exe; From = 'picked' } }
+    if ($S.Exe -and (Test-Path -LiteralPath $S.Exe -PathType Leaf)) { return @{ Path = $S.Exe; From = 'picked with Browse' } }
     $dir = $env:HLE_GAME_DIR
     $from = 'HLE_GAME_DIR'
     if (-not $dir) { $dir = Get-ConfigValue (Get-ConfigPath $S) 'game_dir'; $from = 'game_dir of hle.toml' }
-    $why = $(if ($S.Exe) { ' (the picked path is not here)' } else { '' })
+    $why = $(if ($S.Exe) { ' (the path picked is not on this PC)' } else { '' })
     $found = Find-TitleExe $dir
     if ($found) { return @{ Path = $found; From = "$from$why" } }
+    $before = Get-FoundBefore
+    if ($before -and ($found = Find-TitleExe $before)) { return @{ Path = $found; From = "found on this PC earlier$why" } }
     if ($null -eq $script:exeFound) {
         $exeName = $(if ($S.Exe) { Split-Path $S.Exe -Leaf } else { '' })
         $folderName = $(if ($dir) { Split-Path $dir -Leaf } else { '' })
         $script:exeFound = Search-GameDir $exeName $folderName
+        if ($script:exeFound) { Save-FoundBefore $script:exeFound }
     }
     $found = Find-TitleExe $script:exeFound
     if ($found) { return @{ Path = $found; From = "found on this PC$why" } }
@@ -723,12 +900,12 @@ function Get-ForeignImports([string]$Path, [string[]]$Dlls) {
 # beside it names, when there is one (MicrosoftGame.config); without one, a program whose imports
 # are a console title's, the biggest beside it.
 function Test-TitleExe([string]$Path, [string]$GameDir) {
-    if (-not $Path) { return New-Check 'bad' "Not found: pick your own copy's executable (Files)." }
+    if (-not $Path) { return New-Check 'bad' "Not found on this PC. Click Browse on Home and pick the game's .exe (in the folder that holds MicrosoftGame.config)." }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return New-Check 'bad' "No file $Path." }
-    if ((Split-Path $Path -Leaf) -ieq 'hle.exe') { return New-Check 'bad' 'That is the translator itself: pick your own copy of the title.' }
+    if ((Split-Path $Path -Leaf) -ieq 'hle.exe') { return New-Check 'bad' 'That is the engine itself (hle.exe): pick the game''s own .exe.' }
     $pe = Read-PeImports $Path
-    if (-not $pe) { return New-Check 'bad' 'Not a Windows program (no PE image).' }
-    if ($pe.Machine -ne 0x8664) { return New-Check 'bad' 'Not a 64-bit x86 program: not the title.' }
+    if (-not $pe) { return New-Check 'bad' 'Not a program: pick the game''s .exe.' }
+    if ($pe.Machine -ne 0x8664) { return New-Check 'bad' 'Not a 64-bit program: not the game.' }
     $dir = Split-Path $Path -Parent
     $name = Split-Path $Path -Leaf
     $manifest = Join-Path $dir 'MicrosoftGame.config'
@@ -737,15 +914,15 @@ function Test-TitleExe([string]$Path, [string]$GameDir) {
         $named = @([regex]::Matches([IO.File]::ReadAllText($manifest), '<Executable\b[^>]*?\bName="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
     }
     if ($named.Count) {
-        if ($named -notcontains $name) { return New-Check 'bad' "The title's manifest beside it names $($named -join ', '): pick that one." }
-        $text = "The title's executable, as its manifest names it"
+        if ($named -notcontains $name) { return New-Check 'bad' "The game's manifest beside it names $($named -join ', '): pick that one." }
+        $text = "The game's executable, as its manifest names it"
     } else {
         $foreign = @(Get-ForeignImports $Path $pe.Dlls)
-        if (-not $foreign.Count) { return New-Check 'warn' "No manifest beside it, and none of its $($pe.Dlls.Count) imports is a console title's: is it the title?" }
-        $text = "No manifest beside it; its imports are a console title's ($($foreign.Count) DLLs this PC has not, such as $(($foreign | Select-Object -First 2) -join ', '))"
+        if (-not $foreign.Count) { return New-Check 'warn' "No MicrosoftGame.config beside it, and it does not look like a console game: is it the game?" }
+        $text = "No MicrosoftGame.config beside it, but it looks like a console game ($($foreign.Count) console DLLs, such as $(($foreign | Select-Object -First 2) -join ', '))"
         $length = (Get-Item -LiteralPath $Path).Length
         $bigger = @(Get-ChildItem -LiteralPath $dir -Filter *.exe -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt $length })
-        if ($bigger.Count) { return New-Check 'warn' "$text; but $($bigger[0].Name) beside it is bigger, and the title's is the biggest as a rule." }
+        if ($bigger.Count) { return New-Check 'warn' "$text; but $($bigger[0].Name) beside it is bigger, and the game's own is usually the biggest." }
     }
     if ($GameDir -and (Test-Path -LiteralPath $GameDir -PathType Container) -and -not (Test-Inside $Path $GameDir)) { return New-Check 'warn' "$text; but it is not in game_dir of hle.toml ($GameDir)." }
     New-Check 'ok' "$text."
@@ -755,7 +932,7 @@ function Test-TitleExe([string]$Path, [string]$GameDir) {
 # folders it names that this PC has. A game_dir of another PC's (a copied hle.toml) only warns: the
 # copy is picked or found by itself, and the start names it.
 function Test-Config([string]$Path) {
-    if (-not $Path) { return New-Check 'warn' 'None: the program keeps its caches and saves in %LOCALAPPDATA%\hle, and your copy is found by itself.' }
+    if (-not $Path) { return New-Check 'ok' 'None needed: the engine keeps its caches and saves in %LOCALAPPDATA%\hle, and the game is found by itself.' }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return New-Check 'bad' "No file $Path." }
     if ([IO.File]::ReadAllText($Path) -notmatch '(?m)^\s*\[paths\]\s*$') { return New-Check 'bad' 'No [paths] table in it: not an hle.toml (hle.example.toml shows one).' }
     $game = Get-ConfigValue $Path 'game_dir'
@@ -781,7 +958,7 @@ function Test-Config([string]$Path) {
 # a folder and its files' times.
 $signatures = @{}
 function Test-FidelityFX([string]$Path) {
-    if (-not $Path) { return New-Check 'warn' "Not found: only FSR and frame generation need them. Get AMD's DLLs (Files) fetches them from AMD, or pick their folder." }
+    if (-not $Path) { return New-Check 'warn' "Not found: only AMD FSR and frame generation need them. Get AMD's DLLs (Advanced > Files) downloads them from AMD, or pick their folder." }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return New-Check 'bad' "No folder $Path." }
     if (-not (Test-Path -LiteralPath (Join-Path $Path $ffxLoader))) { return New-Check 'bad' "No $ffxLoader in it: not AMD's FidelityFX DLLs for PC." }
     $dlls = @(Get-ChildItem -LiteralPath $Path -Filter *.dll -File -ErrorAction SilentlyContinue)
@@ -810,8 +987,8 @@ function Get-Warnings($S) {
     $config = Get-ConfigPath $S
     $copy = Resolve-Exe $S
     $exe = Test-TitleExe $copy.Path (Get-ConfigValue $config 'game_dir')
-    if ($exe.Level -ne 'ok') { $w += "Your copy: $($exe.Text)" }
-    if ($S.Exe -and $S.Exe -ne $copy.Path -and $copy.Path) { $w += "Your copy: the path picked ($($S.Exe)) is not here: using $($copy.Path)." }
+    if ($exe.Level -ne 'ok') { $w += "Game: $($exe.Text)" }
+    if ($S.Exe -and $S.Exe -ne $copy.Path -and $copy.Path) { $w += "Game: the path picked ($($S.Exe)) is not on this PC; using $($copy.Path)." }
     $settings = Test-Config $config
     if ($settings.Level -eq 'bad') { $w += "Settings file: $($settings.Text)" }
     if ($S.Config -and $S.Config -ne $config) {
@@ -822,26 +999,26 @@ function Get-Warnings($S) {
     }
     $build = Resolve-Build $S
     $dir = Join-Path $repo "target\$build"
-    if (-not (Test-Path (Join-Path $dir 'hle.exe'))) { $w += "No target\$build\hle.exe yet: build it first (README.md, Build)." }
-    elseif (-not (Test-Path (Join-Path $dir 'D3D12\D3D12Core.dll'))) { $w += "Agility SDK: no target\$build\D3D12\D3D12Core.dll; the engine falls back to Windows' own Direct3D 12 (README.md, Build)." }
+    if (-not (Test-Path (Join-Path $dir 'hle.exe'))) { $w += "Not built: target\$build\hle.exe is missing. Build it (README.md, Build), or use Updates to build it." }
+    elseif (-not (Test-Path (Join-Path $dir 'D3D12\D3D12Core.dll'))) { $w += "Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12 (README.md, Build)." }
     $ffxPath = (Find-FidelityFX $S).Path
     if ($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') {
         $ffx = Test-FidelityFX $ffxPath
-        if ($ffx.Level -ne 'ok') { $w += "AMD's DLLs: $($ffx.Text)" }
+        if ($ffx.Level -ne 'ok') { $w += "AMD FSR files: $($ffx.Text)" }
     }
-    if ($S.FidelityFX -and $S.FidelityFX -ne $ffxPath -and $ffxPath) { $w += "AMD's DLLs: the folder picked ($($S.FidelityFX)) is not here: using $ffxPath." }
+    if ($S.FidelityFX -and $S.FidelityFX -ne $ffxPath -and $ffxPath) { $w += "AMD FSR files: the folder picked ($($S.FidelityFX)) is not on this PC; using $ffxPath." }
     if ($S.FrameGen -ne 'off') {
-        if ($S.Fsr -eq 'off') { $w += 'Frame generation needs FSR: with the title''s own upscaler it stays off.' }
-        else { $w += 'Frame generation: never together with AFMF in AMD Software.' }
-        if ($S.AntiLag -eq 'on') { $w += 'Frame generation: Anti-Lag 2 stays off while it runs.' }
+        if ($S.Fsr -eq 'off') { $w += 'Frame generation needs AMD FSR on: with Upscaling off it stays off.' }
+        else { $w += 'Frame generation: turn AFMF off in AMD Software, they do not work together.' }
+        if ($S.AntiLag -eq 'on') { $w += 'Frame generation: Anti-Lag 2 is not active while it runs.' }
     }
     if ($S.Console -eq 'series-s' -and $S.Output -notin @('title', '1920x1080', '1664x936', '1280x720')) {
-        $w += 'Resolution: on the smaller console model a picture above 1920x1080 passes the memory budgets its scene is made for.'
+        $w += 'Resolution: with Detail level Lower, keep the resolution at 1920x1080 or less (its memory budgets are made for that).'
     }
-    if ($S.EmptyLists -eq 'send') { $w += 'Engine: empty lists sent to the card, about 6 % slower on average.' }
+    if ($S.EmptyLists -eq 'send') { $w += 'Engine: empty GPU work is sent too, about 6 % slower on average.' }
     $cache = Get-CacheDir $S
     $blobs = @(Get-ChildItem -LiteralPath (Join-Path $cache 'pipelines') -Directory -Filter 'blobs-*' -ErrorAction SilentlyContinue)
-    if (-not $blobs.Count) { $w += "Pipelines: none in the cache yet ($cache). The first start makes every one at the title's menu, with the panel at the top of the picture (about 14 min on an RX 7900 XTX with a Ryzen 9 5900X)." }
+    if (-not $blobs.Count) { $w += "First start: the game prepares its shaders at its menu once, about 14 minutes (RX 7900 XTX, Ryzen 9 5900X); a panel at the top shows how far. Later starts take seconds." }
     $w
 }
 
@@ -1218,10 +1395,291 @@ function Clear-Caches($S) {
     [ordered]@{ text = 'Emptied: the next start makes them again.'; level = 'ok' }
 }
 
+# ---------------------------------------------------------------------------
+# Updates (the window's Updates tab). The public repository, read without an account: git ls-remote and
+# git fetch over https (HLE_UPDATE_SOURCE and HLE_UPDATE_BRANCH name another one, for a test). The
+# check (-UpdateCheck -Built <commit>) compares the commit hle-launcher.exe was built from with the
+# newest one there and lists what is new; nothing in the repository changes but FETCH_HEAD. The update
+# (-Update, only after the user said yes in the window, never while hle.exe runs) moves this repository
+# forward to it (git merge --ff-only: refused when this copy has changes or commits of its own), builds
+# the engine and the window (cargo build --locked --release, with its progress in -State and every line
+# in -Log), and on any failure puts back what was there: the commit, hle.exe and hle-launcher.exe. The
+# window then starts the new hle-launcher.exe. The choices, the saves and the caches are not in the
+# repository and are never touched.
+$updateSource = $(if ($env:HLE_UPDATE_SOURCE) { $env:HLE_UPDATE_SOURCE } else { 'https://github.com/LibsMQG/hle-d3d12-amd' })
+$updateBranch = $(if ($env:HLE_UPDATE_BRANCH) { $env:HLE_UPDATE_BRANCH } else { 'main' })
+# How many crates each build had last time (its progress bar's length).
+$unitsFile = Join-Path $kept 'update-units.ini'
+
+# A program's full path, with cargo's own folder and Git's usual ones looked in too ('' if none).
+function Find-Tool([string]$Name) {
+    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+    if ((Test-Path $cargoBin) -and ($env:Path -notlike "*$cargoBin*")) { $env:Path = "$cargoBin;$env:Path" }
+    $c = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    if ($Name -eq 'git') {
+        foreach ($p in @("$env:ProgramFiles\Git\cmd\git.exe", "${env:ProgramFiles(x86)}\Git\cmd\git.exe", "$env:LOCALAPPDATA\Programs\Git\cmd\git.exe")) {
+            if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { $env:Path = "$(Split-Path $p -Parent);$env:Path"; return $p }
+        }
+    }
+    ''
+}
+
+# git in the repository folder: its output lines, and $LASTEXITCODE as git left it.
+function Invoke-Git {
+    $ErrorActionPreference = 'Continue'
+    $out = @(& git -C $repo @args 2>&1 | ForEach-Object { "$_" })
+    $out
+}
+
+# The Rust toolchain rust-toolchain.toml asks for ('' if none).
+function Get-PinnedToolchain {
+    $f = Join-Path $repo 'rust-toolchain.toml'
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return '' }
+    $m = [regex]::Match([IO.File]::ReadAllText($f), '(?m)^\s*channel\s*=\s*"([^"]+)"')
+    if ($m.Success) { $m.Groups[1].Value } else { '' }
+}
+
+# What an update needs on this PC: @(@{ name; ok; text; fix }).
+function Get-UpdateNeeds {
+    $needs = @()
+    $git = Find-Tool 'git'
+    $needs += [ordered]@{ name = 'Git'; ok = [bool]$git; text = $(if ($git) { $git } else { 'not found' }); fix = 'Install Git for Windows: https://git-scm.com/download/win' }
+    $isRepo = $false
+    if ($git) { $isRepo = (@(Invoke-Git rev-parse --is-inside-work-tree) -join '') -eq 'true' }
+    $needs += [ordered]@{ name = 'This folder is a Git copy'; ok = $isRepo; text = $(if ($isRepo) { $repo } else { "$repo has no Git history (downloaded as a zip?)" })
+        fix = 'Get the launcher with git clone https://github.com/LibsMQG/hle-d3d12-amd, then build it once.' }
+    $rustup = Find-Tool 'rustup'
+    $cargo = Find-Tool 'cargo'
+    $pin = Get-PinnedToolchain
+    $haveRust = [bool]($rustup -and $cargo)
+    $pinText = ''
+    if ($haveRust -and $pin) {
+        $list = @(& $rustup toolchain list 2>$null | ForEach-Object { "$_" })
+        $pinText = $(if (@($list | Where-Object { $_ -like "$pin*" }).Count) { ", Rust $pin installed" } else { ", Rust $pin will be installed by the update" })
+    }
+    $needs += [ordered]@{ name = 'Rust (rustup and cargo)'; ok = $haveRust; text = $(if ($haveRust) { "$cargo$pinText" } else { 'not found' })
+        fix = 'Install Rust with rustup: https://rustup.rs (it reads the version from rust-toolchain.toml).' }
+    # The C++ build tools: an installation vswhere (the Visual Studio Installer's own tool) lists, with the
+    # 64-bit linker in it.
+    $vc = ''
+    $vswhere = @(Resolve-Path -Path (Join-Path ${env:ProgramFiles(x86)} '* Visual Studio\Installer\vswhere.exe') -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($vswhere.Count) {
+        foreach ($i in @(& $vswhere[0].Path -products * -property installationPath 2>$null)) {
+            if (@(Resolve-Path -Path (Join-Path $i 'VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe') -ErrorAction SilentlyContinue).Count) { $vc = $i; break }
+        }
+    }
+    $needs += [ordered]@{ name = 'Visual Studio Build Tools (C++)'; ok = [bool]$vc; text = $(if ($vc) { $vc } else { 'not found' })
+        fix = 'Install the Build Tools for Visual Studio with "Desktop development with C++": https://aka.ms/vs/17/release/vs_BuildTools.exe' }
+    $sdk = ''
+    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
+    $lib = @(Get-ChildItem -LiteralPath (Join-Path $kits 'Lib') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'um\x64\kernel32.lib') } | Sort-Object Name -Descending | Select-Object -First 1)
+    if ($lib) { $sdk = "$kits ($($lib[0].Name))" }
+    $needs += [ordered]@{ name = 'Windows SDK'; ok = [bool]$sdk; text = $(if ($sdk) { $sdk } else { 'not found' })
+        fix = 'It comes with the Build Tools ("Desktop development with C++" includes a Windows SDK).' }
+    $needs
+}
+
+function Get-ShortSha([string]$Sha) { if ($Sha.Length -ge 8) { $Sha.Substring(0, 8) } else { $Sha } }
+
+# -UpdateCheck: what the Updates tab and Home say, as JSON.
+function Get-UpdateFacts([string]$Built) {
+    $f = [ordered]@{ source = $updateSource; branch = $updateBranch; built = $Built; builtShort = (Get-ShortSha $Built); head = ''; latest = ''; latestShort = ''
+        state = 'unknown'; text = ''; count = 0; commits = @(); dirty = $false; needs = @(Get-UpdateNeeds); canUpdate = $false; running = $false
+    }
+    $f.running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+    $git = Find-Tool 'git'
+    if (-not $git) { $f.state = 'nogit'; $f.text = 'Updates need Git for Windows (see below).'; return $f }
+    if (-not ($f.needs | Where-Object { $_.name -eq 'This folder is a Git copy' -and $_.ok })) {
+        $f.state = 'norepo'; $f.text = 'This folder has no Git history, so it cannot be updated in place (see below).'; return $f
+    }
+    $f.head = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
+    if (-not $Built -or $Built -eq 'unknown') { $Built = $f.head; $f.built = $Built; $f.builtShort = Get-ShortSha $Built }
+    $remote = @(Invoke-Git ls-remote $updateSource "refs/heads/$updateBranch")
+    if ($LASTEXITCODE -ne 0 -or -not $remote.Count -or $remote[0] -notmatch '^([0-9a-f]{40})\s') {
+        $f.state = 'offline'
+        $f.text = "Could not reach $updateSource ($(($remote | Select-Object -Last 1) -replace '^fatal:\s*', '')). Check the internet connection and try again."
+        return $f
+    }
+    $f.latest = $Matches[1]
+    $f.latestShort = Get-ShortSha $f.latest
+    $f.dirty = [bool](@(Invoke-Git status --porcelain --untracked-files=no) | Where-Object { $_ }).Count
+    if ($f.latest -eq $Built -and $f.latest -eq $f.head) { $f.state = 'current'; $f.text = 'Up to date: this is the newest version.'; return $f }
+    # The new commits themselves (a small download into this repository's history; nothing is changed).
+    $null = Invoke-Git fetch --quiet --no-tags $updateSource $updateBranch
+    if ($LASTEXITCODE -ne 0) { $f.state = 'offline'; $f.text = "Could not download the list of changes from $updateSource."; return $f }
+    $null = Invoke-Git merge-base --is-ancestor $f.head FETCH_HEAD
+    $forward = $LASTEXITCODE -eq 0
+    if ($f.latest -eq $f.head) {
+        # The source is already the newest; this window was built from an older one.
+        $f.state = 'rebuild'
+        $f.text = "The files are already at the newest version ($($f.latestShort)), but this launcher was built from $($f.builtShort): Update builds it again."
+    } elseif ($forward) {
+        $lines = @(Invoke-Git log --no-merges --format='%H%x09%cs%x09%s' -n 40 "$($f.head)..FETCH_HEAD")
+        $f.count = [int]((@(Invoke-Git rev-list --count --no-merges "$($f.head)..FETCH_HEAD") -join '').Trim())
+        $f.commits = @($lines | Where-Object { $_ -match "^[0-9a-f]{40}`t" } | ForEach-Object {
+                $p = $_ -split "`t", 3
+                [ordered]@{ sha = (Get-ShortSha $p[0]); date = $p[1]; title = $p[2] }
+            })
+        $f.state = 'available'
+        $f.text = "Update available: $($f.count) change$(if ($f.count -ne 1) { 's' }) since this version."
+    } else {
+        $null = Invoke-Git merge-base --is-ancestor FETCH_HEAD $f.head
+        if ($LASTEXITCODE -eq 0) { $f.state = 'ahead'; $f.text = 'This copy is newer than the public version: nothing to update.' }
+        else { $f.state = 'diverged'; $f.text = 'This copy has changes of its own that are not in the public version, so it is not updated automatically.' }
+    }
+    if ($f.dirty -and $f.state -in @('available', 'rebuild')) { $f.text += ' This folder has files changed by hand: Update refuses until they are put back (git status lists them).' }
+    $f.canUpdate = $f.state -in @('available', 'rebuild') -and -not $f.dirty -and -not $f.running -and -not @($f.needs | Where-Object { -not $_.ok }).Count
+    $f
+}
+
+# -Update: the whole update, said step by step; 0 when built, else 1 with everything put back.
+function Invoke-Update {
+    $ErrorActionPreference = 'Continue'
+    $writer = $null
+    if ($Log) {
+        New-Item -ItemType Directory -Force (Split-Path $Log -Parent) | Out-Null
+        $writer = New-Object IO.StreamWriter($Log, $false, (New-Object Text.UTF8Encoding $false))
+        $writer.AutoFlush = $true
+    }
+    $say = { param([string]$Text) Write-Host $Text; if ($writer) { $writer.WriteLine($Text) } }
+    $progress = @{ step = 0; steps = 5; title = ''; done = 0; total = 0; line = '' }
+    $setState = {
+        param([int]$Step, [string]$Title)
+        if ($Step -gt 0) { $progress.step = $Step; $progress.title = $Title; $progress.done = 0; $progress.total = 0 }
+        if ($State) {
+            $j = [ordered]@{ step = $progress.step; steps = $progress.steps; title = $progress.title; done = $progress.done; total = $progress.total; line = $progress.line } | ConvertTo-Json -Compress
+            try { [IO.File]::WriteAllText("$State.new", $j, (New-Object Text.UTF8Encoding $false)); Move-Item -LiteralPath "$State.new" -Destination $State -Force } catch { }
+        }
+    }
+    $release = Join-Path $repo 'target\release'
+    $hleExe = Join-Path $release 'hle.exe'
+    $winExe = Join-Path $release 'hle-launcher.exe'
+    $oldHead = ''
+    $moved = $false
+    $savedHle = $false
+    $savedWin = $false
+    $fail = {
+        param([string]$Why)
+        & $say ''
+        & $say "Update failed: $Why"
+        # Everything put back as it was.
+        if ($savedHle -and (Test-Path -LiteralPath "$hleExe.bak")) { Copy-Item -LiteralPath "$hleExe.bak" -Destination $hleExe -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
+        if ($savedWin -and (Test-Path -LiteralPath "$winExe.old")) {
+            if (Test-Path -LiteralPath $winExe) { Remove-Item -LiteralPath $winExe -Force -ErrorAction SilentlyContinue }
+            Move-Item -LiteralPath "$winExe.old" -Destination $winExe -Force -ErrorAction SilentlyContinue
+        }
+        if ($moved -and $oldHead) {
+            $null = Invoke-Git reset --keep $oldHead
+            & $say "The files are back at $(Get-ShortSha $oldHead)."
+        }
+        & $say 'Nothing else changed: the previous version is still the one that runs.'
+        if ($writer) { $writer.Close() }
+        1
+    }
+
+    & $setState 1 'Checking what is needed'
+    & $say "Update from $updateSource ($updateBranch) into $repo"
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { return (& $fail 'the game (hle.exe) is running. Close it first.') }
+    $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok })
+    foreach ($m in $missing) { & $say "Missing: $($m.name). $($m.fix)" }
+    if ($missing.Count) { return (& $fail 'something this PC needs to build is missing (above).') }
+    if (@(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
+        foreach ($l in @(Invoke-Git status --short --untracked-files=no)) { & $say "  $l" }
+        return (& $fail 'files in this folder were changed by hand (above): put them back or commit them, then try again.')
+    }
+    $pin = Get-PinnedToolchain
+    if ($pin) {
+        $list = @(& rustup toolchain list 2>$null | ForEach-Object { "$_" })
+        if (-not @($list | Where-Object { $_ -like "$pin*" }).Count) {
+            & $say "Installing Rust $pin (rust-toolchain.toml)..."
+            & rustup toolchain install $pin --profile minimal 2>&1 | ForEach-Object { & $say "  $_" }
+            if ($LASTEXITCODE -ne 0) { return (& $fail "Rust $pin could not be installed.") }
+        }
+    }
+
+    & $setState 2 'Downloading the new version'
+    $oldHead = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
+    & $say "Now at $(Get-ShortSha $oldHead). Downloading..."
+    Invoke-Git fetch --no-tags --progress $updateSource $updateBranch | ForEach-Object { & $say "  $_" }
+    if ($LASTEXITCODE -ne 0) { return (& $fail "the download from $updateSource did not work.") }
+    $newHead = (@(Invoke-Git rev-parse FETCH_HEAD) -join '').Trim()
+    if ($newHead -ne $oldHead) {
+        Invoke-Git merge --ff-only FETCH_HEAD | ForEach-Object { & $say "  $_" }
+        if ($LASTEXITCODE -ne 0) { return (& $fail 'this copy has commits of its own, so it cannot move forward by itself.') }
+        $moved = $true
+        & $say "Files moved to $(Get-ShortSha $newHead)."
+    } else { & $say 'The files are already the newest; building them.' }
+
+    # The exes as they are, to put back on a failure; the running window's exe is renamed (Windows lets a
+    # running program be renamed, not overwritten), and the window removes the .old at its next start.
+    if (Test-Path -LiteralPath $hleExe) { Copy-Item -LiteralPath $hleExe -Destination "$hleExe.bak" -Force; $savedHle = $true }
+    if (Test-Path -LiteralPath $winExe) {
+        if (Test-Path -LiteralPath "$winExe.old") { Remove-Item -LiteralPath "$winExe.old" -Force -ErrorAction SilentlyContinue }
+        try { Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop; $savedWin = $true }
+        catch { return (& $fail "the launcher's exe could not be set aside ($($_.Exception.Message)).") }
+    }
+    $units = Read-KeyFile $unitsFile
+    $parts = @(@{ Step = 3; Title = 'Building the engine (hle.exe)'; Dir = $repo; Key = 'Engine' },
+        @{ Step = 4; Title = 'Building the launcher'; Dir = (Join-Path $repo 'launcher'); Key = 'Launcher' })
+    foreach ($part in $parts) {
+        & $setState $part.Step $part.Title
+        $lock = Join-Path $part.Dir 'Cargo.lock'
+        $guess = [int](@([regex]::Matches([IO.File]::ReadAllText($lock), '(?m)^\[\[package\]\]')).Count * 1.1)
+        $progress.total = [int](Get-KeptNumber $units $part.Key)
+        if (-not $progress.total) { $progress.total = [math]::Max(1, $guess) }
+        & $say ''
+        & $say "$($part.Title): cargo build --locked --release in $($part.Dir)"
+        $count = 0
+        Push-Location $part.Dir
+        try {
+            & cargo build --locked --release --message-format json-render-diagnostics 2>&1 | ForEach-Object {
+                $line = "$_"
+                if ($line.StartsWith('{')) {
+                    if ($line.Contains('"reason":"compiler-artifact"')) {
+                        $count++
+                        $progress.done = $count
+                        if ($count -gt $progress.total) { $progress.total = $count + 1 }
+                        $m = [regex]::Match($line, '"target":\{[^}]*?"name":"([^"]+)"')
+                        if ($m.Success) { $progress.line = "built $($m.Groups[1].Value)" }
+                        & $setState 0 ''
+                    }
+                } elseif ($line.Trim()) {
+                    & $say $line
+                    $progress.line = $line.Trim()
+                    & $setState 0 ''
+                }
+            }
+        } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { return (& $fail "$($part.Title.ToLower()) did not work (its errors are above).") }
+        $units[$part.Key] = [string]$count
+    }
+    try {
+        New-Item -ItemType Directory -Force $kept | Out-Null
+        [IO.File]::WriteAllLines($unitsFile, [string[]]@($units.Keys | Sort-Object | ForEach-Object { "$_=$($units[$_])" }), (New-Object Text.UTF8Encoding $false))
+    } catch { }
+    & $setState 5 'Done'
+    if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
+    & $say ''
+    & $say "Updated to $(Get-ShortSha $newHead) and built. The launcher restarts now."
+    if ($writer) { $writer.Close() }
+    0
+}
+
 # A switch's answer as JSON: in the -Log file (UTF-8, no byte-order mark), else printed.
 function Write-Json($Value) {
     $json = $Value | ConvertTo-Json -Depth 6 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
+}
+
+# Updates first: they need none of the choices.
+if ($UpdateCheck) {
+    Write-Json (Get-UpdateFacts $Built)
+    exit 0
+}
+if ($Update) {
+    exit (@(Invoke-Update)[-1])
 }
 
 # The resolutions this screen allows (a kept one it does not is left at the default).
@@ -1264,9 +1722,9 @@ if ($Facts) {
     $preset = Resolve-Preset $s
     $built = Join-Path $repo "target\$build\hle.exe"
     $stop = Get-SmallerStop $s
-    $blocked = $(if ($exeCheck.Level -eq 'bad') { "your copy ($($exeCheck.Text))" }
-        elseif (-not (Test-Path $built)) { "target\$build\hle.exe, to be built" }
-        elseif ($configCheck.Level -eq 'bad') { "the settings file ($($configCheck.Text))" }
+    $blocked = $(if ($exeCheck.Level -eq 'bad') { "the game (not found yet: Browse on Home)" }
+        elseif (-not (Test-Path $built)) { "the engine to be built (target\$build\hle.exe)" }
+        elseif ($configCheck.Level -eq 'bad') { "the settings file hle.toml ($($configCheck.Text))" }
         elseif ($stop) { $stop.Wait }
         else { '' })
     $shown = [ordered]@{}
@@ -1280,6 +1738,7 @@ if ($Facts) {
         build = $build; built = [bool](Test-Path $built); preset = $preset; blocked = $blocked
         warnings = @(Get-Warnings $s); play = (Format-PlayArgs (Get-PlayArgs $s $false)); output = $options.Output
         tuneShown = $shown; logs = $logs; settings = $Settings; ffxHome = $ffxHome; ffxMB = $ffxMB
+        search = [ordered]@{ notes = @($searchLog); seconds = [math]::Round($searchSeconds, 1); file = $searchLogFile }
     } | ConvertTo-Json -Depth 6 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
     exit 0

@@ -48,7 +48,7 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
@@ -70,7 +70,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
 
-use crate::{Args, Paths, json_object, json_path, json_str, json_string_field, log_file_on, tail_lines, whole_utf8};
+use crate::{Args, COMMIT, Paths, json_object, json_path, json_str, json_string_field, log_file_on, tail_lines, whole_utf8};
 
 /// Something for the page in the queue.
 const WM_SEND: u32 = WM_APP + 1;
@@ -102,6 +102,12 @@ const TITLE_BYTES: u64 = 4 << 30;
 const STEPS_EVERY: Duration = Duration::from_millis(250);
 /// The most of a start's output the Output tab gets at a time.
 const OUTPUT_CHUNK: u64 = 512 * 1024;
+/// How often an update's progress is looked at while it runs.
+const UPDATE_EVERY: Duration = Duration::from_millis(300);
+/// The lines of an update's output the page gets with each step.
+const UPDATE_LINES: usize = 14;
+/// How long a window started by an update waits for the one it replaces to close.
+const AFTER_AT_MOST: Duration = Duration::from_secs(20);
 /// A photograph (`-Shot`) that has not happened by then closes the window anyway.
 const SHOT_AT_MOST: Duration = Duration::from_secs(60);
 
@@ -117,8 +123,9 @@ static FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
 static MEMORY: Mutex<Job> = Mutex::new(Job::IDLE);
 static CACHES: Mutex<Job> = Mutex::new(Job::IDLE);
 static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
+static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
 /// What runs once at a time, and keeps Start back while it runs.
-static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, pagefile: false, emptying: false });
+static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
 static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// What waits for `WM_LATER`.
@@ -142,11 +149,12 @@ impl Job {
     const IDLE: Job = Job { busy: false, again: false };
 }
 
-/// Get AMD's DLLs, Set it (the page file), Empty the caches: running.
+/// Get AMD's DLLs, Set it (the page file), Empty the caches, Update now: running.
 struct Busy {
     ffx: bool,
     pagefile: bool,
     emptying: bool,
+    updating: bool,
 }
 
 /// What shows a window of Windows' own.
@@ -217,8 +225,13 @@ fn another_is_open() -> bool {
 /// Opens the window and runs it; the exit code.
 pub(crate) fn run(args: Args, paths: Paths) -> i32 {
     let shot = args.shot.clone();
+    let after = args.after;
     let _ = ARGS.set(args);
     let _ = PATHS.set(paths);
+    if let Some(pid) = after {
+        wait_for_process(pid, AFTER_AT_MOST);
+    }
+    remove_old_exe();
     if shot.is_none() && another_is_open() {
         return 0;
     }
@@ -263,6 +276,25 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         Some(png) if png.is_file() => 0,
         Some(_) => 1,
         None => 0,
+    }
+}
+
+/// Waits (at most `limit`) for a process to end: the window an update replaces.
+fn wait_for_process(pid: u32, limit: Duration) {
+    // SAFETY: a process opened only to wait on it, and closed.
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(h, limit.as_millis() as u32);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/// The exe an update set aside (`hle-launcher.exe.old`: a running program can be renamed, not
+/// overwritten), removed once it no longer runs.
+fn remove_old_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = fs::remove_file(PathBuf::from(format!("{}.old", exe.display())));
     }
 }
 
@@ -616,6 +648,14 @@ fn on_message(text: &str) {
             let _ = write_whole(&paths().view, rest);
         }
         "facts" => run_job(&FACTS, facts_now),
+        // Search again: the copy found before is forgotten (launcher.ps1 keeps it in
+        // %LOCALAPPDATA%\hle\game-found.txt), then looked for anew.
+        "forgetFound" => {
+            if let Some(kept) = paths().logs.parent() {
+                let _ = fs::remove_file(kept.join("game-found.txt"));
+            }
+            run_job(&FACTS, facts_now);
+        }
         "memory" => run_job(&MEMORY, memory_now),
         "caches" => run_job(&CACHES, caches_now),
         // Not while a start runs (the count runs hle.exe too), nor for a photograph: answered with
@@ -628,6 +668,13 @@ fn on_message(text: &str) {
             }
         }
         "emptyCaches" => empty_caches(),
+        // Not for a photograph: no network there.
+        "updateCheck" => {
+            if args().shot.is_none() {
+                run_job(&UPDATE_CHECK, update_check_now);
+            }
+        }
+        "updateNow" => update_now(),
         "ffx" => get_ffx(),
         "pagefile" => set_pagefile(rest),
         "list" => list_settings(),
@@ -680,13 +727,14 @@ fn hello() {
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
         json_path(&p.logs),
         json_str(&view),
         json_str(env!("CARGO_PKG_VERSION")),
+        json_str(COMMIT),
         shortcut_there().as_deref().map_or("null".to_string(), json_path),
     ));
 }
@@ -854,6 +902,9 @@ fn empty_caches() {
         if b.emptying {
             return;
         }
+        if b.updating {
+            return send(not_emptied("Not emptied: an update is running."));
+        }
         b.emptying = true;
     }
     thread::spawn(|| {
@@ -883,7 +934,7 @@ fn get_ffx() {
     let Some(script) = p.script() else { return send(no_script()) };
     {
         let mut b = lock(&BUSY);
-        if b.ffx {
+        if b.ffx || b.updating {
             return;
         }
         b.ffx = true;
@@ -972,6 +1023,100 @@ fn set_pagefile(rest: &str) {
     });
 }
 
+/// The Updates tab: the public repository's newest commit against the one this exe was built from
+/// (`launcher.ps1 -UpdateCheck -Built <commit>`).
+fn update_check_now() -> String {
+    let p = paths();
+    let Some(script) = p.script() else { return format!(r#"{{"kind":"updateFailed","text":{}}}"#, json_str(NO_SCRIPT)) };
+    let out = temp_file("update-check", "json");
+    let _ = fs::remove_file(&out);
+    let status = engine(&script).arg("-UpdateCheck").arg("-Built").arg(COMMIT).arg("-Log").arg(&out).status();
+    let raw = fs::read_to_string(&out);
+    let _ = fs::remove_file(&out);
+    match (status, raw) {
+        (Ok(s), Ok(raw)) if s.success() => match json_object(&raw) {
+            Some(j) => format!(r#"{{"kind":"update","update":{j}}}"#),
+            None => format!(r#"{{"kind":"updateFailed","text":{}}}"#, json_str("launcher.ps1 -UpdateCheck wrote something that is not its JSON.")),
+        },
+        (Ok(s), _) => format!(r#"{{"kind":"updateFailed","text":{}}}"#, json_str(&format!("launcher.ps1 -UpdateCheck ended with {s}."))),
+        (Err(e), _) => format!(r#"{{"kind":"updateFailed","text":{}}}"#, json_str(&format!("powershell.exe did not start: {e}"))),
+    }
+}
+
+/// Update now (after the page asked and the user said yes): `launcher.ps1 -Update -State <file> -Log
+/// <file>`, its progress and its last lines sent to the page as they change; built, this window starts
+/// the new exe and closes. Never while a start runs or something else of the window's runs.
+fn update_now() {
+    if lock(&RUN).pid != 0 {
+        return send(error("Not while the game runs: close it first, then Update."));
+    }
+    let p = paths();
+    let Some(script) = p.script() else { return send(no_script()) };
+    let Some(repo) = p.repo.clone() else { return send(no_script()) };
+    {
+        let mut b = lock(&BUSY);
+        if b.updating || b.ffx || b.pagefile || b.emptying {
+            return send(error("Something else is running in this window: Update when it ends."));
+        }
+        b.updating = true;
+    }
+    let state = temp_file("update-state", "json");
+    let lines = temp_file("update-lines", "txt");
+    let _ = fs::remove_file(&state);
+    let _ = fs::remove_file(&lines);
+    let child = engine(&script).arg("-Update").arg("-State").arg(&state).arg("-Log").arg(&lines).spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            lock(&BUSY).updating = false;
+            return send(error(&format!("powershell.exe did not start: {e}")));
+        }
+    };
+    send(r#"{"kind":"updateStarted"}"#.to_string());
+    thread::spawn(move || {
+        let mut said = (None, 0u64);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Ok(s),
+                Err(e) => break Err(e),
+                Ok(None) => {}
+            }
+            let seen = (fs::metadata(&state).and_then(|m| m.modified()).ok(), fs::metadata(&lines).map(|m| m.len()).unwrap_or(0));
+            if seen != said {
+                said = seen;
+                let j = fs::read_to_string(&state).ok();
+                let j = j.as_deref().and_then(json_object).unwrap_or("null");
+                send(format!(r#"{{"kind":"updateProgress","state":{j},"lines":{}}}"#, json_lines(&read_tail(&lines, UPDATE_LINES))));
+            }
+            thread::sleep(UPDATE_EVERY);
+        };
+        let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        let tail = read_tail(&lines, 60);
+        let _ = fs::remove_file(&state);
+        let _ = fs::remove_file(&lines);
+        lock(&BUSY).updating = false;
+        send(format!(r#"{{"kind":"updateDone","code":{code},"lines":{}}}"#, json_lines(&tail)));
+        if code == 0 {
+            restart(&repo);
+        }
+    });
+}
+
+/// After an update: the new `target\release\hle-launcher.exe`, on the same choices file, waiting for
+/// this one to close (`-After`); then this one closes.
+fn restart(repo: &Path) {
+    let exe = repo.join("target").join("release").join("hle-launcher.exe");
+    let mut c = Command::new(&exe);
+    c.arg("-After").arg(std::process::id().to_string()).current_dir(repo);
+    if let Some(s) = &args().settings {
+        c.arg("-Settings").arg(s);
+    }
+    match c.spawn() {
+        Ok(_) => post(WM_CLOSE),
+        Err(e) => send(error(&format!("Updated, but the new launcher did not start ({e}): open it again from {}.", exe.display()))),
+    }
+}
+
 /// All settings: every setting play.ps1 would start with (`launcher.ps1 -ListSettings`).
 fn list_settings() {
     thread::spawn(|| {
@@ -1049,6 +1194,9 @@ fn start(preload: bool) {
         }
         if b.emptying {
             return send(error("The caches are being emptied: Start in a moment."));
+        }
+        if b.updating {
+            return send(error("An update is running: Start when it ends."));
         }
     }
     let mut run = lock(&RUN);

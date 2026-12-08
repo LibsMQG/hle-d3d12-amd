@@ -47,7 +47,17 @@ press **Start** on Home. The choices are kept in `%LOCALAPPDATA%\hle\launcher.in
 Log file on, in `%LOCALAPPDATA%\hle\logs\run-<date>-<time>.log`.
 
 Where your copy, the caches and the saves are: `[paths]` of `hle.toml` (`game_dir`, `cache_dir`,
-`data_dir`), the settings file the window points at.
+`data_dir`), the settings file the window points at. Without a `game_dir` the window looks for your copy
+itself (the games folder of each drive that the console app's .GamingRoot names, Steam libraries,
+Desktop, Documents, Downloads, fixed and USB drives); where it looked is in `%LOCALAPPDATA%\hle\logs\game-search.log`, and **Browse…** on Home picks
+it by hand.
+
+**Updates**: when the window opens it compares the commit it was built from with the newest one of this
+repository (git over https, no account). If there is something new, Home says so and the **Updates** tab
+lists the changes; **Update now**, after you confirm it, moves this folder forward (`git merge --ff-only`),
+builds the engine and the window (`cargo build --locked --release`, with a progress bar) and restarts the
+window. If a step fails, the version you had stays. It needs what a first build needs (Git, Rust, the Build
+Tools for Visual Studio with C++), and a folder made with `git clone`.
 
 The first start makes every pipeline the title will ask for while the title waits at its menu (the panel at
 the top of the picture counts them; on an RX 7900 XTX with a Ryzen 9 5900X about 14 minutes for 60,619

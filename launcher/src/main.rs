@@ -9,9 +9,12 @@
 //! While the title runs, the bars of the caches made ahead are read from their state file only until
 //! they are done; then one thread waits on the start's process and reads the PC's commit once a
 //! second (the Memory tab's measurement, two cheap calls). The page is not shown while the window is
-//! minimized. Nothing is downloaded and the page cannot navigate anywhere.
+//! minimized. The page cannot navigate anywhere. The internet is reached only for AMD's DLLs (when
+//! asked) and for updates: at the opening the public repository's newest commit is compared with
+//! `COMMIT` (`launcher.ps1 -UpdateCheck`, git over https, no account), and only after the user says
+//! yes is it pulled and built (`launcher.ps1 -Update`), then this program restarts itself.
 //!
-//!   hle-launcher.exe [-Settings <file>]
+//!   hle-launcher.exe [-Settings <file>] [-After <pid>]   (-After: an update's restart)
 //!   hle-launcher.exe -Shot <png> [-Page <name>] [-Expert]   photographs the window and closes (a check;
 //!                                                            what the page found wrong in <png>.txt)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
@@ -44,7 +47,12 @@ struct Args {
     page: String,
     /// `-Expert`: every setting shown (with `-Shot`).
     expert: bool,
+    /// `-After <pid>`: started by an update; waits for the window it replaces to close first.
+    after: Option<u32>,
 }
+
+/// The commit this exe was built from (`build.rs`), or "unknown".
+const COMMIT: &str = env!("HLE_LAUNCHER_COMMIT");
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args::default();
@@ -56,7 +64,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "shot" => a.shot = Some(PathBuf::from(value()?)),
             "page" => a.page = value()?,
             "expert" => a.expert = true,
-            _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert].")),
+            "after" => a.after = Some(value()?.trim().parse().map_err(|_| format!("{arg} needs a process id"))?),
+            _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert], -After <pid>.")),
         }
     }
     Ok(a)
@@ -295,6 +304,13 @@ mod tests {
         assert_eq!((b.page.as_str(), b.expert), ("display", true));
         assert!(a(&["-Settings"]).is_err());
         assert!(a(&["-Run"]).is_err());
+        assert_eq!(a(&["-After", "1234"]).unwrap().after, Some(1234));
+        assert!(a(&["-After", "x"]).is_err());
+    }
+
+    #[test]
+    fn the_commit_is_built_in() {
+        assert!(COMMIT == "unknown" || (COMMIT.len() == 40 && COMMIT.bytes().all(|b| b.is_ascii_hexdigit())), "{COMMIT}");
     }
 
     #[test]
