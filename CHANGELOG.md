@@ -3,11 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
-## 2026-12-08 Install folder of your choice
+## 2026-12-08 Install folder of your choice, and uninstall
 
 - The setup asks where to install: Change folder… picks any folder you can write in (the copy goes into
   hle-d3d12-amd inside it); Usual folder goes back to %LOCALAPPDATA%\Programs\hle-d3d12-amd. A folder that needs
   administrator rights (Program Files) is refused with a line that says so.
+- Uninstall: a copy installed by the setup is in Windows' installed apps (Settings, Apps, Installed apps), and
+  Updates has Uninstall… too. It removes the copy's folder, its desktop shortcut and that entry; your saves,
+  settings, caches and save backups (%LOCALAPPDATA%\hle) and the game stay. A source folder is never removed.
 
 ## 2026-12-08 Agility SDK once for every copy, page file by measured starts
 
