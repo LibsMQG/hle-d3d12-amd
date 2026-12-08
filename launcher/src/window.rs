@@ -894,13 +894,16 @@ fn saves_job(more: String, config: String, said: Option<(String, &'static str)>)
         let local = local_dir();
         let (data, from) = crate::saves::data_dir(&more, config_file(&config).as_deref(), &local);
         let backups = crate::saves::backups(&local);
-        // Where other saves may be: this user's hle folder (the default data and the backups) and
-        // the folders beside the copy (other copies and their data).
-        let mut roots = vec![local.join("hle")];
+        // Where saves are, on any PC: the data folders the starts' logs name (each start writes
+        // where its saves are), then a search of %LOCALAPPDATA% (the default data, the backups; other
+        // programs' caches skipped) and of the folders beside this copy; at most a few seconds.
+        let known = crate::saves::from_logs(&paths().logs, 200);
+        let mut roots = vec![(local.clone(), 7)];
         if let Some(beside) = paths().repo.as_ref().and_then(|r| r.parent()) {
-            roots.push(beside.to_path_buf());
+            roots.push((beside.to_path_buf(), 3));
         }
-        let others = crate::saves::find_others(&roots, 3, &data);
+        let until = Instant::now() + Duration::from_secs(8);
+        let others = crate::saves::find_all(&known, &roots, until, &data);
         let title = fs::read_dir(&data)
             .into_iter()
             .flatten()

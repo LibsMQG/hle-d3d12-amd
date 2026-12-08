@@ -106,8 +106,11 @@ pub(crate) fn read_place(data: &Path, title: &str) -> Place {
         if !manifest.contains("Header") {
             continue;
         }
-        // A save has a header the game wrote (the player's profile has none that reads so).
-        let Some((shown, when)) = fs::read(v.join("1")).ok().as_deref().and_then(read_header) else {
+        // A save has a header the game wrote with the game's state in bytes 20-31; the player's
+        // profile has the same header with those bytes empty.
+        let head = fs::read(v.join("1")).unwrap_or_default();
+        let profile = head.len() >= 32 && head[20..32].iter().all(|&b| b == 0);
+        let Some((shown, when)) = read_header(&head).filter(|_| !profile) else {
             place.profile = true;
             continue;
         };
@@ -167,36 +170,97 @@ fn toml_value(text: &str, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Folders of saves elsewhere on this PC: every `<data>\<title id>\saves` under the places looked at,
-/// at most `depth` folders down. The data folder in use is left out.
-pub(crate) fn find_others(roots: &[PathBuf], depth: usize, skip: &Path) -> Vec<Place> {
-    let mut found: Vec<Place> = Vec::new();
-    let mut seen = 0usize;
-    let mut stack: Vec<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
-    while let Some((dir, d)) = stack.pop() {
-        seen += 1;
-        if seen > 20_000 {
-            break;
-        }
-        let ts = titles(&dir);
-        if !ts.is_empty() {
-            if !same(&dir, skip) && !found.iter().any(|p| same(&p.data, &dir)) {
-                for t in ts {
-                    let p = read_place(&dir, &t);
-                    if !p.saves.is_empty() {
-                        found.push(p);
-                    }
-                }
+/// Folders no save can be in (other programs' caches, Windows' packages, build outputs): not looked
+/// into, so that a search of `%LOCALAPPDATA%` takes a second, not half a minute.
+const NOT_IN: &[&str] = &[
+    "temp", "packages", "google", "mozilla", "nvidia", "amd", "cache", "caches", "crashdumps", "d3dscache",
+    "target", ".git", "node_modules", "repos", "pip", "npm-cache", "cargo", "rustup", "python", "android", "pub", "unity",
+    "electron", "squirreltemp", "connecteddevicesplatform", "webview2", "ebwebview", "gpucache", "code cache", "jetbrains",
+    "yarn", "go-build", "nuget", "docker", "pnpm", "overwolf", "spotify", "discord", "logs", "launcher-webview",
+    "launcher-webview-shot", "downloads",
+];
+
+/// The data folders the starts on this PC used, from their logs: the engine writes
+/// `title <id>, storage <data>\<id>/storage (... MB)` at the beginning of each start's output
+/// (`%LOCALAPPDATA%\hle\logs\run-*.log`). The newest logs first; each read only at its start.
+pub(crate) fn from_logs(logs: &Path, most: usize) -> Vec<PathBuf> {
+    let mut files: Vec<(SystemTime, PathBuf)> = fs::read_dir(logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            n.starts_with("run-") && n.ends_with(".log")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut found: Vec<PathBuf> = Vec::new();
+    for (_, f) in files.into_iter().take(most) {
+        let Ok(mut file) = fs::File::open(&f) else { continue };
+        let mut head = vec![0u8; 256 * 1024];
+        let n = std::io::Read::read(&mut file, &mut head).unwrap_or(0);
+        let text = String::from_utf8_lossy(&head[..n]);
+        for line in text.lines().filter(|l| l.contains(", storage ")) {
+            let Some(rest) = line.split(", storage ").nth(1) else { continue };
+            let path = rest.rsplit_once(" (").map_or(rest, |(p, _)| p).trim();
+            // `<data>\<id>/storage`: the data folder is two up.
+            let Some(data) = Path::new(path).parent().and_then(Path::parent) else { continue };
+            if !data.as_os_str().is_empty() && !found.iter().any(|d| same(d, data)) {
+                found.push(data.to_path_buf());
             }
-            continue;
         }
-        if d >= depth {
-            continue;
+    }
+    found
+}
+
+/// The data folders under `root`, at most `depth` folders down: a folder named as a title id (8 hex
+/// digits) with `saves` in it is a title's data, and its parent the data folder.
+fn search(root: &Path, depth: usize, until: std::time::Instant, out: &mut Vec<PathBuf>) {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, d)) = stack.pop() {
+        if std::time::Instant::now() > until {
+            return;
         }
         for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if e.file_type().is_ok_and(|t| t.is_dir()) && !matches!(name.as_str(), "target" | ".git" | "node_modules" | "cache" | "repos") {
+            let Ok(kind) = e.file_type() else { continue };
+            // Not into links (a junction can loop).
+            if !kind.is_dir() || kind.is_symlink() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            if is_title(&name) && e.path().join("saves").is_dir() {
+                if !out.iter().any(|o| same(o, &dir)) {
+                    out.push(dir.clone());
+                }
+                continue;
+            }
+            if d + 1 < depth && !NOT_IN.contains(&name.to_ascii_lowercase().as_str()) {
                 stack.push((e.path(), d + 1));
+            }
+        }
+    }
+}
+
+/// Every folder of saves found on this PC: the data folders named by the starts' logs, then those
+/// found under each `(root, depth)` (searched until `until`). Each holds a save the game wrote (its
+/// header read); the one in use (`skip`) is left out. Newest first.
+pub(crate) fn find_all(known: &[PathBuf], roots: &[(PathBuf, usize)], until: std::time::Instant, skip: &Path) -> Vec<Place> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for k in known {
+        if !dirs.iter().any(|d| same(d, k)) {
+            dirs.push(k.clone());
+        }
+    }
+    for (root, depth) in roots {
+        search(root, *depth, until, &mut dirs);
+    }
+    let mut found: Vec<Place> = Vec::new();
+    for dir in dirs.iter().filter(|d| !same(d, skip)) {
+        for t in titles(dir) {
+            let p = read_place(dir, &t);
+            if !p.saves.is_empty() && !found.iter().any(|f| same(&f.data, &p.data) && f.title == p.title) {
+                found.push(p);
             }
         }
     }
@@ -329,6 +393,10 @@ mod tests {
         let mut b = vec![0u8; 36];
         b[0] = 6;
         b[16..20].copy_from_slice(&when.to_le_bytes());
+        // The game's state (a profile has none).
+        if !name.starts_with("Player") {
+            b[24..28].copy_from_slice(&[0x00, 0x81, 0x5C, 0x1C]);
+        }
         for u in name.encode_utf16() {
             b.extend_from_slice(&u.to_le_bytes());
         }
@@ -381,15 +449,26 @@ mod tests {
         save(&other, "SARC0000", 6, Some("Gone Fishing"), 300);
         save(&other, "SARC0015", 2, Some("(Autosave) Gone Fishing"), 200);
         save(&other, "SettingsProfileSettings", 1, None, 0);
+        save(&other, "Player", 4, Some("Player"), 400);
 
         let p = read_place(&other, "7952987A");
         assert_eq!(p.saves.iter().map(|s| (s.container.as_str(), s.name.as_str(), s.when)).collect::<Vec<_>>(),
             [("SARC0000", "Gone Fishing", 300), ("SARC0015", "(Autosave) Gone Fishing", 200)]);
         assert!(p.profile);
 
-        let found = find_others(&[root.join("pc"), mine.clone()], 3, &mine);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let found = find_all(&[], &[(root.join("pc"), 4), (mine.clone(), 2)], until, &mine);
         assert_eq!(found.len(), 1);
         assert!(same(&found[0].data, &other));
+        // Named by a start's log only (the search does not reach it): found too.
+        let logs = root.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let line = format!("title          7952987A, storage {}\\7952987A/storage (2048 MB)\n", other.display());
+        fs::write(logs.join("run-20261208-180506.log"), format!("play.ps1 ...\n{line}")).unwrap();
+        let known = from_logs(&logs, 50);
+        assert_eq!(known.len(), 1);
+        assert!(same(&known[0], &other));
+        assert_eq!(find_all(&known, &[], until, &mine).len(), 1);
 
         let backups = root.join("backups");
         let kept = copy_in(&other, &mine, "7952987A", &backups, "20261208-190000").unwrap().unwrap();

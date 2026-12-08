@@ -1438,6 +1438,12 @@ function renderSaves() {
     h('div', { class: 'note' }, `The engine keeps them in ${m.data}${m.title ? '\\' + m.title + '\\saves' : ''}, set by ${sv.from}.` + titleNote
       + ' Names and times are read from each save, as the game shows them; the completion and the time played are inside the game\'s own data, which it keeps closed.'),
     saveRows(m.saves),
+    !m.saves.length && sv.others.length ? h('div', { class: 'card', style: 'padding:10px 12px;border-color:var(--warn);display:flex;flex-direction:column;gap:6px' },
+      h('div', { class: 'say', style: 'color:var(--warn)' }, `Your newest saves are in ${sv.others[0].data}: ${sv.others[0].saves[0].name.replace(/^\([^)]*\)\s*/, '')}, ${whenText(sv.others[0].newest)}.`),
+      h('div', { class: 'btnrow' },
+        h('button', { class: 'primary', disabled: busy, onclick: () => { S.More = moreWithData(sv.others[0].data); changed(); askSaves(); } }, 'Play with these saves'),
+        h('button', { class: 'ghost', disabled: busy, onclick: () => ask(`Copy the saves of ${sv.others[0].data} into ${m.data}?`, 'Copy them', 'Not now',
+          () => { savesBusy = true; render(); post(`savesCopy\n${sv.others[0].data}\n${m.data}\n${sv.others[0].title}`); }) }, 'Copy them here'))) : null,
     m.profile ? h('div', { class: 'note' }, "The game's own settings are kept there too.") : null,
     h('div', { class: 'btnrow' },
       h('button', { class: 'primary', disabled: busy || !m.saves.length, title: run ? 'Not while the game runs' : null,
@@ -1463,7 +1469,7 @@ function renderSaves() {
       h('button', { class: 'ghost small', onclick: () => post('savesOpen\n' + o.data) }, 'Open'))));
   const right = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'Other saves on this PC'),
-    h('div', { class: 'note' }, "Found in this user's hle folder (backups included) and in the folders beside this copy, newest first."),
+    h('div', { class: 'note' }, "Found by the starts' own logs (each start writes where its saves are), and by a search of AppData\\Local (backups included) and of the folders beside this copy; a folder counts when it holds a save the game wrote. Newest first."),
     others.length ? others : h('div', { class: 'note' }, 'None found.'),
     sv.others.length > 12 ? h('div', { class: 'note' }, `And ${sv.others.length - 12} older ones.`) : null);
   return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' }, h('div', { class: 'grid2' }, left, right));
