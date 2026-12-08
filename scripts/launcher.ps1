@@ -1425,10 +1425,18 @@ function Find-Tool([string]$Name) {
     ''
 }
 
+# A line a tool wrote, as text: Windows PowerShell wraps the lines a tool writes to its error stream, and an
+# empty one reads as the wrapper's type name, which is no line of the tool's.
+function ConvertTo-ToolLine($Item) {
+    $line = "$Item"
+    if ($Item -is [System.Management.Automation.ErrorRecord] -and $line -eq 'System.Management.Automation.RemoteException') { return '' }
+    $line
+}
+
 # git in the repository folder: its output lines, and $LASTEXITCODE as git left it.
 function Invoke-Git {
     $ErrorActionPreference = 'Continue'
-    $out = @(& git -C $repo @args 2>&1 | ForEach-Object { "$_" })
+    $out = @(& git -C $repo @args 2>&1 | ForEach-Object { ConvertTo-ToolLine $_ })
     $out
 }
 
@@ -1594,7 +1602,7 @@ function Invoke-Update {
         $list = @(& rustup toolchain list 2>$null | ForEach-Object { "$_" })
         if (-not @($list | Where-Object { $_ -like "$pin*" }).Count) {
             & $say "Installing Rust $pin (rust-toolchain.toml)..."
-            & rustup toolchain install $pin --profile minimal 2>&1 | ForEach-Object { & $say "  $_" }
+            & rustup toolchain install $pin --profile minimal 2>&1 | ForEach-Object { & $say "  $(ConvertTo-ToolLine $_)" }
             if ($LASTEXITCODE -ne 0) { return (& $fail "Rust $pin could not be installed.") }
         }
     }
@@ -1635,7 +1643,7 @@ function Invoke-Update {
         Push-Location $part.Dir
         try {
             & cargo build --locked --release --message-format json-render-diagnostics 2>&1 | ForEach-Object {
-                $line = "$_"
+                $line = ConvertTo-ToolLine $_
                 if ($line.StartsWith('{')) {
                     if ($line.Contains('"reason":"compiler-artifact"')) {
                         $count++
