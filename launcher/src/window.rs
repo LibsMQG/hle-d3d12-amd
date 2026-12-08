@@ -125,7 +125,7 @@ static CACHES: Mutex<Job> = Mutex::new(Job::IDLE);
 static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
 static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
 /// What runs once at a time, and keeps Start back while it runs.
-static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, pagefile: false, emptying: false, updating: false });
+static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, agility: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
 static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// What waits for `WM_LATER`.
@@ -152,6 +152,7 @@ impl Job {
 /// Get AMD's DLLs, Set it (the page file), Empty the caches, Update now: running.
 struct Busy {
     ffx: bool,
+    agility: bool,
     pagefile: bool,
     emptying: bool,
     updating: bool,
@@ -676,6 +677,7 @@ fn on_message(text: &str) {
         }
         "updateNow" => update_now(),
         "ffx" => get_ffx(),
+        "agility" => get_agility(),
         "pagefile" => set_pagefile(rest),
         "list" => list_settings(),
         "output" => output(rest),
@@ -974,7 +976,72 @@ fn get_ffx() {
     });
 }
 
-/// Set it: `scripts\pagefile.ps1 -Set -Yes -InitialMB <a> -MaximumMB <b>` (the sizes the Memory tab
+/// The D3D12 Agility SDK the engine asks Windows for (`apps/hle/src/agility.rs`: 620): Microsoft's
+/// NuGet package Microsoft.Direct3D.D3D12 1.620.2, its size and SHA-512 as NuGet's catalog publishes
+/// them, and who signs its DLLs. `launcher.ps1 -GetAgility` takes them from here.
+const AGILITY_URL: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg";
+const AGILITY_BYTES: u64 = 35_006_223;
+const AGILITY_SHA512: &str = "1oP/f1cmkGw/Q9KZ9s3UscrSL4MpzNJ7NJLQoUE9mQQQK41UNBm+w7NUXIa/SfalAOv0LZXJmaoJaeXWkwMnNQ==";
+const AGILITY_SIGNER: &str = "Microsoft Corporation";
+
+/// Get the Agility SDK: `launcher.ps1 -GetAgility`, its steps sent as it says them (as Get AMD's DLLs).
+fn get_agility() {
+    if lock(&RUN).pid != 0 {
+        return send(error("Not while a start runs: hle.exe holds the D3D12 files open."));
+    }
+    let p = paths();
+    let Some(script) = p.script() else { return send(no_script()) };
+    {
+        let mut b = lock(&BUSY);
+        if b.agility || b.updating {
+            return;
+        }
+        b.agility = true;
+    }
+    let steps = temp_file("agility", "txt");
+    let _ = fs::remove_file(&steps);
+    let child = match engine(&script)
+        .arg("-GetAgility")
+        .args(["-From", AGILITY_URL, "-Bytes", &AGILITY_BYTES.to_string(), "-Sha512", AGILITY_SHA512, "-Signer", AGILITY_SIGNER])
+        .arg("-Settings")
+        .arg(&p.settings)
+        .arg("-Log")
+        .arg(&steps)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            lock(&BUSY).agility = false;
+            return send(error(&format!("powershell.exe did not start: {e}")));
+        }
+    };
+    send(r#"{"kind":"agilityStarted"}"#.to_string());
+    thread::spawn(move || {
+        let mut child = child;
+        let mut said = String::new();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Ok(s),
+                Err(e) => break Err(e),
+                Ok(None) => {}
+            }
+            if let Some(line) = read_lines(&steps).pop()
+                && line != said
+            {
+                send(format!(r#"{{"kind":"agilityStep","text":{}}}"#, json_str(&line)));
+                said = line;
+            }
+            thread::sleep(STEPS_EVERY);
+        };
+        let lines = read_lines(&steps);
+        let _ = fs::remove_file(&steps);
+        let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        lock(&BUSY).agility = false;
+        send(format!(r#"{{"kind":"agilityDone","code":{code},"lines":{}}}"#, json_lines(&lines)));
+    });
+}
+
+/// Set it: `scripts\\pagefile.ps1 -Set -Yes -InitialMB <a> -MaximumMB <b>` (the sizes the Memory tab
 /// recommends; Windows asks for administrator rights itself), its words sent to the page when it ends.
 fn set_pagefile(rest: &str) {
     let mut sizes = rest.lines().map(|l| l.trim().parse::<u32>().ok());

@@ -18,6 +18,10 @@
 #   -PrintArgs               prints the scripts\play.ps1 line the kept choices make, and stops
 #   -ListSettings            every setting play.ps1 would start with (play.ps1 -List)
 #   -Plan                    the pipelines the cache holds for the next start, counted, as JSON
+#   -GetAgility -From <url> -Bytes <n> -Sha512 <base64> -Signer <name>
+#                            gets the D3D12 Agility SDK package hle-launcher.exe names, checks its size and
+#                            SHA-512 and its DLLs' signature, and puts D3D12Core.dll and d3d12SDKLayers.dll
+#                            in target\<build>\D3D12 of every build there is (0 when got)
 #   -GetFidelityFX           gets AMD's FidelityFX DLLs for PC from AMD's own SDK repository into
 #                            %LOCALAPPDATA%\hle\fidelityfx, each checked against the bytes AMD published
 #                            and AMD's signature, each step said as it happens (the window's Get AMD's
@@ -56,6 +60,11 @@ param(
     [string]$Log = '',
     [switch]$Plan,
     [switch]$GetFidelityFX,
+    [switch]$GetAgility,
+    [string]$From = '',
+    [long]$Bytes = 0,
+    [string]$Sha512 = '',
+    [string]$Signer = '',
     [switch]$Spec,
     [switch]$Facts,
     [switch]$Memory,
@@ -632,6 +641,69 @@ function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
     } finally { if ($web) { $web.Dispose() } }
 }
 
+# Gets the Agility SDK package ($From, which hle-launcher.exe names with its size and SHA-512) and puts
+# its two x64 DLLs in the D3D12 folder beside each hle.exe of this folder (the release one when none is
+# built yet), saying each step with $Say: the package checked first (its size, its SHA-512), then each
+# DLL (its signature, by $Signer), and only both checked take the place of what the folders held.
+function Get-AgilitySdk([scriptblock]$Say) {
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { & $Say 'Not now: hle.exe is running, and it holds the D3D12 files open.'; return 1 }
+    if (-not $From -or -not $Sha512 -or -not $Signer -or $Bytes -le 0) { & $Say 'Not got: hle-launcher.exe gave no package to get.'; return 1 }
+    $work = Join-Path $env:LOCALAPPDATA 'hle\downloads'
+    $pkg = Join-Path $work 'agility.nupkg.part'
+    $part = Join-Path $work 'agility.part'
+    $web = $null
+    $zip = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        New-Item -ItemType Directory -Force $work | Out-Null
+        foreach ($x in @($pkg, $part)) { if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force } }
+        & $Say ([string]::Format($en, 'Downloading the Agility SDK ({0:N0} MB) from NuGet...', ($Bytes / 1MB)))
+        $web = New-Object Net.WebClient
+        $web.Headers['User-Agent'] = 'hle-d3d12-amd start window'
+        $web.DownloadFile($From, $pkg)
+        $len = (Get-Item -LiteralPath $pkg).Length
+        if ($len -ne $Bytes) { throw "the package came with $len bytes, not the $Bytes NuGet lists" }
+        & $Say 'Checking the package against the SHA-512 NuGet publishes...'
+        $stream = [IO.File]::OpenRead($pkg)
+        try { $hash = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($stream)) } finally { $stream.Dispose() }
+        if ($hash -ne $Sha512) { throw 'the package is not the one NuGet publishes (its SHA-512 differs)' }
+        & $Say 'Taking out the two DLLs and checking their signature...'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        New-Item -ItemType Directory -Force $part | Out-Null
+        $zip = [IO.Compression.ZipFile]::OpenRead($pkg)
+        foreach ($name in @('D3D12Core.dll', 'd3d12SDKLayers.dll')) {
+            $entry = $zip.Entries | Where-Object { $_.FullName -ieq "build/native/bin/x64/$name" } | Select-Object -First 1
+            if (-not $entry) { throw "the package has no build/native/bin/x64/$name" }
+            $to = Join-Path $part $name
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $to, $true)
+            $sig = Get-AuthenticodeSignature -LiteralPath $to
+            if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch [regex]::Escape($Signer)) {
+                throw "$name does not carry its maker's signature (Windows says $($sig.Status))"
+            }
+        }
+        $zip.Dispose(); $zip = $null
+        $builds = @('release', 'diag', 'debug' | Where-Object { Test-Path -LiteralPath (Join-Path $repo "target\$_\hle.exe") -PathType Leaf })
+        if (-not $builds.Count) { $builds = @('release') }
+        $put = @()
+        foreach ($b in $builds) {
+            $dir = Join-Path $repo "target\$b\D3D12"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            foreach ($name in @('D3D12Core.dll', 'd3d12SDKLayers.dll')) { Copy-Item -LiteralPath (Join-Path $part $name) -Destination (Join-Path $dir $name) -Force }
+            $put += "target\$b\D3D12"
+        }
+        $ver = (Get-Item -LiteralPath (Join-Path $part 'D3D12Core.dll')).VersionInfo.FileVersion
+        & $Say "Got: the Agility SDK $ver, signed by its maker, in $($put -join ', '). The next start uses it."
+        0
+    } catch {
+        & $Say "Not got: $($_.Exception.Message). Nothing was changed."
+        1
+    } finally {
+        if ($zip) { $zip.Dispose() }
+        if ($web) { $web.Dispose() }
+        foreach ($x in @($pkg, $part)) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 # Paths in the environment that another PC set (a copied launcher's start, or a moved drive): the
 # ones whose folder this PC has not are removed before play.ps1, so that the program reads this PC's
 # settings file or its own defaults instead of failing on a path that is not here.
@@ -1000,7 +1072,7 @@ function Get-Warnings($S) {
     $build = Resolve-Build $S
     $dir = Join-Path $repo "target\$build"
     if (-not (Test-Path (Join-Path $dir 'hle.exe'))) { $w += "Not built: target\$build\hle.exe is missing. Build it (README.md, Build), or use Updates to build it." }
-    elseif (-not (Test-Path (Join-Path $dir 'D3D12\D3D12Core.dll'))) { $w += "Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12 (README.md, Build)." }
+    elseif (-not (Test-Path (Join-Path $dir 'D3D12\D3D12Core.dll'))) { $w += "Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
     $ffxPath = (Find-FidelityFX $S).Path
     if ($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') {
         $ffx = Test-FidelityFX $ffxPath
@@ -1799,6 +1871,14 @@ if ($GetFidelityFX) {
         if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
     }
     exit (Get-FidelityFXFromAmd $ffxHome $sayStep)
+}
+if ($GetAgility) {
+    $sayStep = {
+        param([string]$Text)
+        Write-Host $Text
+        if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
+    }
+    exit (Get-AgilitySdk $sayStep)
 }
 if ($Run) {
     $code = @(Invoke-Start $s $WarmOnly.IsPresent)[-1]

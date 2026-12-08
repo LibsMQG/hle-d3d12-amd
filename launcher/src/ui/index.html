@@ -626,11 +626,31 @@ function homeChoice(label, k) {
 function warnAction(w, i) {
   if (/^Game:/.test(w)) return h('button', { class: 'ghost small', id: 'fix-' + i, onclick: () => post('pick\nExe\n' + (S.Exe || '')) }, 'Browse…');
   if (/^AMD FSR files/.test(w) && !(facts.ffx && facts.ffx.path)) {
-    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(ffxGet && ffxGet.busy), onclick: () => getFfx(false) },
+    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(ffxGet && ffxGet.busy), onclick: () => getFfx(true) },
       ffxGet && ffxGet.busy ? 'Getting them…' : 'Get them');
   }
-  if (/^Not built|^Agility SDK/.test(w)) return h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder');
+  if (/^Agility SDK/.test(w)) {
+    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(agility && agility.busy) || !!run, onclick: getAgility },
+      agility && agility.busy ? 'Getting it…' : 'Get it');
+  }
+  if (/^Not built/.test(w)) return h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder');
   return null;
+}
+
+// How a Get went, under its warning: the step it is at, or why it was not got.
+function gotText(w) {
+  const g = /^Agility SDK/.test(w) ? agility : /^AMD FSR files/.test(w) ? ffxGet : null;
+  if (!g || !g.text) return null;
+  return h('span', { style: 'display:block;margin-top:3px;color:' + (g.busy ? 'var(--accent)' : LEVEL[g.level] || 'var(--mute)') }, g.text);
+}
+
+// Get the Agility SDK (launcher.ps1 -GetAgility): one click, nothing asked; checked before it is placed.
+let agility = null;       // { busy, text, level }
+function getAgility() {
+  if (agility && agility.busy) return;
+  agility = { busy: true, text: 'Starting…', level: '' };
+  render();
+  post('agility');
 }
 
 function renderHome() {
@@ -662,7 +682,7 @@ function renderHome() {
       h('div', { class: 'lbl', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, 'Before you start'),
       h('div', { class: 'list', 'data-scroll': 'warnings' }, warnings.map((w, i) =>
         h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + (isBlocking(w) ? 'var(--bad)' : 'var(--warn)') }),
-          h('span', { class: 't' }, w), warnAction(w, i))))));
+          h('span', { class: 't' }, w, gotText(w)), warnAction(w, i))))));
   } else if (factsError && facts) {
     left.push(h('div', { class: 'card attention' }, h('div', { class: 'lbl', style: 'color:var(--warn)' }, 'Not checked again'),
       h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), h('span', { class: 't' }, factsError))));
@@ -726,6 +746,7 @@ function busyWhy() {
   if (updRun) return 'An update is running: Start when it ends (Updates tab).';
   if (planBusy) return 'Counting the shaders in the cache first (a moment).';
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
+  if (agility && agility.busy) return 'Getting the Agility SDK: ' + (agility.text || '…');
   if (emptying) return 'Emptying the caches…';
   return '';
 }
@@ -1678,6 +1699,20 @@ function onMessage(m) {
       if (planWanted && canPlan()) { planWanted = false; askPlan(); }
       render();
       break;
+    case 'agilityStarted':
+      agility = { busy: true, text: 'Getting the Agility SDK…', level: '' };
+      render();
+      break;
+    case 'agilityStep':
+      if (agility && agility.busy) { agility.text = m.text || agility.text; render(); }
+      break;
+    case 'agilityDone': {
+      const lines = Array.isArray(m.lines) ? m.lines : [];
+      agility = { busy: false, text: lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'bad' };
+      askFacts();
+      render();
+      break;
+    }
     case 'ffxStarted':
       ffxGet = { busy: true, text: `Getting them from AMD (${facts ? facts.ffxMB : '?'} MB)…`, level: '' };
       render();
