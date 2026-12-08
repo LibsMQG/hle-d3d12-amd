@@ -2290,11 +2290,13 @@ fn next(worker: usize) -> Arc<Pending> {
 /// `HLE_PRELOAD_THREADS` (or `HLE_PRELOAD_CPU`) value still wins:
 /// `low`, `medium`, `high`, `max` or a number.
 ///
-/// `max` (`full`): one worker for each logical processor (up to 32) while
-/// the title is held at its menu, where it draws nothing else, and the
-/// default count in play, where the title's own threads need the
-/// processors ([`max_counts`]). A number or the other words are the same
-/// count in both.
+/// `max` (`full`): while the title is held at its menu, where it draws
+/// nothing else, as many workers as this PC takes: one a logical processor
+/// (up to 32) as far as the memory free at that moment lets
+/// ([`MAX_WORKER_MIB`] each, [`MAX_RESERVE_MIB`] left free), never fewer
+/// than the default hold; the default count in play, where the title's own
+/// threads need the processors ([`max_counts`]). A number or the other
+/// words are the same count in both.
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
@@ -2305,13 +2307,16 @@ fn worker_count() -> (usize, usize) {
     let word = env_val.as_deref().map(|s| s.trim().to_ascii_lowercase());
     let amd = amd_host();
     if matches!(word.as_deref(), Some("max" | "full")) {
-        let (workers, while_held) = max_counts(logical, default, amd);
+        let free_mib = free_ram_mib();
+        let hold = hold_workers_for(logical, ram_gib);
+        let (workers, while_held) = max_counts(logical, default, hold, free_mib, amd);
         tracing::info!(
             workers,
             while_held,
             logical,
             ram_gib = ?ram_gib,
-            "host pipeline workers: max, one a logical processor while the title is held at its menu, the default in play (HLE_PRELOAD_THREADS=max)"
+            free_mib = ?free_mib,
+            "host pipeline workers: max, sized to this PC while the title is held at its menu (logical processors and free memory), the default in play (HLE_PRELOAD_THREADS=max)"
         );
         return (workers, while_held);
     }
@@ -2340,13 +2345,41 @@ fn worker_count() -> (usize, usize) {
     (workers, while_held)
 }
 
-/// `HLE_PRELOAD_THREADS=max`: `(in play, while held)`. While held, every
-/// logical processor (2 to 32); in play, the default count (capped at 8 on
+/// What one pipeline worker may take while the driver compiles, for `max`:
+/// 400-600 MB of working set a compile; measured on 12 threads and 32 GiB,
+/// 8 workers 9.9 GB private at most and 12 workers 11.5 GB.
+const MAX_WORKER_MIB: u64 = 512;
+
+/// The memory `max` leaves free: for Windows, other programs and the title,
+/// which grows past its menu while the workers are still at work.
+const MAX_RESERVE_MIB: u64 = 6 * 1024;
+
+/// `HLE_PRELOAD_THREADS=max`: `(in play, while held)`. While held, one a
+/// logical processor (2 to 32) as far as `free_mib`, the memory free at the
+/// start, lets ([`MAX_WORKER_MIB`] each past [`MAX_RESERVE_MIB`]), never
+/// fewer than `hold` (the default hold, by processors and installed memory);
+/// unknown free memory, `hold`. In play, the default count (capped at 8 on
 /// AMD as the default is), never more than while held.
-fn max_counts(logical: usize, default: usize, amd: bool) -> (usize, usize) {
-    let while_held = logical.clamp(2, 32);
+fn max_counts(logical: usize, default: usize, hold: usize, free_mib: Option<u64>, amd: bool) -> (usize, usize) {
+    let by_memory = free_mib.map_or(hold, |free| (free.saturating_sub(MAX_RESERVE_MIB) / MAX_WORKER_MIB) as usize);
+    let while_held = logical.clamp(2, 32).min(by_memory).max(hold).max(2);
     let in_play = if amd { default.min(8) } else { default };
     (in_play.min(while_held), while_held)
+}
+
+/// Physical memory free now in MiB, or `None` if unavailable.
+fn free_ram_mib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `dwLength` is initialized to the struct's exact size.
+    if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0 {
+        Some(mem.ullAvailPhys >> 20)
+    } else {
+        None
+    }
 }
 
 /// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
@@ -3607,17 +3640,28 @@ mod tests {
 
     #[test]
     fn max_threads_fill_the_hold_and_keep_the_default_in_play() {
-        // 24 logical, 31 GiB, AMD card: 24 at the menu, 8 in play.
-        assert_eq!(max_counts(24, default_workers_for(24, Some(31)), true), (8, 24));
-        assert_eq!(max_counts(24, default_workers_for(24, Some(31)), false), (12, 24));
+        let gib = |g: u64| Some(g * 1024);
+        // 24 logical, 31 GiB with 22 free, AMD card: 24 at the menu (32 fit), 8 in play.
+        let (d, h) = (default_workers_for(24, Some(31)), hold_workers_for(24, Some(31)));
+        assert_eq!(max_counts(24, d, h, gib(22), true), (8, 24));
+        assert_eq!(max_counts(24, d, h, gib(22), false), (12, 24));
+        // The same PC with 14 GiB free: 16 fit past the 6 GiB left free.
+        assert_eq!(max_counts(24, d, h, gib(14), true), (8, 16));
+        // Little free memory: never fewer than the default hold.
+        assert_eq!(max_counts(24, d, h, gib(7), true), (8, h));
+        // Free memory unknown: the default hold.
+        assert_eq!(max_counts(24, d, h, None, true), (8, h));
         // Past 32 processors, 32 at the menu; never fewer than 2.
-        assert_eq!(max_counts(64, 24, false), (24, 32));
-        assert_eq!(max_counts(1, 2, true), (2, 2));
+        assert_eq!(max_counts(64, 24, 24, gib(200), false), (24, 32));
+        assert_eq!(max_counts(1, 2, 2, gib(1), true), (2, 2));
         // In play never more than at the menu.
-        assert_eq!(max_counts(4, 8, false), (4, 4));
+        assert_eq!(max_counts(4, 8, 4, gib(64), false), (4, 4));
         for (logical, ram, amd) in [(4, Some(7), true), (12, Some(31), false), (128, Some(255), true)] {
-            let (in_play, held) = max_counts(logical, default_workers_for(logical, ram), amd);
-            assert!(in_play <= held && held >= 2, "{logical} {ram:?} {amd}");
+            for free in [None, gib(0), gib(8), gib(100)] {
+                let hold = hold_workers_for(logical, ram);
+                let (in_play, held) = max_counts(logical, default_workers_for(logical, ram), hold, free, amd);
+                assert!(in_play <= held && held >= 2 && held >= hold && held <= 32, "{logical} {ram:?} {free:?} {amd}");
+            }
         }
     }
 
