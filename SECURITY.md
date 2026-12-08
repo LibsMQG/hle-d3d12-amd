@@ -29,6 +29,7 @@ SHA-256), and it shows its own SHA-256 before it does anything.
 
 | Release | Setup SHA-256 | Zip SHA-256 | Windows Security | VirusTotal (setup) |
 |---|---|---|---|---|
+| v2026.12.08.1835 | `f17a88586f2b5197e7fcbdcaead48dbf0d7e181e2dc9448502ce5949860640e5` (same as 1816) | `fa25eb07b7097edc94ad8eb77455e7a08ae61735cea3f274b8e88fa0b07fd736` | no threats (signatures 1.463.660.0) | [2/69](https://www.virustotal.com/gui/file/f17a88586f2b5197e7fcbdcaead48dbf0d7e181e2dc9448502ce5949860640e5), the same file as 1816 |
 | v2026.12.08.1816 | `f17a88586f2b5197e7fcbdcaead48dbf0d7e181e2dc9448502ce5949860640e5` | `ca7ee5b6ffb80822d5354acf063cfdf9715664076557663fdadf79b2f6107c62` | no threats (signatures 1.463.660.0) | [2/69](https://www.virustotal.com/gui/file/f17a88586f2b5197e7fcbdcaead48dbf0d7e181e2dc9448502ce5949860640e5), machine-learning labels only (Windows Security's engine `Wacatac.B!ml`, SecureAge) |
 | v2026.12.08.1717 | `dccdd66649127b8bee42adaca2773cdd6c7f0660afc011433a14a3d51d0db97f` | `ca2d9e7a24a21e71628bb7eb1f7a26ab6db1b26227421c785c91bc13e64319c5` | no threats (signatures 1.463.660.0) | [4/67](https://www.virustotal.com/gui/file/dccdd66649127b8bee42adaca2773cdd6c7f0660afc011433a14a3d51d0db97f), machine-learning labels only |
 
