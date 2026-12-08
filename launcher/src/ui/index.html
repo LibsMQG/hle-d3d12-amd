@@ -1405,11 +1405,44 @@ function askSaves() {
   render();
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+let savesOpen = new Set();  // the folders opened in the list (by their path)
+let savesAll = new Set();   // the lists shown whole ("Show all")
+
+// "Today 18:07", "Yesterday 21:50", "8 Dec 18:07", "8 Dec 2025".
 function whenText(secs) {
   if (!secs) return '-';
   const d = new Date(secs * 1000);
-  const p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const now = new Date();
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 86400000);
+  if (days === 0) return 'Today ' + hm;
+  if (days === 1) return 'Yesterday ' + hm;
+  if (d.getFullYear() !== now.getFullYear()) return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${hm}`;
+}
+
+// A save's name without the game's "(Autosave)" in front (the row says it).
+const saveName = s => s.name.replace(/^\([^)]*\)\s*/, '') || s.container;
+const slotText = s => (s.auto ? 'Autosave' : 'Slot ' + ((parseInt(s.container.replace(/\D/g, ''), 10) + 1) || s.container));
+
+// A folder of saves by a name a player reads: the default one, a backup by its date, else the
+// folder's own name (with its parent's when it is only "data").
+function folderName(dir, sv) {
+  const p = String(dir).replace(/[\\/]+$/, '');
+  const def = sv.backups.replace(/save-backups$/i, 'data');
+  if (p.toLowerCase() === def.toLowerCase()) return "This PC's default folder";
+  if (p.toLowerCase().startsWith(sv.backups.toLowerCase())) {
+    const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(p.slice(sv.backups.length));
+    return m ? `Backup of ${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}, ${m[4]}:${m[5]}` : 'Backup';
+  }
+  const parts = p.split(/[\\/]/);
+  const last = parts[parts.length - 1] || p;
+  const parent = parts[parts.length - 2] || '';
+  if (/^data$/i.test(last) && parent) return parent;
+  if (/^data/i.test(last) && parent) return `${parent} · ${last}`;
+  return last;
 }
 
 // The Extra settings with HLE_DATA_DIR set to `dir` (or taken out).
@@ -1419,12 +1452,35 @@ function moreWithData(dir) {
   return parts.join(';');
 }
 
+// The newest autosave and the newest save made by hand of a folder (either may be missing).
+function latest(list) {
+  const top = f => list.filter(f).reduce((a, s) => (!a || s.when > a.when ? s : a), null);
+  return { auto: top(s => s.auto), hand: top(s => !s.auto) };
+}
+
+// The saves of a folder, one line each: the name the game shows, its slot, when. The newest
+// autosave and the newest save made by hand stand out, with a "Latest" mark.
 function saveRows(list) {
-  if (!list.length) return h('div', { class: 'note' }, 'No saves in this folder.');
-  return h('div', { class: 'facts', style: 'grid-template-columns:auto 1fr auto' }, list.flatMap(s => [
-    h('span', { class: 'k' }, s.auto ? 'Autosave' : 'Slot ' + (parseInt(s.container.replace(/\D/g, ''), 10) + 1 || s.container)),
-    h('span', { class: 'v selectable' }, s.name.replace(/^\([^)]*\)\s*/, '')),
-    h('span', { class: 'v', style: 'color:var(--mute2)' }, whenText(s.when))]));
+  if (!list.length) return h('div', { class: 'note' }, 'No saves here yet.');
+  const l = latest(list);
+  return h('div', { style: 'display:flex;flex-direction:column;gap:2px' }, list.map(s => {
+    const top = s === l.auto || s === l.hand;
+    return h('div', { style: 'display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;'
+        + (top ? 'background:rgba(255,107,44,.08);box-shadow:inset 3px 0 0 var(--accent)' : 'background:rgba(255,255,255,0.03)') },
+      icon('save', 'width:16px;height:16px;flex:none;' + (top ? 'color:var(--accent)' : 'opacity:.6')),
+      h('span', { style: 'flex:1;font-size:14px;color:var(--text);' + (top ? 'font-weight:600' : '') }, saveName(s)),
+      h('span', { style: 'font-size:11px;padding:2px 8px;border-radius:999px;' + (top ? 'background:var(--accent);color:#111;font-weight:700'
+        : s.auto ? 'background:rgba(255,122,48,.15);color:var(--accent)' : 'background:rgba(255,255,255,.06);color:var(--mute2)') },
+        top ? (s.auto ? 'Latest autosave' : 'Latest · ' + slotText(s)) : slotText(s)),
+      h('span', { style: 'width:120px;text-align:right;font-size:12px;color:var(--mute2)' }, whenText(s.when)));
+  }));
+}
+
+// The two newest, in a line: "Autosave: <name>, Today 18:07 · Saved: <name>, 6 Dec 11:05".
+function latestText(list) {
+  const l = latest(list);
+  return [l.auto ? `Autosave: ${saveName(l.auto)}, ${whenText(l.auto.when)}` : null,
+    l.hand ? `Saved: ${saveName(l.hand)}, ${whenText(l.hand.when)}` : null].filter(Boolean).join('  ·  ');
 }
 
 function renderSaves() {
@@ -1432,47 +1488,77 @@ function renderSaves() {
   if (!sv) return h('div', { class: 'scroll' }, h('div', { class: 'card pane' }, h('div', { class: 'note' }, savesAsked ? 'Looking for your saves…' : '')));
   const m = sv.mine;
   const busy = savesBusy || !!run;
-  const titleNote = m.title ? '' : ' No saves yet: the game makes them in this folder the first time it saves.';
-  const left = h('div', { class: 'card pane' },
-    h('h2', { class: 'disp' }, 'The saves the next start loads'),
-    h('div', { class: 'note' }, `The engine keeps them in ${m.data}${m.title ? '\\' + m.title + '\\saves' : ''}, set by ${sv.from}.` + titleNote
-      + ' Names and times are read from each save, as the game shows them; the completion and the time played are inside the game\'s own data, which it keeps closed.'),
-    saveRows(m.saves),
-    !m.saves.length && sv.others.length ? h('div', { class: 'card', style: 'padding:10px 12px;border-color:var(--warn);display:flex;flex-direction:column;gap:6px' },
-      h('div', { class: 'say', style: 'color:var(--warn)' }, `Your newest saves are in ${sv.others[0].data}: ${sv.others[0].saves[0].name.replace(/^\([^)]*\)\s*/, '')}, ${whenText(sv.others[0].newest)}.`),
-      h('div', { class: 'btnrow' },
-        h('button', { class: 'primary', disabled: busy, onclick: () => { S.More = moreWithData(sv.others[0].data); changed(); askSaves(); } }, 'Play with these saves'),
-        h('button', { class: 'ghost', disabled: busy, onclick: () => ask(`Copy the saves of ${sv.others[0].data} into ${m.data}?`, 'Copy them', 'Not now',
-          () => { savesBusy = true; render(); post(`savesCopy\n${sv.others[0].data}\n${m.data}\n${sv.others[0].title}`); }) }, 'Copy them here'))) : null,
-    m.profile ? h('div', { class: 'note' }, "The game's own settings are kept there too.") : null,
+  const notWhile = run ? 'Not while the game runs' : null;
+  const mineName = folderName(m.data, sv);
+  const useFolder = o => { S.More = moreWithData(o.data); changed(); askSaves(); };
+  const copyIn = o => ask(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first, so nothing is lost.`, 'Copy them', 'Not now',
+    () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); });
+  const count = n => `${n} save${n === 1 ? '' : 's'}`;
+
+  // 1. The saves the next start loads.
+  const newest = sv.others.find(o => !o.backup) || sv.others[0];
+  const hint = !m.saves.length && newest ? h('div', { style: 'display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;border:1px solid var(--warn);background:rgba(255,181,71,.07)' },
+    h('div', { style: 'flex:1;display:flex;flex-direction:column;gap:2px' },
+      h('div', { style: 'color:var(--warn);font-weight:600' }, 'Your saves are in another folder'),
+      h('div', { style: 'font-size:13px;color:var(--text)' }, folderName(newest.data, sv)),
+      h('div', { class: 'note' }, latestText(newest.saves))),
+    h('button', { class: 'primary', disabled: busy, title: notWhile, onclick: () => useFolder(newest) }, 'Play with these'),
+    h('button', { class: 'ghost', disabled: busy, title: notWhile, onclick: () => copyIn(newest) }, 'Copy them here')) : null;
+  const inUse = h('div', { class: 'card pane' },
+    h('div', { style: 'display:flex;align-items:baseline;gap:10px' },
+      h('h2', { class: 'disp', style: 'flex:1' }, 'Next start plays with'),
+      h('span', { class: 'note' }, m.saves.length ? `${count(m.saves.length)} · last ${whenText(m.saves[0].when)}` : '')),
+    h('div', { title: m.data, style: 'font-size:16px;font-weight:600;color:var(--text)' }, mineName),
+    hint,
+    m.saves.length ? saveRows(m.saves) : (hint ? null : h('div', { class: 'note' }, 'No saves yet: the game makes them here the first time it saves.')),
     h('div', { class: 'btnrow' },
-      h('button', { class: 'primary', disabled: busy || !m.saves.length, title: run ? 'Not while the game runs' : null,
+      h('button', { class: 'primary', disabled: busy || !m.saves.length, title: notWhile,
         onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, savesBusy ? 'Working…' : 'Back up now'),
-      h('button', { class: 'ghost', disabled: !sv.there, onclick: () => post('savesOpen\n' + m.data) }, 'Open the folder'),
-      /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy,
-        onclick: () => { S.More = moreWithData(''); changed(); askSaves(); } }, 'Use the default folder') : null,
+      h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, 'Open the folder'),
+      /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
+        onclick: () => { S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
       h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
-    sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null,
-    h('div', { class: 'note' }, 'Back up now copies them to ' + sv.backups + ', with the date in the name. The starts never delete a save.'));
-  const others = sv.others.slice(0, 12).map(o => h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:6px' },
-    h('div', { style: 'display:flex;gap:8px;align-items:baseline' },
-      h('span', { class: 'v selectable', style: 'flex:1;word-break:break-all' }, o.data + (o.backup ? '  (backup)' : '')),
-      h('span', { class: 'note' }, `${o.saves.length} save${o.saves.length === 1 ? '' : 's'}, newest ${whenText(o.newest)}`)),
-    h('div', { class: 'note' }, o.saves.slice(0, 3).map(s => s.name).join(' · ')),
-    h('div', { class: 'btnrow' },
-      h('button', { class: 'ghost small', disabled: busy, title: 'The next starts load and write the saves in this folder',
-        onclick: () => ask(`Play with the saves in ${o.data}? The next starts load them and save there (Extra settings: HLE_DATA_DIR).`, 'Use this folder', 'Not now',
-          () => { S.More = moreWithData(o.data); changed(); askSaves(); }) }, 'Use this folder'),
-      h('button', { class: 'ghost small', disabled: busy || !m.data,
-        onclick: () => ask(`Copy the saves of ${o.data} into ${m.data}? What is there now is backed up first.`, 'Copy them', 'Not now',
-          () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); }) }, 'Copy into mine'),
-      h('button', { class: 'ghost small', onclick: () => post('savesOpen\n' + o.data) }, 'Open'))));
-  const right = h('div', { class: 'card pane' },
-    h('h2', { class: 'disp' }, 'Other saves on this PC'),
-    h('div', { class: 'note' }, "Found by the starts' own logs (each start writes where its saves are), and by a search of AppData\\Local (backups included) and of the folders beside this copy; a folder counts when it holds a save the game wrote. Newest first."),
-    others.length ? others : h('div', { class: 'note' }, 'None found.'),
-    sv.others.length > 12 ? h('div', { class: 'note' }, `And ${sv.others.length - 12} older ones.`) : null);
-  return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' }, h('div', { class: 'grid2' }, left, right));
+    sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null);
+
+  // 2. The other folders, newest first, each opened with a click.
+  const folder = o => {
+    const open = savesOpen.has(o.data);
+    const head = h('div', { title: o.data, style: 'display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 12px',
+      onclick: () => { if (open) savesOpen.delete(o.data); else savesOpen.add(o.data); render(); } },
+      h('span', { style: 'color:var(--mute2);width:12px;flex:none' }, open ? '▾' : '▸'),
+      icon(o.backup ? 'files' : 'save', 'width:16px;height:16px;opacity:.7;flex:none'),
+      h('div', { style: 'flex:1;display:flex;flex-direction:column;min-width:0' },
+        h('span', { style: 'font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, folderName(o.data, sv)),
+        h('span', { class: 'note', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, latestText(o.saves))),
+      h('span', { style: 'font-size:12px;color:var(--mute2);flex:none' }, count(o.saves.length)));
+    return h('div', { class: 'card', style: 'padding:0;overflow:hidden' }, head,
+      open ? h('div', { style: 'padding:0 12px 12px 34px;display:flex;flex-direction:column;gap:8px' },
+        saveRows(o.saves),
+        h('div', { class: 'btnrow' },
+          h('button', { class: 'ghost small', disabled: busy, title: notWhile,
+            onclick: () => ask(`Play with the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, 'Play with these', 'Not now', () => useFolder(o)) }, 'Play with these'),
+          h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile, onclick: () => copyIn(o) }, 'Copy them here'),
+          h('button', { class: 'ghost small', title: o.data, onclick: () => post('savesOpen\n' + o.data) }, 'Open the folder'))) : null);
+  };
+  const games = sv.others.filter(o => !o.backup);
+  const backups = sv.others.filter(o => o.backup);
+  const FEW = 8;
+  const section = (title, list, none) => {
+    const all = savesAll.has(title) || list.length <= FEW + 2;
+    return h('section', null,
+      h('h2', { class: 'lbl' }, `${title}${list.length ? ' · ' + list.length : ''}`),
+      list.length ? h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, (all ? list : list.slice(0, FEW)).map(folder),
+        all ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start',
+          onclick: () => { savesAll.add(title); render(); } }, `Show all ${list.length}`)) : h('div', { class: 'note' }, none));
+  };
+
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' },
+    inUse,
+    section('Other saves on this PC', games, 'None found.'),
+    section('Backups', backups, 'None yet: Back up now makes one, and copying saves here makes one first.'),
+    h('div', { class: 'note', style: 'margin-top:4px' }, "Found by the starts' own logs and by a search of AppData\\Local and of the folders beside this copy. "
+      + 'Names and times are read from each save as the game shows them; the completion and the time played are inside the game\'s own data, which it keeps closed. '
+      + 'Nothing here deletes a save.'));
 }
 
 function askPageSet() {
