@@ -50,28 +50,30 @@ nav{width:84px;flex:none;background:var(--side);border-right:1px solid var(--sid
 main{flex:1;min-width:0;height:100%;position:relative}
 
 /* Home */
-.home{height:100%;padding:16px 24px 14px;display:flex;flex-direction:column;gap:14px}
-.hero{position:relative;height:172px;flex:none;border-radius:16px;background:#12161D;border:1px solid var(--cardline);overflow:hidden}
+.home{height:100%;padding:12px 20px 12px;display:flex;flex-direction:column;gap:10px}
+.hero{position:relative;height:108px;flex:none;border-radius:16px;background:#12161D;border:1px solid var(--cardline);overflow:hidden}
 .hero svg.bands{position:absolute;right:0;top:0;width:560px;height:100%}
-.herotext{position:relative;padding:19px 28px 18px;display:flex;flex-direction:column;gap:6px;max-width:600px}
+.herotext{position:relative;padding:12px 22px;display:flex;flex-direction:column;gap:4px;max-width:640px}
 .eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;letter-spacing:.16em}
 .eyebrow .checking{color:var(--mute);letter-spacing:.08em;font-weight:500}
-.hero h1{margin:0;font-size:44px;line-height:40px;font-weight:700}
-.pcline{font-size:13px;color:var(--mute2)}
-.chips{display:flex;gap:8px;margin-top:3px;flex-wrap:wrap}
-.chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;background:#1A1F27;
+.hero h1{margin:0;font-size:30px;line-height:32px;font-weight:700}
+.pcline{font-size:12.5px;color:var(--mute2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;background:#1A1F27;
   border:1px solid #2A303B;font-size:12px;color:var(--soft);white-space:nowrap}
 .chip .dot{width:7px;height:7px}
-.mid{flex:1;min-height:0;display:flex;gap:14px}
-.col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:14px}
+.mid{flex:1;min-height:0;display:flex;gap:10px}
+.col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px}
+.col.right{overflow:auto}
 .col.left{flex:1.35}.col.right{flex:1}
 .cardhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .cardhead h2{margin:0;font-size:18px;font-weight:600;letter-spacing:.08em}
-.summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.sum{display:flex;flex-direction:column;gap:3px;padding:9px 12px;border-radius:10px;background:#0F1318;border:1px solid var(--rowline);min-width:0}
+.summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.sum{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:10px;background:#0F1318;border:1px solid var(--rowline);min-width:0}
 .sum:hover{border-color:#3A4250}
+.sum select{height:30px;min-width:0;width:100%;font-size:12.5px;padding:0 24px 0 8px;background-position:right 7px center}
 .sum .v{font-size:14px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.attention{flex:0 1 auto;min-height:0;padding:12px 16px;display:flex;flex-direction:column;gap:8px;border-color:#5A4318}
+.attention{flex:1 1 0;min-height:64px;padding:10px 14px;display:flex;flex-direction:column;gap:8px;border-color:#5A4318}
 .attention.bad{border-color:#5A2A2A}
 .attention .list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
 .warnrow{display:flex;align-items:flex-start;gap:10px}
@@ -82,8 +84,8 @@ main{flex:1;min-width:0;height:100%;position:relative}
 .ghost:hover:not(:disabled){background:#1A1F27;color:var(--text)}
 .ghost:disabled{opacity:.45}
 .ghost.small{height:26px;padding:0 10px;font-size:11.5px}
-.tile{padding:14px 16px;display:flex;align-items:center;gap:14px}
-.round{width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;flex:none}
+.tile{padding:10px 14px;display:flex;align-items:center;gap:12px}
+.round{width:34px;height:34px;border-radius:17px;display:flex;align-items:center;justify-content:center;flex:none}
 .tile .body{flex:1;min-width:0}
 .tile .title{font-size:14px;font-weight:600}
 .linkish:hover{color:var(--accent)}
@@ -91,12 +93,17 @@ main{flex:1;min-width:0;height:100%;position:relative}
 .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:3px}
 .bar.busy i{width:30%;animation:slide 1.4s ease-in-out infinite}
 @keyframes slide{0%{left:-30%}100%{left:100%}}
+.talk{font-size:12px;line-height:16px;color:var(--soft);display:flex;gap:10px}
+.talk .l{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.changes{height:210px;overflow:auto;background:var(--well);border:1px solid var(--cardline);border-radius:9px;padding:8px 12px;font-size:12px;line-height:17px;color:var(--soft)}
+.changes .vh{font-weight:600;color:var(--text);margin:6px 0 2px}.changes .vh:first-child{margin-top:0}
+.changes ul{margin:0;padding-left:18px}
 .lastcard{flex:1;min-height:0;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .tail{flex:1;min-height:0;overflow:auto;font-family:var(--mono);font-size:11px;line-height:15px;color:#AEB6C3;white-space:pre;
   background:var(--well);border:1px solid var(--cardline);border-radius:9px;padding:8px 10px}
-.bottom{height:80px;flex:none;display:flex;gap:16px;align-items:center}
+.bottom{height:66px;flex:none;display:flex;gap:16px;align-items:center}
 .bottom .hint{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--mute)}
-.start{width:300px;height:80px;flex:none;color:#140904;display:flex;align-items:center;justify-content:center;gap:14px;
+.start{width:280px;height:66px;flex:none;color:#140904;display:flex;align-items:center;justify-content:center;gap:14px;
   border-radius:14px 14px 0 14px;clip-path:polygon(0 0,100% 0,100% 70%,92% 100%,0 100%);background:var(--accent)}
 .start:hover:not(:disabled){filter:brightness(1.08)}
 .start:disabled{background:#3A4250;color:#8A93A3}
@@ -606,50 +613,65 @@ function isBlocking(w) {
   return (/^Game:/.test(w) && facts.exe && facts.exe.level === 'bad') || /^Not built/.test(w) || /^Settings file/.test(w);
 }
 
+// A choice of the start, changed right on Home.
+function homeChoice(label, k) {
+  const opts = offered(k);
+  return h('label', { class: 'sum', title: short(helpOf(k)) },
+    h('span', { class: 'lbl' }, label),
+    h('select', { id: 'home-' + k, 'aria-label': label, onchange: e => setChoice(k, e.target.value) },
+      opts.map(o => h('option', { value: o[0], selected: S[k] === o[0] }, optLabel(k, o)))));
+}
+
+// What Home offers for a warning, right there: Browse for the game, AMD's files got, the folder opened.
+function warnAction(w, i) {
+  if (/^Game:/.test(w)) return h('button', { class: 'ghost small', id: 'fix-' + i, onclick: () => post('pick\nExe\n' + (S.Exe || '')) }, 'Browse…');
+  if (/^AMD FSR files/.test(w) && !(facts.ffx && facts.ffx.path)) {
+    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(ffxGet && ffxGet.busy), onclick: () => getFfx(false) },
+      ffxGet && ffxGet.busy ? 'Getting them…' : 'Get them');
+  }
+  if (/^Not built|^Agility SDK/.test(w)) return h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder');
+  return null;
+}
+
 function renderHome() {
   const st = state();
   const color = STATE_COLOR[st.level];
   const hero = h('div', { class: 'hero' }, heroBands(),
     h('div', { class: 'herotext' },
       h('div', { class: 'eyebrow', style: 'color:' + color }, h('span', { class: 'dot', style: 'background:' + color }), st.eyebrow,
-        factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null),
+        factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null,
+        h('span', { class: 'chips', style: 'margin-left:8px;letter-spacing:0;font-weight:500' }, chips())),
       h('h1', { class: 'disp' }, st.head),
-      h('div', { class: 'pcline' }, pcLine()),
-      h('div', { class: 'chips' }, chips())));
+      h('div', { class: 'pcline' }, pcLine())));
 
-  // This start
-  const items = [['Resolution', 'Output', 'display'], ['Display mode', 'Window', 'display'], ['Frame rate', 'FrameRate', 'display'],
-    ['Upscaling', 'Fsr', 'graphics'], ['Frame generation', 'FrameGen', 'graphics'], ['Detail level', 'Console', 'graphics'],
-    ['Controls', 'Controls', 'controls'], ['Button icons', 'Prompts', 'controls'], ['Game language', 'GameLanguage', 'language']];
-  const thisStart = h('div', { class: 'card', style: 'padding:14px 16px;display:flex;flex-direction:column;gap:11px;flex:none' },
-    h('div', { class: 'cardhead' }, h('h2', { class: 'disp' }, 'This start'), h('span', { class: 'note' }, 'Click one to change it.')),
-    h('div', { class: 'summary' }, items.map(([label, k, to]) => h('button', { class: 'sum', id: 'sum-' + k, onclick: () => go(to), title: summaryValue(k) },
-      h('span', { class: 'lbl' }, label), h('span', { class: 'v' }, summaryValue(k))))));
+  // This start: every choice changed here.
+  const items = [['Resolution', 'Output'], ['Display mode', 'Window'], ['Frame rate', 'FrameRate'],
+    ['Upscaling', 'Fsr'], ['Frame generation', 'FrameGen'], ['Detail level', 'Console'],
+    ['Controls', 'Controls'], ['Button icons', 'Prompts'], ['Game language', 'GameLanguage']];
+  const thisStart = h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:none' },
+    h('div', { class: 'cardhead' }, h('h2', { class: 'disp', style: 'font-size:15px' }, 'This start'),
+      h('span', { class: 'note' }, 'Kept for the next starts too. More choices in the tabs on the left.')),
+    h('div', { class: 'summary' }, items.map(([label, k]) => homeChoice(label, k))));
 
-  // Before you start
-  const left = [gameCard(), thisStart];
+  // Before you start: always in view under the choices.
+  const left = [thisStart];
   const warnings = facts ? homeWarnings() : [];
   if (warnings.length) {
     const anyBad = warnings.some(isBlocking);
     left.push(h('div', { class: 'card attention' + (anyBad ? ' bad' : '') },
       h('div', { class: 'lbl', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, 'Before you start'),
-      h('div', { class: 'list', 'data-scroll': 'warnings' }, warnings.map((w, i) => {
-        const to = fixOf(w);
-        const btn = !to ? null : to === 'repo'
-          ? h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder')
-          : h('button', { class: 'ghost small', id: 'fix-' + i, onclick: () => go(to) }, 'Go to ' + (TABS[to].nav || TABS[to].title));
-        return h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + (isBlocking(w) ? 'var(--bad)' : 'var(--warn)') }),
-          h('span', { class: 't' }, w), btn);
-      }))));
+      h('div', { class: 'list', 'data-scroll': 'warnings' }, warnings.map((w, i) =>
+        h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + (isBlocking(w) ? 'var(--bad)' : 'var(--warn)') }),
+          h('span', { class: 't' }, w), warnAction(w, i))))));
   } else if (factsError && facts) {
     left.push(h('div', { class: 'card attention' }, h('div', { class: 'lbl', style: 'color:var(--warn)' }, 'Not checked again'),
       h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), h('span', { class: 't' }, factsError))));
   }
 
-  const home = h('div', { class: 'home' }, hero,
-    h('div', { class: 'mid' }, h('div', { class: 'col left' }, left), h('div', { class: 'col right' }, updateTile(), preloadCard(), lastCard(), shortcutCard())),
+  return h('div', { class: 'home' }, hero,
+    h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
+      h('div', { class: 'col right' }, gameCard(), updateTile(), preloadCard(), shortcutCard())),
     bottom());
-  return home;
 }
 
 function seconds(s) {
@@ -692,7 +714,7 @@ function preloadCard() {
   return h('div', { class: 'card tile', style: 'flex:none' },
     h('div', { class: 'round', style: 'background:#15291E;color:var(--ok)' }, icon('loading')),
     h('div', { class: 'body' },
-      h('button', { class: 'title linkish', onclick: () => go('loading'), title: 'More on the Loading tab' }, 'Shaders: prepared ' + (p.name || S.WarmPreset).toLowerCase()),
+      h('div', { class: 'title' }, 'Shaders: prepared ' + (p.name || S.WarmPreset).toLowerCase()),
       h('div', { class: 'note' }, cap(p.time || '')),
       pl ? h('div', { class: 'note', id: 'plan-home', style: 'margin-top:2px;color:' + pl[1], title: plan && plan.long ? plan.long : null }, pl[0]) : null),
     h('button', { class: 'ghost', id: 'plan-home-again', disabled: blocked || !canPlan() || planBusy, title: 'Counts the pipelines in the cache again',
@@ -856,13 +878,18 @@ function gameCard() {
     level = 'warn'; title = 'Could not look'; sub = factsError;
   }
   const notes = search && Array.isArray(search.notes) ? search.notes : [];
+  const searching = looking || (factsAsked && !e);
+  if (searching) { title = 'Looking for the game…'; level = 'wait'; }
   const showWhere = notes.length && e && (!e.path || e.level === 'bad');
   const color = level === 'wait' ? 'var(--mute)' : LEVEL[level] || 'var(--mute)';
   return h('div', { class: 'card tile', id: 'game-home', style: 'flex:none' + (e && !e.path ? ';border-color:#5A2A2A' : '') },
     h('div', { class: 'round', style: 'background:#1A1F27;color:' + color }, icon(looking ? 'search' : 'game')),
     h('div', { class: 'body' },
       h('div', { class: 'title', style: e && e.level === 'bad' ? 'color:var(--bad)' : null }, title),
-      h('div', { class: 'note selectable', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: sub }, sub),
+      searching
+        ? h('div', null, h('div', { class: 'bar busy', role: 'progressbar' }, h('i')),
+          h('div', { class: 'note', id: 'game-elapsed', style: 'margin-top:4px' }, lookingText()))
+        : h('div', { class: 'note selectable', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: sub }, sub),
       showWhere ? h('button', { class: 'more', id: 'game-where', style: 'margin-left:0',
         onclick: () => { modal = { kind: 'list', title: 'Where the launcher looked', note: 'Also in ' + (search.file || 'the logs folder') + '. Browse picks the game by hand.', text: notes.join('\n') }; renderModal(); } },
         'Where it looked') : null),
@@ -873,8 +900,17 @@ function gameCard() {
         title: 'Forget the copy found before and search this PC again', onclick: searchAgain }, 'Search again')));
 }
 
+// How long the search has run: it ends by itself within about 12 s (launcher.ps1's cap).
+let lookSince = Date.now();
+function lookingText() {
+  const t = Math.floor((Date.now() - lookSince) / 1000);
+  return `Searching this PC: Xbox app folders, Steam libraries, Desktop, Documents, Downloads, every drive… ${t} s`;
+}
+setInterval(() => { const el = document.getElementById('game-elapsed'); if (el) el.textContent = lookingText(); }, 500);
+
 function searchAgain() {
   if (S.Exe) S.Exe = '';
+  lookSince = Date.now();
   factsAsked = true;
   facts = facts ? Object.assign({}, facts, { exe: null, search: null }) : null;
   post('save\n' + serialize());
@@ -902,22 +938,75 @@ function updateAvailable() {
   return !!(upd && (upd.state === 'available' || upd.state === 'rebuild'));
 }
 
-// The tile on Home when there is something new.
+// What is new in broad lines: the new versions of CHANGELOG.md, else the new commits' titles.
+function changesView(u) {
+  if (u && Array.isArray(u.changes) && u.changes.length) {
+    return h('div', { class: 'changes selectable', 'data-scroll': 'changes' }, u.changes.map(v => [
+      h('div', { class: 'vh' }, v.head),
+      h('ul', null, (v.items || []).map(t => h('li', null, t)))]));
+  }
+  if (u && Array.isArray(u.commits) && u.commits.length) {
+    return h('div', { class: 'changes selectable', 'data-scroll': 'changes' },
+      u.commits.map(c => h('div', null, h('span', { style: 'color:var(--mute)' }, c.date + '  '), c.title)),
+      u.count > u.commits.length ? h('div', { class: 'note' }, `…and ${u.count - u.commits.length} more.`) : null);
+  }
+  return null;
+}
+
+function changesText(u) {
+  if (u && Array.isArray(u.changes) && u.changes.length) return u.changes.map(v => v.head + '\n' + (v.items || []).map(t => '  • ' + t).join('\n')).join('\n\n');
+  return u && Array.isArray(u.commits) ? u.commits.map(c => c.date + '  ' + c.title).join('\n') : '';
+}
+
+function showChanges() {
+  modal = { kind: 'list', title: "What's new", note: upd && upd.latestShort ? 'Version ' + upd.latestShort : '', text: changesText(upd) };
+  renderModal();
+}
+
+// An update under way, said in words, with its bar: step, what is built, how far.
+function talkingBar() {
+  const st = (updRun && updRun.state) || {};
+  const pct = st.total > 0 ? Math.min(100, Math.round(100 * st.done / st.total)) : -1;
+  const overall = st.steps ? Math.round(100 * (Math.max(0, (st.step || 1) - 1) + (pct >= 0 && st.step >= 3 && st.step <= 4 ? pct / 100 : 0)) / st.steps) : 0;
+  const words = !st.title ? 'Starting the update…'
+    : st.step >= 3 && st.step <= 4 && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of about ${st.total} parts)`
+    : st.title + '…';
+  const now = st.line && /^built /.test(st.line) ? st.line.replace(/^built /, 'Built ') : '';
+  return h('div', { style: 'display:flex;flex-direction:column;gap:5px' },
+    h('div', { class: 'talk' }, h('span', { class: 'l' }, words), st.steps ? h('span', { style: 'flex:none;color:var(--mute)' }, `step ${st.step} of ${st.steps}`) : null),
+    h('div', { class: 'bar' + (!st.title ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': overall }, h('i', { style: st.title ? 'width:' + overall + '%' : null })),
+    h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, now || 'The game cannot be started until it ends.'));
+}
+
+function showUpdateDetails(lines) {
+  modal = { kind: 'list', title: 'Update: what it did', note: 'Every line of the update, also in the logs folder (update.log).', text: plain((lines || []).join('\n')) };
+  renderModal();
+}
+
+// The tile on Home when there is something new: what, and Update now, right there.
 function updateTile() {
   if (updRun) {
-    const st = updRun.state || {};
-    return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none' },
-      h('div', { class: 'round', style: 'background:#2A1B12;color:var(--accent)' }, icon('update')),
-      h('div', { class: 'body' }, h('div', { class: 'title' }, 'Updating…'),
-        h('div', { class: 'note' }, st.title ? `Step ${st.step} of ${st.steps}: ${st.title}` : 'Starting…')),
-      h('button', { class: 'ghost small', onclick: () => go('updates') }, 'Show'));
+    return h('div', { class: 'card', id: 'update-home', style: 'flex:none;padding:10px 14px;display:flex;flex-direction:column;gap:6px' },
+      h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, 'Updating'), talkingBar());
+  }
+  if (updDone && updDone.code !== 0) {
+    return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none;border-color:#5A2A2A' },
+      h('div', { class: 'round', style: 'background:#2A1414;color:var(--bad)' }, icon('update')),
+      h('div', { class: 'body' }, h('div', { class: 'title' }, 'The update did not work'),
+        h('div', { class: 'note' }, 'The version you had is still the one that runs.')),
+      h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'));
   }
   if (!updateAvailable()) return null;
-  return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none;border-color:#4A3218' },
-    h('div', { class: 'round', style: 'background:#2A1B12;color:var(--accent)' }, icon('update')),
-    h('div', { class: 'body' }, h('div', { class: 'title' }, upd.state === 'rebuild' ? 'Rebuild available' : 'Update available'),
-      h('div', { class: 'note' }, upd.state === 'rebuild' ? 'The files are newer than this launcher.' : `${upd.count} change${upd.count === 1 ? '' : 's'} since this version.`)),
-    h('button', { class: 'primary', id: 'update-see', onclick: () => go('updates') }, 'See what is new'));
+  const blockedBy = run ? 'Close the game first.' : upd.running ? 'Close the game first.' : '';
+  return h('div', { class: 'card', id: 'update-home', style: 'flex:none;border-color:#4A3218;padding:10px 14px;display:flex;flex-direction:column;gap:8px' },
+    h('div', { style: 'display:flex;align-items:center;gap:12px' },
+      h('div', { class: 'round', style: 'background:#2A1B12;color:var(--accent)' }, icon('update')),
+      h('div', { style: 'flex:1;min-width:0' }, h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, upd.state === 'rebuild' ? 'Rebuild available' : 'Update available'),
+        h('div', { class: 'note' }, blockedBy || (upd.state === 'rebuild' ? 'The files are newer than this launcher.' : `${upd.count} change${upd.count === 1 ? '' : 's'} since this version.`)))),
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'primary', id: 'update-home-now', disabled: !upd.canUpdate || !!run, title: upd.canUpdate ? null : 'The Updates tab says what is missing', onclick: askUpdate },
+        upd.state === 'rebuild' ? 'Build now' : 'Update now'),
+      upd.state === 'available' ? h('button', { class: 'ghost', id: 'update-home-news', onclick: showChanges }, "What's new") : null));
 }
 
 function renderUpdates() {
@@ -936,10 +1025,7 @@ function renderUpdates() {
       fact('From', u ? `${u.source} (${u.branch})` : 'https://github.com/LibsMQG/hle-d3d12-amd')),
     h('div', { class: 'say', id: 'update-state', style: 'font-size:13px;line-height:18px;color:' + stateColor },
       updChecking ? 'Checking for updates…' : updError ? updError : u ? u.text : 'Not checked yet.'),
-    u && Array.isArray(u.commits) && u.commits.length ? h('div', null, h('div', { class: 'lbl', style: 'margin-bottom:6px' }, "What's new"),
-      h('div', { class: 'tail selectable', style: 'white-space:normal;max-height:180px;font-family:inherit;font-size:12px;line-height:17px' },
-        u.commits.map(c => h('div', null, h('span', { style: 'color:var(--mute)' }, c.date + '  '), c.title)),
-        u.count > u.commits.length ? h('div', { class: 'note' }, `…and ${u.count - u.commits.length} more.`) : null)) : null,
+    changesView(u) ? h('div', null, h('div', { class: 'lbl', style: 'margin-bottom:6px' }, "What's new"), changesView(u)) : null,
     h('div', { class: 'btnrow' },
       h('button', { class: 'primary', id: 'update-now', disabled: !u || !u.canUpdate || busy || !!run, title: blockedBy || null, onclick: askUpdate },
         busy ? 'Updating…' : u && u.state === 'rebuild' ? 'Build now' : 'Update now'),
@@ -960,20 +1046,12 @@ function renderUpdates() {
 }
 
 function progressPane() {
-  if (updRun) {
-    const st = updRun.state || {};
-    const pct = st.total > 0 ? Math.min(100, Math.round(100 * st.done / st.total)) : -1;
-    const overall = st.steps ? Math.round(100 * (Math.max(0, (st.step || 1) - 1) + (pct >= 0 && st.step >= 3 && st.step <= 4 ? pct / 100 : 0)) / st.steps) : 0;
-    return h('div', { style: 'display:flex;flex-direction:column;gap:6px' },
-      h('div', { class: 'note', style: 'color:var(--soft)' }, st.title ? `Step ${st.step} of ${st.steps}: ${st.title}` + (pct >= 0 ? ` (${st.done} of about ${st.total} parts)` : '') : 'Starting…'),
-      h('div', { class: 'bar' + (!st.title ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': overall }, h('i', { style: st.title ? 'width:' + overall + '%' : null })),
-      h('div', { class: 'tail selectable', 'data-scroll': 'update-lines', style: 'max-height:190px' }, plain((updRun.lines || []).join('\n'))));
-  }
+  if (updRun) return talkingBar();
   if (updDone) {
     const ok = updDone.code === 0;
-    return h('div', { style: 'display:flex;flex-direction:column;gap:6px' },
-      h('div', { class: 'say', style: 'color:' + (ok ? 'var(--ok)' : 'var(--bad)') }, ok ? 'Updated and built: the launcher restarts.' : 'The update did not work; the version you had is still the one that runs.'),
-      h('div', { class: 'tail selectable', 'data-scroll': 'update-lines', style: 'max-height:220px' }, plain((updDone.lines || []).join('\n'))));
+    return h('div', { style: 'display:flex;align-items:center;gap:10px' },
+      h('div', { class: 'say', style: 'flex:1;color:' + (ok ? 'var(--ok)' : 'var(--bad)') }, ok ? 'Updated and built: the launcher restarts.' : 'The update did not work; the version you had is still the one that runs.'),
+      h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'));
   }
   return null;
 }

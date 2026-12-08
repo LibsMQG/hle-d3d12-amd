@@ -148,9 +148,9 @@ fn setting<'a>(settings: &'a str, key: &str) -> Option<&'a str> {
         .next_back()
 }
 
-/// Log file on (the first of its options, so the default): the start's output goes to the logs folder.
+/// Log file on (off is the first of its options, so the default): the start's output goes to the logs folder.
 fn log_file_on(settings: &str) -> bool {
-    setting(settings, "LogFile") != Some("off")
+    setting(settings, "LogFile") == Some("on")
 }
 
 /// The last `n` lines with something on them, of the end of a log.
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(setting(ini, "Exe"), Some("D:\\a b\\x.exe"));
         assert_eq!(setting(ini, "Fps"), None);
         assert!(!log_file_on(ini));
-        assert!(log_file_on(""));
+        assert!(!log_file_on(""));
         assert!(log_file_on("LogFile=on\n"));
     }
 

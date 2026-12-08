@@ -108,7 +108,7 @@ $options = [ordered]@{
     Cores           = @(@('fast', 'Fastest cores'), @('ccd', 'One CCD'), @('title', "The game's own"), @('free', 'Let Windows decide'))
     EmptyLists      = @(@('skip', 'Skip them (faster)'), @('send', 'Send them'))
     FrameTimes      = @(@('off', 'Off'), @('on', 'On'))
-    LogFile         = @(@('on', 'On'), @('off', 'Off'))
+    LogFile         = @(@('off', 'Off'), @('on', 'On'))
 }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
@@ -155,7 +155,7 @@ $help = @{
     Cores           = "Which processor cores run the game's threads (HLE_CORES). Fastest cores: on an X3D processor the large-cache CCD, on a hybrid one the performance cores; on a processor whose cores are all alike nothing is bound. One CCD also binds one CCD of a regular Ryzen when it has enough threads. Recommended: Fastest cores."
     EmptyLists      = "Leaves out GPU command lists that hold no work (HLE_SKIP_EMPTY_LISTS): about 190 a frame, measured +6.5 % average fps on an RX 7900 XTX. Recommended: Skip them. Also a row of the F10 menu; off with HLE_D3D12_DRED."
     FrameTimes      = "Writes the time between frames, one line per frame, to a file beside the start's log (HLE_FRAMETIMES): for measuring 1 % lows and frame pacing. Recommended: Off unless you are measuring."
-    LogFile         = "Keeps each start's output in $logs, one file per start: what you send when reporting a problem. Recommended: On."
+    LogFile         = "Keeps each start's output in $logs, one file per start: what you send when reporting a problem. Recommended: Off; turn it on before a start you want to report."
     More            = 'Any other engine setting, as NAME=value;NAME=value (play.ps1 -More), applied over the ones above: docs/environment-variables.md lists them all.'
 }
 # The time of this start, for the files it names (frame times).
@@ -1489,12 +1489,32 @@ function Get-UpdateNeeds {
     $needs
 }
 
+# CHANGELOG.md of a commit, as its versions: each '## ' heading (the version: date and name) with the
+# '- ' lines under it, the newest first. None when the commit has no CHANGELOG.md.
+function Get-Changelog([string]$Rev) {
+    $out = @()
+    $cur = $null
+    foreach ($line in @(Invoke-Git show "${Rev}:CHANGELOG.md")) {
+        if ($LASTEXITCODE -ne 0) { break }
+        if ($line -match '^##\s+(.+?)\s*$') {
+            $cur = [ordered]@{ head = $Matches[1]; items = [Collections.Generic.List[string]]::new() }
+            $out += $cur
+        } elseif ($cur -and $line -match '^\s*[-*]\s+(.+?)\s*$') {
+            $cur.items.Add($Matches[1])
+        } elseif ($cur -and $cur.items.Count -and $line -match '^\s+(\S.*?)\s*$') {
+            $cur.items[$cur.items.Count - 1] += ' ' + $Matches[1]
+        }
+    }
+    if ($LASTEXITCODE -ne 0) { return @() }
+    @($out | ForEach-Object { [ordered]@{ head = $_.head; items = @($_.items) } })
+}
+
 function Get-ShortSha([string]$Sha) { if ($Sha.Length -ge 8) { $Sha.Substring(0, 8) } else { $Sha } }
 
 # -UpdateCheck: what the Updates tab and Home say, as JSON.
 function Get-UpdateFacts([string]$Built) {
     $f = [ordered]@{ source = $updateSource; branch = $updateBranch; built = $Built; builtShort = (Get-ShortSha $Built); head = ''; latest = ''; latestShort = ''
-        state = 'unknown'; text = ''; count = 0; commits = @(); dirty = $false; needs = @(Get-UpdateNeeds); canUpdate = $false; running = $false
+        state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(Get-UpdateNeeds); canUpdate = $false; running = $false
     }
     $f.running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
     $git = Find-Tool 'git'
@@ -1530,6 +1550,9 @@ function Get-UpdateFacts([string]$Built) {
                 $p = $_ -split "`t", 3
                 [ordered]@{ sha = (Get-ShortSha $p[0]); date = $p[1]; title = $p[2] }
             })
+        # What is new in broad lines: the versions of the new CHANGELOG.md that this copy's has not.
+        $have = @(Get-Changelog $f.head | ForEach-Object { $_.head })
+        $f.changes = @(Get-Changelog FETCH_HEAD | Where-Object { $have -notcontains $_.head })
         $f.state = 'available'
         $f.text = "Update available: $($f.count) change$(if ($f.count -ne 1) { 's' }) since this version."
     } else {
