@@ -230,6 +230,11 @@ function defaults() {
 
 function offered(k) {
   if (k === 'Output' && facts && Array.isArray(facts.output)) return facts.output;
+  // Max names this PC's count of logical processors, as -Facts found it.
+  const threads = facts && facts.pc ? Number(facts.pc.threads) : 0;
+  if (k === 'PipelineThreads' && threads > 0) {
+    return SPEC.options[k].map(o => o[0] === 'max' ? [o[0], `Max: all ${threads} threads at the menu`] : o);
+  }
   return SPEC.options[k];
 }
 

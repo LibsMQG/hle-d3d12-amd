@@ -2289,6 +2289,12 @@ fn next(worker: usize) -> Arc<Pending> {
 /// crashes under parallel load (hle #208). An explicit
 /// `HLE_PRELOAD_THREADS` (or `HLE_PRELOAD_CPU`) value still wins:
 /// `low`, `medium`, `high`, `max` or a number.
+///
+/// `max` (`full`): one worker for each logical processor (up to 32) while
+/// the title is held at its menu, where it draws nothing else, and the
+/// default count in play, where the title's own threads need the
+/// processors ([`max_counts`]). A number or the other words are the same
+/// count in both.
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
@@ -2296,11 +2302,23 @@ fn worker_count() -> (usize, usize) {
     let env_val = std::env::var("HLE_PRELOAD_THREADS")
         .or_else(|_| std::env::var("HLE_PRELOAD_CPU"))
         .ok();
-    let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+    let word = env_val.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let amd = amd_host();
+    if matches!(word.as_deref(), Some("max" | "full")) {
+        let (workers, while_held) = max_counts(logical, default, amd);
+        tracing::info!(
+            workers,
+            while_held,
+            logical,
+            ram_gib = ?ram_gib,
+            "host pipeline workers: max, one a logical processor while the title is held at its menu, the default in play (HLE_PRELOAD_THREADS=max)"
+        );
+        return (workers, while_held);
+    }
+    let asked = match word.as_deref() {
         Some("low") => Some((logical / 4).max(1)),
         Some("medium" | "med") => Some((logical / 2).max(2)),
         Some("high") => Some((logical * 3 / 4).clamp(2, 24)),
-        Some("max" | "full") => Some(logical.clamp(2, 32)),
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
@@ -2308,7 +2326,7 @@ fn worker_count() -> (usize, usize) {
         Some(n) => (n, n),
         None => (default, hold_workers_for(logical, ram_gib)),
     };
-    if asked.is_none() && amd_host() {
+    if asked.is_none() && amd {
         workers = workers.min(8);
         while_held = while_held.min(8);
         tracing::info!(
@@ -2320,6 +2338,15 @@ fn worker_count() -> (usize, usize) {
     }
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
+}
+
+/// `HLE_PRELOAD_THREADS=max`: `(in play, while held)`. While held, every
+/// logical processor (2 to 32); in play, the default count (capped at 8 on
+/// AMD as the default is), never more than while held.
+fn max_counts(logical: usize, default: usize, amd: bool) -> (usize, usize) {
+    let while_held = logical.clamp(2, 32);
+    let in_play = if amd { default.min(8) } else { default };
+    (in_play.min(while_held), while_held)
 }
 
 /// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
@@ -3576,6 +3603,22 @@ mod tests {
         assert!(!leaves(9, 9, true));
         assert!(leaves(9, 9, false));
         assert!(leaves(11, 9, false));
+    }
+
+    #[test]
+    fn max_threads_fill_the_hold_and_keep_the_default_in_play() {
+        // 24 logical, 31 GiB, AMD card: 24 at the menu, 8 in play.
+        assert_eq!(max_counts(24, default_workers_for(24, Some(31)), true), (8, 24));
+        assert_eq!(max_counts(24, default_workers_for(24, Some(31)), false), (12, 24));
+        // Past 32 processors, 32 at the menu; never fewer than 2.
+        assert_eq!(max_counts(64, 24, false), (24, 32));
+        assert_eq!(max_counts(1, 2, true), (2, 2));
+        // In play never more than at the menu.
+        assert_eq!(max_counts(4, 8, false), (4, 4));
+        for (logical, ram, amd) in [(4, Some(7), true), (12, Some(31), false), (128, Some(255), true)] {
+            let (in_play, held) = max_counts(logical, default_workers_for(logical, ram), amd);
+            assert!(in_play <= held && held >= 2, "{logical} {ram:?} {amd}");
+        }
     }
 
     #[test]
