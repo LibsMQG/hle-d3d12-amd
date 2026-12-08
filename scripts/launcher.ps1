@@ -150,7 +150,7 @@ $help = @{
     Preset          = "Lets the engine pick settings for this PC's graphics card, RAM and processor at each start (HLE_PRESET): the console model by graphics memory (High from 14 GB), and shader data kept in RAM from 60 GB of RAM. Recommended: Automatic; the log says what it saw and picked."
     Console         = "How detailed the game's world is: the game starts as one of two console models (--console). High is the full detail; Lower draws a smaller scene with smaller memory budgets, for graphics cards with 8 to 12 GB. Recommended: Automatic (High from 14 GB of graphics memory)."
     Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160; all sizes are 16:9. Match this screen takes the largest one that fits your screen. A lower resolution means more frames per second and a softer picture."
-    Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN or VICTORY_FULLSCREEN is 0, else borderless fullscreen."
+    Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN is 0, else borderless fullscreen."
     FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30; it wins over the F10 menu. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
     Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
     Counter         = 'Shows the performance overlay (frame rate, frame time and the engine''s counters) from the first frame (HLE_PERF_OVERLAY). F9 shows and hides it in game at any time.'
@@ -945,10 +945,10 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
             'window' { 'window' }
             'borderless' { 'borderless' }
             default {
-                # This PC's setting: HLE_DISPLAY_MODE when set, a window when HLE_FULLSCREEN or the older
-                # VICTORY_FULLSCREEN is 0, else borderless.
+                # This PC's setting: HLE_DISPLAY_MODE when set, a window when HLE_FULLSCREEN is 0,
+                # else borderless.
                 if ($env:HLE_DISPLAY_MODE) { $(if ($env:HLE_DISPLAY_MODE -match '^window') { 'window' } else { 'borderless' }) }
-                elseif ($env:HLE_FULLSCREEN -eq '0' -or $env:VICTORY_FULLSCREEN -eq '0') { 'window' }
+                elseif ($env:HLE_FULLSCREEN -eq '0') { 'window' }
                 else { 'borderless' }
             }
         })

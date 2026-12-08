@@ -12,14 +12,27 @@ Maintained by **libs**.
 
 This is a modified version of an existing GPL-3.0 open-source project, and it includes changes
 written by other people in community trees of that project. Their authorship is not ours and we
-claim no credit for it. What this repository adds on top: the generic preset from a scan of the card,
-the RAM and the processors (`HLE_PRESET`), the compile panel at the top (percentage, made/total, pace,
-time left), the panels' and the F10 menu's colours, the F10 row for empty lists, Italian, the title's
-own language for its text and subtitles (`HLE_GAME_LANGUAGE`), the switches that turn each pipeline fix
-off alone (`HLE_ASYNC_PIPELINES`, the range lock), the start window (`launcher.cmd`) and
-`scripts\play.ps1`. Everything else comes from others' GPL-3.0 work, and the
-license is kept as theirs ([LICENSE](LICENSE), GPL-3.0-or-later). Code ported from other projects
-keeps its license notice in the file it is in.
+claim no credit for it. What this repository adds on top, written here:
+
+- **The start window** (`hle-launcher.exe`, `launcher.cmd`): Home with every choice of a start, plain-English
+  settings with their defaults, the search for the game's folder on any PC, one-click getters for the Agility
+  SDK, the Visual C++ runtime and AMD's FSR files (each checked before it is put in place), the Saves page
+  (the game's own list, latest saves marked, backups), and the warnings before a start (page file, missing files).
+- **Install, updates and uninstall without Git or Rust**: `hle-d3d12-amd-setup.exe` (download, SHA-256 check,
+  install into a folder of your choice), ready-made releases (`scripts\make-release.ps1`), updates from the latest
+  release, and uninstall from Windows' installed apps or the Updates page.
+- **Presets and scripts**: the generic preset from a scan of the card, the RAM and the processors
+  (`HLE_PRESET`), `scripts\play.ps1` and its presets, `scripts\pagefile.ps1` and the settings for PCs with
+  16 GB of RAM or less.
+- **Shaders made ahead**: the compile panel at the top (percentage, made/total, pace, time left), `hle warm`
+  and the caches' bars, the switches that turn each pipeline fix off alone (`HLE_ASYNC_PIPELINES`, the range lock).
+- **In game**: the F10 menu's Quit game, its row for empty lists and the panels' colours, the resource counter
+  (F3), Italian, the title's own language for its text and subtitles (`HLE_GAME_LANGUAGE`).
+
+Everything else, including the AMD FSR and frame generation integration, the PC controls and the frame-rate
+unlock, comes from the work of other people in the community, under GPL-3.0, and the license is kept as theirs
+([LICENSE](LICENSE), GPL-3.0-or-later). Code ported from other projects keeps its license notice in the file it
+is in.
 
 This project's own changes were made with [Claude Code](https://claude.com/claude-code).
 
