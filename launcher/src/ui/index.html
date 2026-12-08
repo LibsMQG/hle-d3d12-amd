@@ -1088,7 +1088,17 @@ function renderUpdates() {
       h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-weight:600;color:var(--text)' }, n.name),
         h('div', { class: 'note selectable', style: 'overflow-wrap:anywhere' }, n.ok ? n.text : n.fix))))
       : h('div', { class: 'note' }, updChecking ? 'Looking…' : u && u.mode === 'release' ? '' : 'Not checked yet.'));
-  return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, h('div', { class: 'grid2' }, left, right));
+  // A ready-made copy (installed by the setup) can be uninstalled from here, as from Windows' installed apps.
+  const remove = init && init.readyMade ? h('div', { class: 'card pane' },
+    h('div', { style: 'display:flex;align-items:center;gap:14px' },
+      h('div', { style: 'flex:1;display:flex;flex-direction:column;gap:4px' },
+        h('h2', { class: 'disp' }, 'Uninstall'),
+        h('div', { class: 'note' }, 'Removes this copy (' + (init.repo || '') + '), its desktop shortcut and its entry in Windows\' installed apps. '
+          + 'Your saves, settings, caches and save backups stay in %LOCALAPPDATA%\\hle, and the game is not touched. Also in Windows: Settings, Apps, Installed apps.')),
+      h('button', { class: 'ghost', id: 'uninstall', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null,
+        onclick: () => ask('Uninstall hle-d3d12-amd? This window closes, the copy\'s folder and shortcut are removed; your saves and settings are kept.',
+          'Uninstall', 'Not now', () => post('uninstall')) }, 'Uninstall…'))) : null;
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, h('div', { class: 'grid2' }, left, right), remove);
 }
 
 function progressPane() {

@@ -37,12 +37,16 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DAR
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, IStream,
-    STGM_CREATE, STGM_WRITE,
+    STGM_CREATE, STGM_READ, STGM_WRITE,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+    RegSetValueExW,
+};
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
@@ -62,7 +66,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW,
-    GetSystemMetrics, IDC_ARROW, IsIconic, LoadCursorW, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG, MessageBoxW, PostMessageW,
+    GetSystemMetrics, IDC_ARROW, IDYES, IsIconic, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO, LoadCursorW, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG, MessageBoxW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SIZE_MINIMIZED, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
     WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE, WNDCLASSEXW,
@@ -233,12 +237,30 @@ fn another_is_open() -> bool {
 pub(crate) fn run(args: Args, paths: Paths) -> i32 {
     let shot = args.shot.clone();
     let after = args.after;
+    if let Some(dir) = args.uninstall_now.clone() {
+        if let Some(pid) = after {
+            wait_for_process(pid, AFTER_AT_MOST);
+        }
+        return uninstall_now(&dir);
+    }
+    let asked_uninstall = args.uninstall;
     let _ = ARGS.set(args);
     let _ = PATHS.set(paths);
+    if asked_uninstall {
+        return uninstall_ask();
+    }
     if let Some(pid) = after {
         wait_for_process(pid, AFTER_AT_MOST);
     }
     remove_old_exe();
+    // A ready-made copy keeps its entry in Windows' installed apps (made by the setup; written again
+    // here, so a copy updated, or installed by an older setup, has it with its version).
+    if shot.is_none()
+        && let Some(repo) = self::paths().repo.clone()
+        && ready_made(&repo)
+    {
+        let _ = register_installed(&repo);
+    }
     if shot.is_none() && another_is_open() {
         return 0;
     }
@@ -723,6 +745,17 @@ fn on_message(text: &str) {
         "savesBackup" | "savesCopy" => saves_change(what, rest),
         "savesOpen" => saves_open(rest.trim()),
         "setupOpen" => later(Later::Installed { dir: setup_dir() }),
+        // Uninstall (the page asked first): not while the game runs, only for a ready-made copy.
+        "uninstall" => {
+            if lock(&RUN).pid != 0 {
+                send(error("Not while the game runs: quit it first."));
+            } else if let Some(repo) = paths().repo.clone().filter(|r| ready_made(r)) {
+                match start_uninstall(&repo) {
+                    Ok(()) => post(WM_CLOSE),
+                    Err(text) => send(error(&text)),
+                }
+            }
+        }
         "ffx" => get_ffx(),
         "get" => get_thing(rest.trim()),
         "pagefile" => set_pagefile(rest),
@@ -776,7 +809,7 @@ fn hello() {
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"setup":{}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"readyMade":{},"setup":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
@@ -785,6 +818,7 @@ fn hello() {
         json_str(env!("CARGO_PKG_VERSION")),
         json_str(COMMIT),
         shortcut_there().as_deref().map_or("null".to_string(), json_path),
+        p.repo.as_deref().is_some_and(ready_made),
         if p.repo.is_none() {
             setup_dir_fields()
         } else {
@@ -930,11 +964,232 @@ fn installed(dir: &Path) {
     if let (false, Some(desktop)) = (test, desktop()) {
         let _ = write_shortcut(&desktop.join(SHORTCUT), &exe, dir, "");
     }
+    if !test {
+        let _ = register_installed(dir);
+    }
     // The window is one (another_is_open): the installed launcher waits for this one to close.
     match Command::new(&exe).arg("-After").arg(std::process::id().to_string()).current_dir(dir).spawn() {
         Ok(_) => post(WM_CLOSE),
         Err(e) => send(error(&format!("Installed, but {} did not start ({e}): open it from the desktop shortcut.", exe.display()))),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Uninstall: a ready-made copy's entry in Windows' installed apps (per user, no administrator
+// rights), and its removal: the folder, the desktop shortcut that opens it, the entry. What the
+// player made is kept: saves, settings, caches, logs and save backups (%LOCALAPPDATA%\hle).
+
+/// The entry's key, under HKEY_CURRENT_USER.
+const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\hle-d3d12-amd");
+
+/// A ready-made copy (what the setup installs): its release.json and launcher, and no Git. A source
+/// folder (a clone, a worktree) is never one, so it is never removed.
+fn ready_made(dir: &Path) -> bool {
+    dir.join("release.json").is_file()
+        && dir.join("target").join("release").join("hle-launcher.exe").is_file()
+        && !dir.join(".git").exists()
+}
+
+/// The copy's version, from its release.json.
+fn copy_version(dir: &Path) -> String {
+    fs::read_to_string(dir.join("release.json"))
+        .ok()
+        .and_then(|j| json_string_field(&j, "version"))
+        .unwrap_or_default()
+}
+
+/// The entry in Windows' installed apps for the copy in `dir` (written whole each time).
+fn register_installed(dir: &Path) -> std::result::Result<(), String> {
+    let exe = dir.join("target").join("release").join("hle-launcher.exe");
+    let kb = (dir_bytes(dir, 4) / 1024).min(u64::from(u32::MAX)) as u32;
+    let texts = [
+        ("DisplayName", "hle-d3d12-amd".to_string()),
+        ("DisplayVersion", copy_version(dir)),
+        ("Publisher", "hle-d3d12-amd".to_string()),
+        ("InstallLocation", dir.display().to_string()),
+        ("DisplayIcon", exe.display().to_string()),
+        ("UninstallString", format!("\"{}\" -Uninstall", exe.display())),
+        ("URLInfoAbout", "https://github.com/LibsMQG/hle-d3d12-amd".to_string()),
+    ];
+    let numbers = [("NoModify", 1u32), ("NoRepair", 1), ("EstimatedSize", kb)];
+    // SAFETY: a key of this user's opened for writing, written with buffers that live through the
+    // calls, and closed.
+    unsafe {
+        let mut key = HKEY::default();
+        let r = RegCreateKeyExW(HKEY_CURRENT_USER, UNINSTALL_KEY, None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut key, None);
+        if r.is_err() {
+            return Err(format!("the installed-apps entry could not be written ({})", r.0));
+        }
+        for (name, value) in &texts {
+            let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
+            let _ = RegSetValueExW(key, &HSTRING::from(*name), None, REG_SZ, Some(bytes));
+        }
+        for (name, value) in &numbers {
+            let _ = RegSetValueExW(key, &HSTRING::from(*name), None, REG_DWORD, Some(&value.to_le_bytes()));
+        }
+        let _ = RegCloseKey(key);
+    }
+    Ok(())
+}
+
+fn unregister_installed() {
+    // SAFETY: this user's key, by its fixed name.
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, UNINSTALL_KEY);
+    }
+}
+
+/// The bytes of a folder's files, `depth` folders down at most (the entry's size; a guess is fine).
+fn dir_bytes(dir: &Path, depth: u32) -> u64 {
+    let Ok(list) = fs::read_dir(dir) else { return 0 };
+    list.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() && depth > 0 => dir_bytes(&e.path(), depth - 1),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A Yes/No box; true for Yes (No is the default button).
+fn ask_yes(text: &str) -> bool {
+    let text = HSTRING::from(text);
+    // SAFETY: a modal box with strings that live through the call.
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Uninstall hle-d3d12-amd"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
+}
+
+fn uninstall_question(dir: &Path) -> String {
+    format!(
+        "Uninstall hle-d3d12-amd?\n\nRemoved: its folder ({}), its desktop shortcut and its entry in Windows' installed apps.\n\n\
+         Kept: your saves, settings, caches and save backups (in %LOCALAPPDATA%\\hle), and the game itself.",
+        dir.display()
+    )
+}
+
+/// `-Uninstall` (Windows' installed apps start it so): asks, then hands the removal to a copy of
+/// this exe outside the folder (a running exe cannot be removed).
+fn uninstall_ask() -> i32 {
+    let Some(dir) = paths().repo.clone().filter(|r| ready_made(r)) else {
+        say("This is not a copy installed by the setup (no release.json, or a Git folder): nothing was removed.");
+        return 1;
+    };
+    if another_is_open() {
+        say("Close the hle launcher window first, then uninstall again.");
+        return 1;
+    }
+    if !ask_yes(&uninstall_question(&dir)) {
+        return 0;
+    }
+    match start_uninstall(&dir) {
+        Ok(()) => 0,
+        Err(text) => {
+            say(&text);
+            1
+        }
+    }
+}
+
+/// The removal handed to a copy of this exe in the temporary folder, which waits for this one to end.
+fn start_uninstall(dir: &Path) -> std::result::Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| format!("Not uninstalled: {e}"))?;
+    let helper = std::env::temp_dir().join(format!("hle-d3d12-amd-uninstall-{}.exe", std::process::id()));
+    fs::copy(&me, &helper).map_err(|e| format!("Not uninstalled: the remover could not be put in {} ({e}).", helper.display()))?;
+    Command::new(&helper)
+        .arg("-UninstallNow")
+        .arg(dir)
+        .arg("-After")
+        .arg(std::process::id().to_string())
+        .current_dir(std::env::temp_dir())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Not uninstalled: the remover did not start ({e})."))
+}
+
+/// `-UninstallNow <folder>`: the removal, once the launcher has closed: the desktop shortcut that
+/// opens this copy, the folder, the installed-apps entry. A folder that is no ready-made copy is left.
+fn uninstall_now(dir: &Path) -> i32 {
+    // HLE_UNINSTALL_QUIET: no boxes (a test's).
+    let quiet = std::env::var_os("HLE_UNINSTALL_QUIET").is_some_and(|v| !v.is_empty());
+    let say = |t: &str| {
+        if !quiet {
+            say(t);
+        }
+    };
+    if !ready_made(dir) {
+        say(&format!("{} is not a copy installed by the setup: nothing was removed.", dir.display()));
+        return 1;
+    }
+    // SAFETY: COM for the shortcut's reading, on this thread only.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    if let Some(lnk) = desktop().map(|d| d.join(SHORTCUT))
+        && shortcut_target(&lnk).is_some_and(|t| {
+            // Windows' paths: the same whatever the case.
+            let (t, d) = (t.to_string_lossy().to_lowercase(), dir.to_string_lossy().to_lowercase());
+            t.starts_with(d.trim_end_matches('\\'))
+        })
+    {
+        let _ = fs::remove_file(&lnk);
+    }
+    // Files a closing program still holds are let go within a moment: tried a few times.
+    let mut last = None;
+    for _ in 0..10 {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => {
+                last = None;
+                break;
+            }
+            Err(e) if !dir.exists() => {
+                let _ = e;
+                last = None;
+                break;
+            }
+            Err(e) => {
+                last = Some(e);
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+    if let Some(e) = last {
+        say(&format!(
+            "Not all of {} could be removed ({e}): the game may still be running. Close it and uninstall again; the rest stays where it is.",
+            dir.display()
+        ));
+        return 1;
+    }
+    unregister_installed();
+    if quiet {
+        return 0;
+    }
+    // SAFETY: a modal box with fixed strings.
+    unsafe {
+        MessageBoxW(
+            None,
+            w!("hle-d3d12-amd was uninstalled.\n\nYour saves, settings and save backups stay in %LOCALAPPDATA%\\hle."),
+            w!("Uninstall hle-d3d12-amd"),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+    0
+}
+
+/// Where a shortcut points, or None.
+fn shortcut_target(lnk: &Path) -> Option<PathBuf> {
+    if !lnk.is_file() {
+        return None;
+    }
+    let name = HSTRING::from(lnk);
+    let mut buf = [0u16; 1024];
+    // SAFETY: the shell's shortcut object, loaded from the file and read into a buffer of ours.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(PCWSTR(name.as_ptr()), STGM_READ).ok()?;
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
 // ---------------------------------------------------------------------------------------------

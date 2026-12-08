@@ -15,6 +15,9 @@
 //! yes is it pulled and built (`launcher.ps1 -Update`), then this program restarts itself.
 //!
 //!   hle-launcher.exe [-Settings <file>] [-After <pid>]   (-After: an update's restart)
+//!   hle-launcher.exe -Uninstall                          asks, then removes this ready-made copy (its
+//!                                                        folder, shortcut and installed-apps entry;
+//!                                                        saves and settings in %LOCALAPPDATA%\hle stay)
 //!   hle-launcher.exe -Shot <png> [-Page <name>] [-Expert]   photographs the window and closes (a check;
 //!                                                            what the page found wrong in <png>.txt)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
@@ -52,6 +55,10 @@ struct Args {
     expert: bool,
     /// `-After <pid>`: started by an update; waits for the window it replaces to close first.
     after: Option<u32>,
+    /// `-Uninstall`: asks, then removes this ready-made copy (Windows' installed apps start it so).
+    uninstall: bool,
+    /// `-UninstallNow <folder>`: the removal itself, by a copy of this exe outside the folder.
+    uninstall_now: Option<PathBuf>,
 }
 
 /// The commit this exe was built from (`build.rs`), or "unknown".
@@ -68,7 +75,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "page" => a.page = value()?,
             "expert" => a.expert = true,
             "after" => a.after = Some(value()?.trim().parse().map_err(|_| format!("{arg} needs a process id"))?),
-            _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert], -After <pid>.")),
+            "uninstall" => a.uninstall = true,
+            "uninstallnow" => a.uninstall_now = Some(PathBuf::from(value()?)),
+            _ => return Err(format!("Not known: {arg}. Known: -Settings <file>, -Shot <png> [-Page <name>] [-Expert], -After <pid>, -Uninstall.")),
         }
     }
     Ok(a)
