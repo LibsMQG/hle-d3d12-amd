@@ -46,10 +46,22 @@ fn icon_file() -> Option<PathBuf> {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("hle").join("icon.ico"),
     };
+    // Watched only when it is there: a path that is not would make every build build this again.
+    // (One put there later is taken by the next build that runs this, as after a change of build.rs.)
+    if !path.is_file() {
+        if std::env::var_os("HLE_LAUNCHER_ICON").is_some_and(|p| !p.is_empty()) {
+            println!("cargo:warning=HLE_LAUNCHER_ICON names {}, which is not a file: hle-launcher.exe is built without an icon", path.display());
+        }
+        return None;
+    }
     println!("cargo:rerun-if-changed={}", path.display());
     let head = std::fs::read(&path).ok()?;
     // An .ico: reserved 0, type 1, at least one picture.
-    (head.len() > 22 && head[..4] == [0, 0, 1, 0] && u16::from_le_bytes([head[4], head[5]]) > 0).then_some(path)
+    let ok = head.len() > 22 && head[..4] == [0, 0, 1, 0] && u16::from_le_bytes([head[4], head[5]]) > 0;
+    if !ok {
+        println!("cargo:warning={} is not an .ico file: hle-launcher.exe is built without an icon", path.display());
+    }
+    ok.then_some(path)
 }
 
 /// The `.rc` file: version information, the manifest (resource type 24, id 1) and the icon (id 1) when
@@ -104,13 +116,27 @@ fn resources(commit: &str) {
     let rc_file = out.join("hle-launcher.rc");
     let res_file = out.join("hle-launcher.res");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    // The .rc is UTF-8 (a profile folder with accents in its name): rc.exe told so with /c65001. An icon rc.exe
+    // refuses (a damaged .ico) is left out with a warning rather than failing the build (and an update).
+    let compile = |icon: Option<&Path>| -> Result<(), String> {
+        std::fs::write(&rc_file, rc_text(&version, commit, &manifest, icon)).map_err(|e| format!("the .rc file not written: {e}"))?;
+        match Command::new(&rc).arg("/nologo").arg("/c65001").arg("/fo").arg(&res_file).arg(&rc_file).status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(format!("{} {} ended with {s}", rc.display(), rc_file.display())),
+            Err(e) => Err(format!("{} did not start: {e}", rc.display())),
+        }
+    };
     let icon = icon_file();
-    std::fs::write(&rc_file, rc_text(&version, commit, &manifest, icon.as_deref())).expect("the .rc file written");
-    let status = Command::new(&rc).arg("/nologo").arg("/fo").arg(&res_file).arg(&rc_file).status();
-    match status {
-        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
-        Ok(s) => panic!("{} {} ended with {s}", rc.display(), rc_file.display()),
-        Err(e) => panic!("{} did not start: {e}", rc.display()),
+    let built = match compile(icon.as_deref()) {
+        Err(e) if icon.is_some() => {
+            println!("cargo:warning={e} with the icon {}: built without it", icon.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_default());
+            compile(None)
+        }
+        r => r,
+    };
+    match built {
+        Ok(()) => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
+        Err(e) => panic!("{e}"),
     }
 }
 

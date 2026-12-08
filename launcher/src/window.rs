@@ -59,6 +59,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
     FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
@@ -2343,6 +2344,21 @@ fn is_ico(bytes: &[u8]) -> bool {
 }
 
 /// The window's two icons (title bar and taskbar), from the icon picked on this PC or the exe's own.
+/// Whether Windows itself can load the .ico (its header alone can pass with a damaged file).
+fn ico_loads(path: &Path) -> bool {
+    let name = HSTRING::from(path);
+    // SAFETY: a string that lives through the call; the icon loaded is destroyed at once.
+    unsafe {
+        match LoadImageW(None, PCWSTR(name.as_ptr()), IMAGE_ICON, 32, 32, LR_LOADFROMFILE) {
+            Ok(h) => {
+                let _ = DestroyIcon(HICON(h.0));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 fn set_icons(hwnd: HWND) {
     let picked = icon_there().map(|p| HSTRING::from(p.as_path()));
     // SAFETY: icons loaded for this window (not shared, so the ones they replace are ours to destroy),
@@ -2402,6 +2418,7 @@ fn icon_changed(hwnd: HWND, picked: Option<&Path>) -> String {
     let Some(dest) = icon_path() else { return say("bad", "No place to keep it.") };
     let done = match picked {
         Some(src) => match fs::read(src) {
+            Ok(bytes) if is_ico(&bytes) && !ico_loads(src) => return say("bad", "Windows could not read that .ico (a damaged file?): not kept."),
             Ok(bytes) if is_ico(&bytes) => {
                 let new = dest.with_extension("ico.new");
                 let r = dest
@@ -2427,6 +2444,9 @@ fn icon_changed(hwnd: HWND, picked: Option<&Path>) -> String {
     if let Some(lnk) = shortcut_there() {
         let _ = shortcut_icon_again(&lnk);
     }
+    // Explorer keeps icons it showed: told that they changed.
+    // SAFETY: a plain notification, no items.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     if let Some(repo) = paths().repo.clone().filter(|r| ready_made(r)) {
         let _ = register_installed(&repo);
     }
