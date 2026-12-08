@@ -644,6 +644,69 @@ function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
     } finally { if ($web) { $web.Dispose() } }
 }
 
+# The Agility SDK's two DLLs, kept once for every copy on this PC (%LOCALAPPDATA%\hle\agility): Get
+# leaves them there once checked, with their SHA-256 in sha256.txt; a copy (a new install, an update,
+# another folder) that has none in target\<build>\D3D12 gets them from there by itself, each DLL
+# checked again (its SHA-256 as kept, and a valid signature) before it is copied.
+$agilityNames = @('D3D12Core.dll', 'd3d12SDKLayers.dll')
+function Get-AgilityKeptDir { Join-Path $env:LOCALAPPDATA 'hle\agility' }
+
+# The organisation in a file's valid signature (its certificate's O=), '' when not validly signed.
+function Get-SignerOrg([string]$Path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate) { return '' }
+    if ($sig.SignerCertificate.Subject -match '(?:^|,\s*)O=("[^"]+"|[^,]+)') { $Matches[1].Trim('"') } else { '' }
+}
+
+# A DLL signed by the same organisation as Windows' own Direct3D 12 (System32\d3d12.dll): the Agility
+# SDK's maker, checked without naming it.
+function Test-AgilitySigned([string]$Path) {
+    $org = Get-SignerOrg $Path
+    $org -and $org -eq (Get-SignerOrg (Join-Path $env:SystemRoot 'System32\d3d12.dll'))
+}
+
+function Save-AgilityKept([string]$From) {
+    $kd = Get-AgilityKeptDir
+    New-Item -ItemType Directory -Force $kd | Out-Null
+    $lines = @()
+    foreach ($name in $agilityNames) {
+        Copy-Item -LiteralPath (Join-Path $From $name) -Destination (Join-Path $kd $name) -Force
+        $lines += "$((Get-FileHash -LiteralPath (Join-Path $kd $name) -Algorithm SHA256).Hash)  $name"
+    }
+    [IO.File]::WriteAllText((Join-Path $kd 'sha256.txt'), ($lines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $false))
+}
+
+# Puts the kept DLLs in target\$Build\D3D12 when they are missing there; $true when they are there after.
+function Restore-AgilitySdk([string]$Build) {
+    $dir = Join-Path $repo "target\$Build\D3D12"
+    $kd = Get-AgilityKeptDir
+    $sums = Join-Path $kd 'sha256.txt'
+    if (Test-Path -LiteralPath (Join-Path $dir 'D3D12Core.dll') -PathType Leaf) {
+        # A copy that has them (got before the kept copy existed) leaves them for the others, signed.
+        if (-not (Test-Path -LiteralPath $sums -PathType Leaf)) {
+            try {
+                $signed = @($agilityNames | Where-Object { (Test-Path -LiteralPath (Join-Path $dir $_) -PathType Leaf) -and (Test-AgilitySigned (Join-Path $dir $_)) })
+                if ($signed.Count -eq $agilityNames.Count) { Save-AgilityKept $dir }
+            } catch { }
+        }
+        return $true
+    }
+    if (-not (Test-Path -LiteralPath $sums -PathType Leaf)) { return $false }
+    try {
+        $want = @{}
+        foreach ($line in [IO.File]::ReadAllLines($sums)) { if ($line -match '^([0-9A-Fa-f]{64})\s+(\S+)$') { $want[$Matches[2]] = $Matches[1].ToUpper() } }
+        foreach ($name in $agilityNames) {
+            $f = Join-Path $kd $name
+            if (-not $want[$name] -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { return $false }
+            if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne $want[$name]) { return $false }
+            if (-not (Test-AgilitySigned $f)) { return $false }
+        }
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        foreach ($name in $agilityNames) { Copy-Item -LiteralPath (Join-Path $kd $name) -Destination (Join-Path $dir $name) -Force }
+        $true
+    } catch { $false }
+}
+
 # Gets the Agility SDK package ($From, which hle-launcher.exe names with its size and SHA-512) and puts
 # its two x64 DLLs in the D3D12 folder beside each hle.exe of this folder (the release one when none is
 # built yet), saying each step with $Say: the package checked first (its size, its SHA-512), then each
@@ -695,7 +758,8 @@ function Get-AgilitySdk([scriptblock]$Say) {
             $put += "target\$b\D3D12"
         }
         $ver = (Get-Item -LiteralPath (Join-Path $part 'D3D12Core.dll')).VersionInfo.FileVersion
-        & $Say "Got: the Agility SDK $ver, signed by its maker, in $($put -join ', '). The next start uses it."
+        try { Save-AgilityKept $part } catch { }
+        & $Say "Got: the Agility SDK $ver, signed by its maker, in $($put -join ', '). The next start uses it, and other copies on this PC get it from here without a download."
         0
     } catch {
         & $Say "Not got: $($_.Exception.Message). Nothing was changed."
@@ -1117,7 +1181,7 @@ function Get-Warnings($S) {
     $build = Resolve-Build $S
     $dir = Join-Path $repo "target\$build"
     if (-not (Test-Path (Join-Path $dir 'hle.exe'))) { $w += "Not built: target\$build\hle.exe is missing. Build it (README.md, Build), or use Updates to build it." }
-    elseif (-not (Test-Path (Join-Path $dir 'D3D12\D3D12Core.dll'))) { $w += "Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
+    elseif (-not (Restore-AgilitySdk $build)) { $w +="Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
     if (-not (Test-VcRuntime)) { $w += "Runtime: the Visual C++ runtime (vcruntime140.dll, msvcp140.dll) is not on this PC, and the engine cannot start without it. Get it installs it." }
     $ffxPath = (Find-FidelityFX $S).Path
     if ($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') {
@@ -1324,10 +1388,14 @@ function Get-PageNeed($S) {
     $title = Get-TitleCommitGB $S
     $estimate = [int][math]::Max(0, [math]::Ceiling($baseGB + $title + $memoryMargin - $ramGB))
     $measured = [int][math]::Ceiling((Get-KeptNumber $saved 'NeedGB'))
-    $page = [math]::Max($estimate, $measured)
+    # Starts measured here win: they hold what this PC really had open beside the title, the most of
+    # all of them. The estimate takes the PC's commit of this moment (a build, a browser...), so it
+    # is only for a PC with no start measured yet.
+    $wasMeasured = (Get-KeptNumber $saved 'Runs') -ge 1
+    $page = $(if ($wasMeasured) { $measured } else { $estimate })
     $max = $(if ($page -gt 0) { [int][math]::Max($page, [math]::Min([math]::Ceiling($page * 1.5), [math]::Ceiling(3 * $ramGB))) } else { 0 })
     @{ RamGB = $ramGB; BaseGB = $baseGB; TitleGB = $title; EstimateGB = $estimate; MeasuredGB = $measured; PageGB = $page; MaxGB = $max
-        From = $(if ($measured -gt $estimate) { 'measured' } else { 'estimated' })
+        From = $(if ($wasMeasured) { 'measured' } else { 'estimated' })
     }
 }
 

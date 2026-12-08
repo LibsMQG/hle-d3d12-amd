@@ -81,7 +81,9 @@ function Get-PageVerdict($state, $ask = $null) {
     $files = @(Get-PageFiles $state)
     if ($files.Count -eq 0) { return 'short' }
     $reach = ($files | Measure-Object ReachMB -Sum).Sum
-    if ($reach -lt 0.9 * $ask[1]) { return 'short' }
+    # Short only when it cannot reach the size asked (the initial one); the maximum asked is room
+    # to grow beyond it.
+    if ($reach -lt $ask[0]) { return 'short' }
     if (@($files | Where-Object Managed).Count -gt 0) { return 'grows' }
     if (($files | Measure-Object InitialMB -Sum).Sum -lt 0.9 * $ask[0]) { return 'grows' }
     return 'ok'
