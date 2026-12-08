@@ -25,23 +25,44 @@ This project's own changes were made with [Claude Code](https://claude.com/claud
 
 ## Install (no Git, no Rust)
 
-From the [latest release](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest), run
-`hle-d3d12-amd-setup.exe`. It is the start window itself, opened on its own: it shows the newest release,
-its size and SHA-256, and its own SHA-256; on **Install** it downloads the release's zip, checks its size and
-SHA-256 against the ones the release publishes (a zip that differs is thrown away), unpacks it into
-`%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights), makes the desktop shortcut and opens the
-start window. There you point it at your copy of the title if it does not find it; what a start needs from
-elsewhere (the Agility SDK, AMD's FSR files, the Visual C++ runtime) it gets with one click, each checked
-(size, hash, signature) before it is put in place. Later updates come from the start window the same way.
+1. Download **[hle-d3d12-amd-setup.exe](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest/download/hle-d3d12-amd-setup.exe)**
+   from the [latest release](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest) (under 1 MB).
+2. Run it. It shows the newest release, its size and SHA-256, and its own SHA-256. Press **Install**.
+3. It downloads the release's zip, checks its size and SHA-256, unpacks it into
+   `%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights), makes the desktop shortcut and opens the
+   start window.
+4. In the start window, point it at the folder of your copy of the title if it does not find it by itself.
+   Anything else a start needs comes with one click: **Get it** for the Agility SDK and the Visual C++ runtime,
+   **Get them** for AMD's FSR files.
+5. Press **Start**. Later updates show up in the start window: one click, checked the same way.
 
-To check the files by hand, compare with `SHA256SUMS.txt` of the release:
+Windows may say that the publisher is unknown ("Windows protected your PC": More info, Run anyway): the program
+is not signed with a paid certificate. The checks below are how you can tell it is the file published here.
 
-```powershell
-Get-FileHash .\hle-d3d12-amd-setup.exe
-```
+## Safety: how to check it
 
-The program is not signed with a paid certificate, so Windows may say its publisher is unknown. Its source
-is this repository; `scripts\make-release.ps1` makes the release from a build of it.
+- **SHA-256.** Every release lists the SHA-256 of `hle-d3d12-amd-setup.exe` and of the zip in its notes and in
+  `SHA256SUMS.txt`. Compare it with the file you downloaded:
+
+  ```powershell
+  Get-FileHash .\hle-d3d12-amd-setup.exe
+  ```
+
+  The setup shows its own SHA-256 too, before it does anything. It is the same program as
+  `target\release\hle-launcher.exe` in the zip (same bytes, same hash).
+- **Antivirus scan.** Each release's notes give the result of a Windows Security scan of the files and a
+  [VirusTotal](https://www.virustotal.com) link for each SHA-256, so you can see what many antivirus engines say.
+  You can also upload the file there yourself.
+- **What it downloads, and from where.** The copy: only this repository's releases, checked by size and SHA-256
+  against `hle-release.json` (a zip that differs is thrown away, and nothing is installed). The Agility SDK: its
+  package from nuget.org, checked by size, SHA-512 and the maker's digital signature. The Visual C++ runtime: the
+  maker's installer from aka.ms, checked by its digital signature (Windows asks before it installs). AMD's FSR
+  files: AMD's FidelityFX SDK on GitHub (GPUOpen).
+- **What it changes.** Its own folder (`%LOCALAPPDATA%\Programs\hle-d3d12-amd`), its settings, caches and logs
+  (`%LOCALAPPDATA%\hle`), the desktop shortcut. No administrator rights, no service, nothing that starts with
+  Windows. To remove it: delete those two folders and the shortcut.
+- **The source.** Everything in the release is built from this repository: `cargo build --locked --release`
+  here and in `launcher`, then `scripts/make-release.ps1` (see Build). The release notes name the commit.
 
 ## Build
 
