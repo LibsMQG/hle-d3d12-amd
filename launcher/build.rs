@@ -5,6 +5,9 @@
 //!   licence, version) and the manifest `res/hle-launcher.manifest` (runs as the user, no
 //!   administrator rights; Windows 10 and 11). Compiled by the Windows SDK's `rc.exe` (the SDK is
 //!   needed for the engine anyway); without it a warning, and the exe has no resources.
+//! - its icon, when this PC has one: `HLE_LAUNCHER_ICON` (a path), else `%LOCALAPPDATA%\hle\icon.ico` (the
+//!   one the Files tab's Launcher icon picks). The picture is never in the repository: a build without one
+//!   has Windows' plain icon, and the window still shows the one picked on its PC.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,8 +39,22 @@ fn rc_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\"\""))
 }
 
-/// The `.rc` file: version information and the manifest (resource type 24, id 1).
-fn rc_text(version: &str, commit: &str, manifest: &Path) -> String {
+/// The icon for the exe, outside the repository (see the top), when it is there and is an .ico.
+fn icon_file() -> Option<PathBuf> {
+    println!("cargo:rerun-if-env-changed=HLE_LAUNCHER_ICON");
+    let path = match std::env::var_os("HLE_LAUNCHER_ICON").filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("hle").join("icon.ico"),
+    };
+    println!("cargo:rerun-if-changed={}", path.display());
+    let head = std::fs::read(&path).ok()?;
+    // An .ico: reserved 0, type 1, at least one picture.
+    (head.len() > 22 && head[..4] == [0, 0, 1, 0] && u16::from_le_bytes([head[4], head[5]]) > 0).then_some(path)
+}
+
+/// The `.rc` file: version information, the manifest (resource type 24, id 1) and the icon (id 1) when
+/// there is one.
+fn rc_text(version: &str, commit: &str, manifest: &Path, icon: Option<&Path>) -> String {
     let mut n: Vec<u16> = version.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
     n.resize(4, 0);
     let numbers = format!("{},{},{},{}", n[0], n[1], n[2], n[3]);
@@ -67,8 +84,9 @@ fn rc_text(version: &str, commit: &str, manifest: &Path) -> String {
          FILESUBTYPE 0x0\n\
          BEGIN\n    BLOCK \"StringFileInfo\"\n    BEGIN\n        BLOCK \"040904B0\"\n        BEGIN\n{strings}        END\n    END\n    \
          BLOCK \"VarFileInfo\"\n    BEGIN\n        VALUE \"Translation\", 0x409, 1200\n    END\nEND\n\n\
-         1 24 {}\n",
-        rc_str(&manifest.to_string_lossy())
+         1 24 {}\n{}",
+        rc_str(&manifest.to_string_lossy()),
+        icon.map(|i| format!("1 ICON {}\n", rc_str(&i.to_string_lossy()))).unwrap_or_default()
     )
 }
 
@@ -86,7 +104,8 @@ fn resources(commit: &str) {
     let rc_file = out.join("hle-launcher.rc");
     let res_file = out.join("hle-launcher.res");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
-    std::fs::write(&rc_file, rc_text(&version, commit, &manifest)).expect("the .rc file written");
+    let icon = icon_file();
+    std::fs::write(&rc_file, rc_text(&version, commit, &manifest, icon.as_deref())).expect("the .rc file written");
     let status = Command::new(&rc).arg("/nologo").arg("/fo").arg(&res_file).arg(&rc_file).status();
     match status {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),

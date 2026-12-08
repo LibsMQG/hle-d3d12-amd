@@ -65,7 +65,8 @@ use windows::Win32::UI::Shell::{
     SHCreateStreamOnFileEx, SHGetKnownFolderPath, SIGDN_FILESYSPATH, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LR_LOADFROMFILE, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW,
     GetSystemMetrics, IDC_ARROW, IDYES, IsIconic, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO, LoadCursorW, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG, MessageBoxW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SIZE_MINIMIZED, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
@@ -174,6 +175,8 @@ enum Later {
     Installed { dir: PathBuf },
     /// The setup's Change folder: the folder to install into, picked in Windows' dialog.
     PickSetup,
+    /// Launcher icon's Default: the icon picked on this PC taken away.
+    IconReset,
 }
 
 thread_local! {
@@ -372,6 +375,7 @@ fn make_window(shot: bool) -> Result<HWND> {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const on).cast(), 4);
         let caption = rgb(0x0B, 0x0D, 0x11);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&raw const caption).cast(), 4);
+        set_icons(hwnd);
         let _ = ShowWindow(hwnd, if shot { SW_SHOWNOACTIVATE } else { SW_SHOWNORMAL });
         Ok(hwnd)
     }
@@ -498,6 +502,12 @@ fn do_later(hwnd: HWND) {
     let items = std::mem::take(&mut *lock(&LATER));
     for item in items {
         match item {
+            Later::Pick { key, current } if key == "Icon" => {
+                if let Some(path) = pick(hwnd, &key, &current) {
+                    send(icon_changed(hwnd, Some(Path::new(&path))));
+                }
+            }
+            Later::IconReset => send(icon_changed(hwnd, None)),
             Later::Pick { key, current } => {
                 if let Some(path) = pick(hwnd, &key, &current) {
                     send(format!(r#"{{"kind":"picked","key":{},"path":{}}}"#, json_str(&key), json_str(&path)));
@@ -763,11 +773,12 @@ fn on_message(text: &str) {
         "output" => output(rest),
         "pick" => {
             let (key, current) = rest.split_once('\n').unwrap_or((rest, ""));
-            if matches!(key, "Exe" | "Config" | "FidelityFX") {
+            if matches!(key, "Exe" | "Config" | "FidelityFX" | "Icon") {
                 later(Later::Pick { key: key.to_string(), current: current.to_string() });
             }
         }
         "shortcut" => later(Later::Shortcut),
+        "iconReset" => later(Later::IconReset),
         "start" => start(false),
         "preload" => start(true),
         "stop" => stop(),
@@ -809,7 +820,7 @@ fn hello() {
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"readyMade":{},"setup":{}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"icon":{},"readyMade":{},"setup":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
@@ -818,6 +829,7 @@ fn hello() {
         json_str(env!("CARGO_PKG_VERSION")),
         json_str(COMMIT),
         shortcut_there().as_deref().map_or("null".to_string(), json_path),
+        icon_there().as_deref().map_or("null".to_string(), json_path),
         p.repo.as_deref().is_some_and(ready_made),
         if p.repo.is_none() {
             setup_dir_fields()
@@ -1007,7 +1019,7 @@ fn register_installed(dir: &Path) -> std::result::Result<(), String> {
         ("DisplayVersion", copy_version(dir)),
         ("Publisher", "hle-d3d12-amd".to_string()),
         ("InstallLocation", dir.display().to_string()),
-        ("DisplayIcon", exe.display().to_string()),
+        ("DisplayIcon", icon_there().unwrap_or_else(|| exe.clone()).display().to_string()),
         ("UninstallString", format!("\"{}\" -Uninstall", exe.display())),
         ("URLInfoAbout", "https://github.com/LibsMQG/hle-d3d12-amd".to_string()),
     ];
@@ -2143,6 +2155,7 @@ fn pick(hwnd: HWND, key: &str, current: &str) -> Option<String> {
     let (title, filter) = match key {
         "Exe" => (w!("Your copy's executable"), Some((w!("Programs (*.exe)"), w!("*.exe")))),
         "Config" => (w!("The settings file (hle.toml)"), Some((w!("Settings (*.toml)"), w!("*.toml")))),
+        "Icon" => (w!("The launcher's icon"), Some((w!("Icons (*.ico)"), w!("*.ico")))),
         "Setup" => (w!("Where to install hle-d3d12-amd (a folder hle-d3d12-amd is made inside it)"), None),
         _ => (w!("The folder with AMD's FidelityFX DLLs for PC"), None),
     };
@@ -2237,8 +2250,120 @@ fn write_shortcut(lnk: &Path, target: &Path, dir: &Path, arguments: &str) -> Res
         link.SetArguments(PCWSTR(arguments.as_ptr()))?;
         link.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?;
         link.SetDescription(w!("hle-d3d12-amd: the start window (hle-launcher.exe)"))?;
+        set_link_icon(&link)?;
         link.cast::<IPersistFile>()?.Save(PCWSTR(lnk.as_ptr()), true)
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The launcher's icon. The picture is never in the repository: the one picked on this PC
+// (%LOCALAPPDATA%\hle\icon.ico, from the Files tab), else the exe's own (built in when the PC that
+// built it had one: build.rs), else Windows' plain one.
+
+/// Where the icon picked on this PC is kept.
+/// (None before the paths are known, as in the tests.)
+fn icon_path() -> Option<PathBuf> {
+    PATHS.get()?.logs.parent().map(|d| d.join("icon.ico"))
+}
+
+fn icon_there() -> Option<PathBuf> {
+    icon_path().filter(|p| p.is_file())
+}
+
+/// An .ico file's first bytes: reserved 0, type 1, at least one picture.
+fn is_ico(bytes: &[u8]) -> bool {
+    bytes.len() > 22 && bytes[..4] == [0, 0, 1, 0] && u16::from_le_bytes([bytes[4], bytes[5]]) > 0
+}
+
+/// The window's two icons (title bar and taskbar), from the icon picked on this PC or the exe's own.
+fn set_icons(hwnd: HWND) {
+    let picked = icon_there().map(|p| HSTRING::from(p.as_path()));
+    // SAFETY: icons loaded for this window (not shared, so the ones they replace are ours to destroy),
+    // with a string that lives through the calls.
+    unsafe {
+        let load = |cx: i32, cy: i32| -> Option<HICON> {
+            if let Some(p) = &picked
+                && let Ok(h) = LoadImageW(None, PCWSTR(p.as_ptr()), IMAGE_ICON, cx, cy, LR_LOADFROMFILE)
+            {
+                return Some(HICON(h.0));
+            }
+            let instance = GetModuleHandleW(None).ok()?;
+            // MAKEINTRESOURCE(1): the icon build.rs puts in.
+            LoadImageW(Some(instance.into()), PCWSTR(std::ptr::without_provenance::<u16>(1)), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR).ok().map(|h| HICON(h.0))
+        };
+        for (which, cx, cy) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+            let icon = load(GetSystemMetrics(cx), GetSystemMetrics(cy));
+            let old = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.map_or(0, |i| i.0 as isize))));
+            if old.0 != 0 {
+                let _ = DestroyIcon(HICON(old.0 as *mut _));
+            }
+        }
+    }
+}
+
+/// A shortcut's icon: the one picked on this PC, else its program's own.
+fn set_link_icon(link: &IShellLinkW) -> Result<()> {
+    let icon = icon_there().map(|p| HSTRING::from(p.as_path())).unwrap_or_default();
+    // SAFETY: the shell's shortcut object; the string lives through the call.
+    unsafe { link.SetIconLocation(PCWSTR(icon.as_ptr()), 0) }
+}
+
+/// The desktop shortcut's icon set again, without touching where it points.
+fn shortcut_icon_again(lnk: &Path) -> Result<()> {
+    let name = HSTRING::from(lnk);
+    // SAFETY: the shell's shortcut object, loaded from the file and saved back to it.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file = link.cast::<IPersistFile>()?;
+        file.Load(PCWSTR(name.as_ptr()), STGM_READ)?;
+        set_link_icon(&link)?;
+        file.Save(PCWSTR(name.as_ptr()), true)
+    }
+}
+
+/// Launcher icon: the .ico picked kept as this PC's (`Some`), or taken away (`None`); then the window,
+/// the desktop shortcut and the installed-apps entry show it.
+fn icon_changed(hwnd: HWND, picked: Option<&Path>) -> String {
+    let say = |level: &str, text: &str| {
+        format!(
+            r#"{{"kind":"icon","icon":{},"level":{},"text":{}}}"#,
+            icon_there().as_deref().map_or("null".to_string(), json_path),
+            json_str(level),
+            json_str(text)
+        )
+    };
+    let Some(dest) = icon_path() else { return say("bad", "No place to keep it.") };
+    let done = match picked {
+        Some(src) => match fs::read(src) {
+            Ok(bytes) if is_ico(&bytes) => {
+                let new = dest.with_extension("ico.new");
+                let r = dest
+                    .parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .and_then(|()| fs::write(&new, &bytes))
+                    .and_then(|()| fs::rename(&new, &dest));
+                match r {
+                    Ok(()) => "Kept: this window, the desktop shortcut and the installed-apps entry show it.",
+                    Err(e) => return say("bad", &format!("Not kept: {e}.")),
+                }
+            }
+            Ok(_) => return say("bad", "That is not an .ico file."),
+            Err(e) => return say("bad", &format!("Not read: {e}.")),
+        },
+        None => match fs::remove_file(&dest) {
+            Ok(()) => "Back to the launcher's own icon.",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "Back to the launcher's own icon.",
+            Err(e) => return say("bad", &format!("Not taken away: {e}.")),
+        },
+    };
+    set_icons(hwnd);
+    if let Some(lnk) = shortcut_there() {
+        let _ = shortcut_icon_again(&lnk);
+    }
+    if let Some(repo) = paths().repo.clone().filter(|r| ready_made(r)) {
+        let _ = register_installed(&repo);
+    }
+    say("ok", done)
 }
 
 /// `-Shot`: the page as drawn, to the PNG, and what the page found wrong next to it; then closes.

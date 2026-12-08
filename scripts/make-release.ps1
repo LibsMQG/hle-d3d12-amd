@@ -6,7 +6,7 @@
 # outside a copy, it installs the newest release (checked by its SHA-256) and opens it. SHA256SUMS.txt lists
 # the SHA-256 of the zip and of the setup, for whoever wants to check them by hand (Get-FileHash).
 #
-#   powershell -File scripts\make-release.ps1 [-Out <folder>] [-Version <name>]
+#   powershell -File scripts\make-release.ps1 [-Out <folder>] [-Version <name>] [-NoIcon]
 #
 # Build first (cargo build --locked --release here and in launcher\). -Out: default target\dist. -Version:
 # default the UTC date and time (2026.12.08.1830). The copy holds: target\release\hle.exe and
@@ -14,7 +14,7 @@
 # README.md, LICENSE, CHANGELOG.md, docs\, and release.json (its version and its files, which the next
 # update replaces or takes away). Not in it: what the launcher gets by itself (the Agility SDK, AMD's FSR
 # files, the Visual C++ runtime) and the player's own files (choices, caches, saves: %LOCALAPPDATA%\hle).
-param([string]$Out = '', [string]$Version = '')
+param([string]$Out = '', [string]$Version = '', [switch]$NoIcon)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $Out) { $Out = Join-Path $repo 'target\dist' }
@@ -25,6 +25,21 @@ $zipName = 'hle-d3d12-amd-windows-x64.zip'
 
 foreach ($exe in 'target\release\hle.exe', 'target\release\hle-launcher.exe') {
     if (-not (Test-Path -LiteralPath (Join-Path $repo $exe) -PathType Leaf)) { throw "$exe is not built: cargo build --locked --release here and in launcher\ first." }
+}
+# The launcher (and so the setup, the same exe) carries its icon from the build (launcher\build.rs: the .ico
+# named by HLE_LAUNCHER_ICON, else %LOCALAPPDATA%\hle\icon.ico; the file is not in the repository). A release
+# without it would show Windows' plain icon: stop, unless -NoIcon says that is wanted.
+if (-not $NoIcon) {
+    Add-Type -Namespace HleRelease -Name Res -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr LoadLibraryExW(string f, IntPtr h, uint flags);
+[DllImport("kernel32.dll")] public static extern IntPtr FindResourceW(IntPtr m, IntPtr name, IntPtr type);
+[DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr m);
+'@
+    $m = [HleRelease.Res]::LoadLibraryExW((Join-Path $repo 'target\release\hle-launcher.exe'), [IntPtr]::Zero, 0x22)
+    if ($m -eq [IntPtr]::Zero) { throw 'target\release\hle-launcher.exe could not be read for its icon.' }
+    $hasIcon = [HleRelease.Res]::FindResourceW($m, [IntPtr]1, [IntPtr]14) -ne [IntPtr]::Zero
+    [void][HleRelease.Res]::FreeLibrary($m)
+    if (-not $hasIcon) { throw 'hle-launcher.exe has no icon: put the .ico in %LOCALAPPDATA%\hle\icon.ico (or HLE_LAUNCHER_ICON) and build launcher\ again, or pass -NoIcon.' }
 }
 $list = [Collections.Generic.List[string]]::new()
 foreach ($f in 'target\release\hle.exe', 'target\release\hle-launcher.exe', 'scripts\launcher.ps1', 'scripts\play.ps1', 'scripts\pagefile.ps1',

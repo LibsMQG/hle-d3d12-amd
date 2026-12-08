@@ -306,6 +306,8 @@ let ffxFromStart = false;
 let shortcutSay = null;   // { text, level }
 let shortcutThere = null; // the desktop shortcut's path when it is there (init, then each answer)
 let shortcutBusy = false;
+let iconThere = null;     // the icon picked on this PC (%LOCALAPPDATA%\hle\icon.ico), when there is one
+let iconSay = null;       // how the last Pick / Default went: { text, level }
 let modal = null;         // a question or a list over the page
 // The Output tab: the start's output from its file, as far as it was read (`to`).
 const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idle: false, running: false, got: false };
@@ -330,7 +332,7 @@ const TABS = {
     groups: [['Build and preset', ['Build', 'Preset']], ['Processor', ['Cores']], ['GPU work', ['EmptyLists']], ['Mods', ['Mods']],
       ['Measuring', ['FrameTimes']], ['Extra settings', ['More']]] },
   files: { title: 'Files and logs', nav: 'Files', icon: 'files', expert: true, desc: "Where the game, the engine's settings file and AMD's FSR files are, and what each start keeps.",
-    groups: [['Game and files', ['Exe', 'Config', 'FidelityFX', '#ffx']], ['Logs', ['LogFile', '#logs', '#settings']], ['The start', ['#play', '#shortcut']]] },
+    groups: [['Game and files', ['Exe', 'Config', 'FidelityFX', '#ffx']], ['Logs', ['LogFile', '#logs', '#settings']], ['The start', ['#play', '#shortcut', '#icon']]] },
   memory: { title: 'Memory', icon: 'memory', expert: true, desc: 'The page file this PC needs for the game, and what the starts made here measured.' },
   output: { title: 'Output', icon: 'output', expert: true, desc: 'What a start prints, live: the engine has no console window of its own.' },
 };
@@ -1245,6 +1247,7 @@ function matches(k, q) {
   if (k === '#plan') text = 'pipelines in the cache count plan library made at the menu';
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
   if (k === '#shortcut') text = 'desktop shortcut lnk';
+  if (k === '#icon') text = 'launcher icon ico picture taskbar';
   return text.toLowerCase().includes(q);
 }
 
@@ -1364,6 +1367,18 @@ function factRow(k) {
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'Desktop shortcut'),
         h('div', { class: 'note' }, 'hle-d3d12-amd.lnk on the desktop: it opens this window.'), say(shortcutSay)),
       shortcutButton('make-shortcut'));
+  }
+  if (k === '#icon') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Launcher icon'),
+        h('div', { class: 'note' }, iconThere
+          ? "This PC's own icon: the window, the desktop shortcut and the installed-apps entry show it."
+          : "The launcher's own icon. Pick an .ico to use yours on this PC: it is kept with your settings, never in the repository."),
+        iconThere ? h('div', { class: 'fact selectable', style: 'margin-top:4px' }, iconThere) : null,
+        say(iconSay)),
+      h('div', { style: 'display:flex;gap:8px;flex:none' },
+        h('button', { class: 'ghost', id: 'icon-pick', onclick: () => post('pick\nIcon\n' + (iconThere || '')) }, 'Pick…'),
+        h('button', { class: 'ghost', id: 'icon-default', disabled: !iconThere, onclick: () => post('iconReset') }, 'Default')));
   }
   const logs = k === '#logs';
   return h('div', { class: 'row' },
@@ -1890,6 +1905,7 @@ function onMessage(m) {
       if (m.running) run = { preload: false, since: Date.now(), progress: null, cachesDone: true };
       if (m.last) last = m.last;
       shortcutThere = m.shortcut || null;
+      iconThere = m.icon || null;
       render();
       if (m.repo) {
         askFacts();
@@ -2018,6 +2034,11 @@ function onMessage(m) {
       shortcutSay = { text: m.text || '', level: m.level || '' };
       shortcutBusy = false;
       if (m.there) shortcutThere = m.there;
+      render();
+      break;
+    case 'icon':
+      iconThere = m.icon || null;
+      iconSay = { text: m.text || '', level: m.level || '' };
       render();
       break;
     case 'list':
