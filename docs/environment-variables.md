@@ -95,6 +95,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `HLE_*` va
 | Variable | Values | Default | Description |
 |---|---|---|---|
 | `HLE_GAME_DIR` | `<folder>` | unset | The user's dump of the title. An empty value is as unset. |
+| `HLE_GAME_LANGUAGE` | `auto`, `en`, `de`, `fr`, `es`, `it`, `pl`, `pt-BR`, `ru`, `tr`, `zh-CN`, `zh-TW`, or a full locale name (`it-IT`) | `auto` (this PC's) | The language the title itself asks for (`GetUserDefaultLocaleName`), which picks its own text, menus and subtitles. The voice stays the one the title ships. Takes effect at the next start. |
 | `HLE_CACHE_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\hle\cache`) | Root for all derived data (translated shaders, pipeline cache, images). An empty value is as unset; the launchers set it next to `hle.exe`. |
 | `HLE_DATA_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\hle\data`) | Root for persistent local storage — what titles write and must keep (saves, settings), kept separate from the cache, which may be deleted at any time. An empty value is as unset; the launchers set it next to `hle.exe`. |
 | `HLE_NO_MODS` | `0`, `1` | `0` | Skips loading `.dll`/`.asi` files from `mods\` when `1`. |

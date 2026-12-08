@@ -306,8 +306,8 @@ const TABS = {
     groups: [['Console', ['Console']], ['Picture', ['Output', 'Window', 'FrameRate', 'Hdr']], ['On-screen counter', ['Counter']]] },
   graphics: { title: 'Graphics', icon: 'graphics', desc: "AMD's FSR upscaling, frame generation and Anti-Lag 2.",
     groups: [['AMD FidelityFX', ['Fsr', 'FrameGen']], ['Latency', ['AntiLag']]] },
-  game: { title: 'Game', icon: 'game', desc: "What plays before the menu, how you play (joypad or mouse and keyboard), the language of the engine's own menu (F10), and mods.",
-    groups: [['Opening', ['SkipMovies']], ['Controls', ['Controls', 'Prompts']], ['Language', ['Language']], ['Mods', ['Mods']]] },
+  game: { title: 'Game', icon: 'game', desc: "What plays before the menu, how you play (joypad or mouse and keyboard), the language of the engine's own menu (F10) and of the title itself, and mods.",
+    groups: [['Opening', ['SkipMovies']], ['Controls', ['Controls', 'Prompts']], ['Language', ['Language', 'GameLanguage']], ['Mods', ['Mods']]] },
   loading: { title: 'Loading', icon: 'loading', desc: 'The pipelines the title asks for: made at its menu the first time, loaded from the cache after.',
     groups: [['Pipelines', ['WarmPreset', '#plan', 'PipelineThreads']]] },
   engine: { title: 'Engine', icon: 'engine', expert: true, desc: 'The build, the preset, where the threads run, what is left out, and what is measured.',
@@ -322,7 +322,7 @@ const TABS = {
 const NAMES = {
   Console: 'Console model', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Frame rate', Hdr: 'HDR',
   Counter: 'Counter at the start', Fsr: 'Upscaling', FrameGen: 'Frame generation', AntiLag: 'Anti-Lag 2',
-  SkipMovies: 'Opening movies', Controls: 'Controls', Prompts: 'Button icons', Language: 'Language', Mods: 'Mods', WarmPreset: 'How they are made', PipelineThreads: 'Pipeline threads',
+  SkipMovies: 'Opening movies', Controls: 'Controls', Prompts: 'Button icons', Language: 'F10 menu language', GameLanguage: 'Game language', Mods: 'Mods', WarmPreset: 'How they are made', PipelineThreads: 'Pipeline threads',
   Build: 'Build', Preset: 'Preset', Cores: 'Cores', EmptyLists: 'Empty lists', FrameTimes: 'Frame times',
   More: 'More settings', Exe: 'Your copy', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's DLLs", LogFile: 'Log file',
 };
@@ -616,7 +616,7 @@ function renderHome() {
   // This start
   const items = [['Console', 'Console', 'display'], ['Resolution', 'Output', 'display'], ['Display mode', 'Window', 'display'],
     ['Frame rate', 'FrameRate', 'display'], ['Upscaling', 'Fsr', 'graphics'], ['Frame generation', 'FrameGen', 'graphics'],
-    ['Controls', 'Controls', 'game'], ['Button icons', 'Prompts', 'game'], ['Language', 'Language', 'game']];
+    ['Controls', 'Controls', 'game'], ['Button icons', 'Prompts', 'game'], ['Language', 'Language', 'game'], ['Game language', 'GameLanguage', 'game']];
   const thisStart = h('div', { class: 'card', style: 'padding:14px 16px;display:flex;flex-direction:column;gap:11px;flex:none' },
     h('div', { class: 'cardhead' }, h('h2', { class: 'disp' }, 'This start'), h('span', { class: 'note' }, 'Click one to change it on its tab.')),
     h('div', { class: 'summary' }, items.map(([label, k, to]) => h('button', { class: 'sum', id: 'sum-' + k, onclick: () => go(to), title: summaryValue(k) },

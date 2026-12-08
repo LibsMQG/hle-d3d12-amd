@@ -14,9 +14,10 @@ This is a modified version of an existing GPL-3.0 open-source project, and it in
 written by other people in community trees of that project. Their authorship is not ours and we
 claim no credit for it. What this repository adds on top: the generic preset from a scan of the card,
 the RAM and the processors (`HLE_PRESET`), the compile panel at the top (percentage, made/total, pace,
-time left), the panels' and the F10 menu's colours, the F10 row for empty lists, Italian, the switches
-that turn each pipeline fix off alone (`HLE_ASYNC_PIPELINES`, the range lock), the start window
-(`launcher.cmd`) and `scripts\play.ps1`. Everything else comes from others' GPL-3.0 work, and the
+time left), the panels' and the F10 menu's colours, the F10 row for empty lists, Italian, the title's
+own language for its text and subtitles (`HLE_GAME_LANGUAGE`), the switches that turn each pipeline fix
+off alone (`HLE_ASYNC_PIPELINES`, the range lock), the start window (`launcher.cmd`) and
+`scripts\play.ps1`. Everything else comes from others' GPL-3.0 work, and the
 license is kept as theirs ([LICENSE](LICENSE), GPL-3.0-or-later). Code ported from other projects
 keeps its license notice in the file it is in.
 

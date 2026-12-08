@@ -96,6 +96,7 @@ $options = [ordered]@{
     Prompts         = @(@('auto', "the F10 menu's, else by the controls and the pad connected"), @('xbox', 'Xbox'),
         @('playstation', 'PlayStation'), @('keys', 'keyboard keys'))
     Language        = @(@('auto', "Windows' language"), @('it', 'Italiano'), @('en', 'English'))
+    GameLanguage    = @(@('auto', "this PC's (Windows' language)"), @('it', "Italiano: the title's text and subtitles"), @('en', 'English'))
     Mods            = @(@('on', "loaded from mods\ (the engine's default)"), @('off', 'none'))
     PipelineThreads = @(@('auto', 'by processors and RAM'), @('4', '4'), @('8', '8'), @('12', '12'), @('16', '16'))
     Cores           = @(@('fast', "the better cores (the engine's default)"), @('ccd', 'one CCD'), @('title', "the title's own"), @('free', 'free: as Windows puts them'))
@@ -141,6 +142,7 @@ $help = @{
     Controls        = "How you play (HLE_CONTROLS). Joypad: the pad only, the mouse is not captured. Mouse and keyboard: the PC's own controls all the time (controls.ini has the keys). The F10 menu's: its Controls row, else mouse and keyboard until a pad is used. Also a row of the F10 menu; this choice, when named, wins over it."
     Prompts         = "The button icons the title shows (HLE_PROMPTS), chosen once at the start. The F10 menu's: its row, else keyboard keys with mouse and keyboard or no pad connected, PlayStation symbols with a DualSense or DualShock 4, else Xbox. Also a row of the F10 menu; this choice, when named, wins over it."
     Language        = "The language of the engine's menu (F10), panels and messages (HLE_LANGUAGE). Windows' language: Italian on an Italian Windows. Also a row of the F10 menu."
+    GameLanguage    = "The language the title itself asks for (HLE_GAME_LANGUAGE): its own text, menus and subtitles. The voice stays the one the title ships (the original English). This PC's: Windows' language, Italian on an Italian Windows. Takes effect at the next start."
     Mods            = 'The .dll and .asi files of the mods folder beside hle.exe, loaded or not (HLE_NO_MODS).'
     PipelineThreads = "The threads that make pipelines (HLE_PRELOAD_THREADS). By processors and RAM: while the title waits at its menu one a logical processor, capped by the RAM and at 8 on AMD cards (for a compiler crash on RX 9070 XT, which the compiler guard now covers). Measured: all pipelines from scratch in 2,104 s with 8 and 1,723 s with 12 (12 threads, 32 GB)."
     Cores           = "Where the title's threads run (HLE_CORES). The better cores: on an X3D part the larger-cache CCD, on a hybrid CPU the performance cores; on a CPU whose cores are all alike nothing is bound. One CCD: also binds a CCD of a symmetric Ryzen when it has enough processors (a 5900X's 12 are fewer than the 14 the console wants: nothing changes there)."
@@ -619,6 +621,7 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.Controls -ne 'auto') { $more.HLE_CONTROLS = $S.Controls }
     if ($S.Prompts -ne 'auto') { $more.HLE_PROMPTS = $S.Prompts }
     if ($S.Language -ne 'auto') { $more.HLE_LANGUAGE = $S.Language }
+    if ($S.GameLanguage -ne 'auto') { $more.HLE_GAME_LANGUAGE = $S.GameLanguage }
     if ($S.Mods -eq 'off') { $more.HLE_NO_MODS = '1' }
     if ($S.FrameTimes -eq 'on') { $more.HLE_FRAMETIMES = Join-Path $logs "frametimes-$stamp.txt" }
     foreach ($pair in ($S.More -split ';' | Where-Object { $_.Trim() })) {

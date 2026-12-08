@@ -18,6 +18,7 @@ pub mod dstorage;
 pub mod files;
 pub mod gameinput;
 pub mod kernel;
+pub mod language;
 pub mod lifecycle;
 pub mod media;
 pub mod net;
@@ -50,6 +51,7 @@ pub(crate) fn all() -> Vec<HleModule> {
 pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
     let mut all = vec![
         kernel::module(),
+        language::module(),
         xgameruntime::module(),
         gameinput::module(),
         d3d12x::module(),
