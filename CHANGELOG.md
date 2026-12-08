@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-08 Agility SDK once for every copy, page file by measured starts
+
+- The Agility SDK is got once per PC: every copy (a new install, an update, another folder) that lacks it takes it
+  by itself from the one kept in %LOCALAPPDATA%\hle\agility, checked again before it is copied.
+- Page file: once a start has been measured on this PC, the measured need decides, no longer an estimate built on
+  what the PC had open at that moment (it could ask far more than any start needed); the warning before a start
+  shows only when the page file cannot reach that need.
+
 ## 2026-12-08 Saves page and a lighter setup
 
 - New Saves page: your saves as the game lists them, each with its name, date and time and slot; the latest
