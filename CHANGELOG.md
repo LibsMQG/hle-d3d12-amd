@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-08 Install folder of your choice
+
+- The setup asks where to install: Change folder… picks any folder you can write in (the copy goes into
+  hle-d3d12-amd inside it); Usual folder goes back to %LOCALAPPDATA%\Programs\hle-d3d12-amd. A folder that needs
+  administrator rights (Program Files) is refused with a line that says so.
+
 ## 2026-12-08 Agility SDK once for every copy, page file by measured starts
 
 - The Agility SDK is got once per PC: every copy (a new install, an update, another folder) that lacks it takes it
