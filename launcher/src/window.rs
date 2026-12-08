@@ -726,7 +726,8 @@ fn on_message(text: &str) {
                 run_job(&UPDATE_CHECK, update_check_now);
             }
         }
-        "updateNow" => update_now(),
+        "updateNow" => update_now(false),
+            "buildEngine" => update_now(true),
         // The setup (this exe opened by itself, outside a copy).
         "setupFacts" => {
             if paths().repo.is_none() && args().shot.is_none() {
@@ -1704,9 +1705,12 @@ fn update_check_now() -> String {
 /// Update now (after the page asked and the user said yes): `launcher.ps1 -Update -State <file> -Log
 /// <file>`, its progress and its last lines sent to the page as they change; built, this window starts
 /// the new exe and closes. Never while a start runs or something else of the window's runs.
-fn update_now() {
+/// `engine_only` (`-EngineOnly`, Home's Build now / Repair, and by itself when hle.exe is missing):
+/// only hle.exe built from the files here, and this window stays (a ready-made copy is put back
+/// whole, its launcher too, so it restarts).
+fn update_now(engine_only: bool) {
     if lock(&RUN).pid != 0 {
-        return send(error("Not while the game runs: close it first, then Update."));
+        return send(error(if engine_only { "Not while the game runs: close it first." } else { "Not while the game runs: close it first, then Update." }));
     }
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
@@ -1722,7 +1726,13 @@ fn update_now() {
     let lines = temp_file("update-lines", "txt");
     let _ = fs::remove_file(&state);
     let _ = fs::remove_file(&lines);
-    let child = engine(&script).arg("-Update").arg("-State").arg(&state).arg("-Log").arg(&lines).spawn();
+    let mut cmd = engine(&script);
+    cmd.arg("-Update").arg("-State").arg(&state).arg("-Log").arg(&lines);
+    if engine_only {
+        cmd.arg("-EngineOnly");
+    }
+    let restarts = !engine_only || repo.join("release.json").is_file();
+    let child = cmd.spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
@@ -1753,8 +1763,8 @@ fn update_now() {
         let _ = fs::remove_file(&state);
         let _ = fs::remove_file(&lines);
         lock(&BUSY).updating = false;
-        send(format!(r#"{{"kind":"updateDone","code":{code},"lines":{}}}"#, json_lines(&tail)));
-        if code == 0 {
+        send(format!(r#"{{"kind":"updateDone","code":{code},"engine":{engine_only},"lines":{}}}"#, json_lines(&tail)));
+        if code == 0 && restarts {
             restart(&repo);
         }
     });

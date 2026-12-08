@@ -44,6 +44,8 @@
 #   -Update -State <f> -Log <f>  moves this repository to that commit and builds the engine and the window,
 #                            its progress in the -State file and its lines in the -Log file; everything put
 #                            back when a step fails (the window's Update now, after the user said yes)
+#   -Update -EngineOnly ...  only builds target\release\hle.exe from the files here, no download (the window
+#                            does it by itself when hle.exe is missing); a ready-made copy is put back whole
 # Every choice is a switch of scripts\play.ps1, one of the engine's settings (docs/environment-variables.md):
 # the window only keeps them and starts play.ps1 with them. What is not chosen here is the engine's own,
 # or the in-game menu's (F10), which keeps its choices in the saves folder. Nothing is downloaded but AMD's
@@ -76,6 +78,7 @@ param(
     [switch]$EmptyCaches,
     [switch]$UpdateCheck,
     [switch]$Update,
+    [switch]$EngineOnly,
     [string]$Built = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -155,7 +158,7 @@ $help = @{
     FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30; it wins over the F10 menu. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
     Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
     Counter         = 'Shows the performance overlay (frame rate, frame time and the engine''s counters) from the first frame (HLE_PERF_OVERLAY). F9 shows and hides it in game at any time.'
-    Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Advanced > Files)."
+    Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Get AMD's DLLs, on the Graphics tab)."
     FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more."
     AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu."
     SkipMovies      = 'Skips the logo and intro videos at the start (HLE_SKIP_BINK). Skip all videos also stops the looping menu backgrounds, which then stay dark. Recommended: Skip the intro videos.'
@@ -1140,7 +1143,7 @@ function Test-Config([string]$Path) {
 # a folder and its files' times.
 $signatures = @{}
 function Test-FidelityFX([string]$Path) {
-    if (-not $Path) { return New-Check 'warn' "Not found: only AMD FSR and frame generation need them. Get AMD's DLLs (Advanced > Files) downloads them from AMD, or pick their folder." }
+    if (-not $Path) { return New-Check 'warn' "Not found: only AMD FSR and frame generation need them. Get AMD's DLLs (Graphics tab) downloads them from AMD, or pick their folder." }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return New-Check 'bad' "No folder $Path." }
     if (-not (Test-Path -LiteralPath (Join-Path $Path $ffxLoader))) { return New-Check 'bad' "No $ffxLoader in it: not AMD's FidelityFX DLLs for PC." }
     $dlls = @(Get-ChildItem -LiteralPath $Path -Filter *.dll -File -ErrorAction SilentlyContinue)
@@ -1181,7 +1184,11 @@ function Get-Warnings($S) {
     }
     $build = Resolve-Build $S
     $dir = Join-Path $repo "target\$build"
-    if (-not (Test-Path (Join-Path $dir 'hle.exe'))) { $w += "Not built: target\$build\hle.exe is missing. Build it (README.md, Build), or use Updates to build it." }
+    if (-not (Test-Path (Join-Path $dir 'hle.exe'))) {
+        $w += $(if (Test-Path -LiteralPath $releaseFile -PathType Leaf) { "Not built: hle.exe is missing from this copy. Repair puts this version back (downloaded and checked)." }
+            elseif ($build -ne 'release') { "Not built: target\$build\hle.exe is missing (the $build build). Build it (README.md, Build), or pick the release build on the System tab." }
+            else { "Not built: target\release\hle.exe is missing. The launcher builds it by itself with Rust (Build now; the tools are in README.md, Build)." })
+    }
     elseif (-not (Restore-AgilitySdk $build)) { $w +="Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
     if (-not (Test-VcRuntime)) { $w += "Runtime: the Visual C++ runtime (vcruntime140.dll, msvcp140.dll) is not on this PC, and the engine cannot start without it. Get it installs it." }
     $ffxPath = (Find-FidelityFX $S).Path
@@ -1499,12 +1506,12 @@ function Get-MemoryFacts($S) {
             'grows' {
                 $m.now = "Now: Windows can grow it that far, but only from 90 % of the limit on, and a start's bursts (7 GB in 40 s) can outrun that: Set it makes it that size from the start."
                 $m.nowLevel = 'warn'
-                $m.short = "Page file: it reaches the $($need.PageGB) GB this PC wants only by growing during the game, and it can grow too late: Set it on the Memory tab makes it that size now."
+                $m.short = "Page file: it reaches the $($need.PageGB) GB this PC wants only by growing during the game, and it can grow too late: Set it on the System tab makes it that size now."
             }
             'short' {
                 $m.now = [string]::Format($en, 'Now: short. The page files reach {0:0} GB of the {1} GB: the title can slow down (memory held back) or end with 0x8007000E.', $reach, $need.PageGB)
                 $m.nowLevel = 'bad'
-                $m.short = [string]::Format($en, 'Page file: short for this PC, {0:0} GB of the {1} GB it wants (Memory tab).', $reach, $need.PageGB)
+                $m.short = [string]::Format($en, 'Page file: short for this PC, {0:0} GB of the {1} GB it wants (System tab).', $reach, $need.PageGB)
             }
             default { $m.now = 'Now: the page files could not be read.'; $m.nowLevel = 'warn' }
         }
@@ -1965,6 +1972,8 @@ function Invoke-Update {
     $moved = $false
     $savedHle = $false
     $savedWin = $false
+    $lockTaken = $false
+    $shared = ''
     $fail = {
         param([string]$Why)
         & $say ''
@@ -1980,17 +1989,26 @@ function Invoke-Update {
             & $say "The files are back at $(Get-ShortSha $oldHead)."
         }
         & $say 'Nothing else changed: the previous version is still the one that runs.'
+        if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
         if ($writer) { $writer.Close() }
         1
     }
 
     & $setState 1 'Checking what is needed'
-    & $say "Update from $updateSource ($updateBranch) into $repo"
+    & $say $(if ($EngineOnly) { "Building the engine (hle.exe) from the files in $repo" } else { "Update from $updateSource ($updateBranch) into $repo" })
     if (Get-Process -Name hle -ErrorAction SilentlyContinue) { return (& $fail 'the game (hle.exe) is running. Close it first.') }
-    $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok })
+    # One build at a time on this PC: a .lock-build folder beside the copy while one builds (taken here
+    # too, and given back however the build ends).
+    $shared = Join-Path (Split-Path $repo -Parent) '.lock-build'
+    try {
+        New-Item -ItemType Directory -Path $shared -ErrorAction Stop | Out-Null
+        $lockTaken = $true
+        [IO.File]::WriteAllText((Join-Path $shared 'owner'), "hle-launcher build of $repo, $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))")
+    } catch { return (& $fail "another build is running on this PC ($shared): try again when it ends.") }
+    $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok -and (-not $EngineOnly -or $_.name -notmatch '^(Git|This folder is a Git copy)') })
     foreach ($m in $missing) { & $say "Missing: $($m.name). $($m.fix)" }
     if ($missing.Count) { return (& $fail 'something this PC needs to build is missing (above).') }
-    if (@(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
+    if (-not $EngineOnly -and @(Invoke-Git status --porcelain --untracked-files=no | Where-Object { $_ }).Count) {
         foreach ($l in @(Invoke-Git status --short --untracked-files=no)) { & $say "  $l" }
         return (& $fail 'files in this folder were changed by hand (above): put them back or commit them, then try again.')
     }
@@ -2004,6 +2022,8 @@ function Invoke-Update {
         }
     }
 
+    if ($EngineOnly) { $progress.steps = 3 }
+    else {
     & $setState 2 'Downloading the new version'
     $oldHead = (@(Invoke-Git rev-parse HEAD) -join '').Trim()
     & $say "Now at $(Get-ShortSha $oldHead). Downloading..."
@@ -2016,11 +2036,12 @@ function Invoke-Update {
         $moved = $true
         & $say "Files moved to $(Get-ShortSha $newHead)."
     } else { & $say 'The files are already the newest; building them.' }
+    }
 
     # The exes as they are, to put back on a failure; the running window's exe is renamed (Windows lets a
     # running program be renamed, not overwritten), and the window removes the .old at its next start.
     if (Test-Path -LiteralPath $hleExe) { Copy-Item -LiteralPath $hleExe -Destination "$hleExe.bak" -Force; $savedHle = $true }
-    if (Test-Path -LiteralPath $winExe) {
+    if (-not $EngineOnly -and (Test-Path -LiteralPath $winExe)) {
         if (Test-Path -LiteralPath "$winExe.old") { Remove-Item -LiteralPath "$winExe.old" -Force -ErrorAction SilentlyContinue }
         try { Move-Item -LiteralPath $winExe -Destination "$winExe.old" -Force -ErrorAction Stop; $savedWin = $true }
         catch { return (& $fail "the launcher's exe could not be set aside ($($_.Exception.Message)).") }
@@ -2028,6 +2049,7 @@ function Invoke-Update {
     $units = Read-KeyFile $unitsFile
     $parts = @(@{ Step = 3; Title = 'Building the engine (hle.exe)'; Dir = $repo; Key = 'Engine' },
         @{ Step = 4; Title = 'Building the launcher'; Dir = (Join-Path $repo 'launcher'); Key = 'Launcher' })
+    if ($EngineOnly) { $parts = @(@{ Step = 2; Title = 'Building the engine (hle.exe)'; Dir = $repo; Key = 'Engine' }) }
     foreach ($part in $parts) {
         & $setState $part.Step $part.Title
         $lock = Join-Path $part.Dir 'Cargo.lock'
@@ -2064,10 +2086,11 @@ function Invoke-Update {
         New-Item -ItemType Directory -Force $kept | Out-Null
         [IO.File]::WriteAllLines($unitsFile, [string[]]@($units.Keys | Sort-Object | ForEach-Object { "$_=$($units[$_])" }), (New-Object Text.UTF8Encoding $false))
     } catch { }
-    & $setState 5 'Done'
+    & $setState $progress.steps 'Done'
+    if ($lockTaken) { Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue }
     if ($savedHle) { Remove-Item -LiteralPath "$hleExe.bak" -Force -ErrorAction SilentlyContinue }
     & $say ''
-    & $say "Updated to $(Get-ShortSha $newHead) and built. The launcher restarts now."
+    & $say $(if ($EngineOnly) { 'The engine is built: target\release\hle.exe.' } else { "Updated to $(Get-ShortSha $newHead) and built. The launcher restarts now." })
     if ($writer) { $writer.Close() }
     0
 }

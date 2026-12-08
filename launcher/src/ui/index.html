@@ -316,26 +316,26 @@ const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idl
 // The tabs: which choices, in which groups. The Advanced ones show with the Advanced switch.
 const TABS = {
   home: { title: 'Home', icon: 'home' },
-  display: { title: 'Display', icon: 'display', desc: 'Resolution, fullscreen or window, frame rate, HDR and the performance overlay.',
-    groups: [['Screen', ['Output', 'Window', 'Hdr']], ['Frame rate', ['FrameRate', 'Counter']]] },
-  graphics: { title: 'Graphics', icon: 'graphics', desc: 'Picture quality and smoothness: AMD FSR upscaling, frame generation, Anti-Lag 2 and the detail level.',
-    groups: [['AMD FSR', ['Fsr', 'FrameGen']], ['Responsiveness', ['AntiLag']], ['Detail', ['Console']]] },
-  controls: { title: 'Controls', icon: 'game', desc: 'Play with a controller or with mouse and keyboard, and which button icons the game shows.',
-    groups: [['Controls', ['Controls', 'Prompts']]] },
-  language: { title: 'Language', icon: 'language', desc: "The language of the game's text and subtitles, and of the engine's own F10 menu.",
-    groups: [['Language', ['GameLanguage', 'Language']]] },
-  loading: { title: 'Loading', icon: 'loading', desc: 'What happens before you play: the intro videos and the one-time shader preparation.',
-    groups: [['Start of the game', ['SkipMovies']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
+  graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'The screen, the picture and its smoothness: resolution, AMD FSR, frame rate, frame generation, Anti-Lag 2, HDR and the overlay.',
+    groups: [['Screen', ['Output', 'Window', 'Hdr']], ['Picture', ['Console', 'Fsr', '#render', '#ffx']],
+      ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag']], ['Overlay', ['Counter']]] },
+  game: { title: 'Game', icon: 'game', reset: true, desc: 'Controller or mouse and keyboard, button icons, the languages and the intro videos.',
+    groups: [['Controls', ['Controls', 'Prompts']], ['Language', ['GameLanguage', 'Language']], ['Start of the game', ['SkipMovies']]] },
   saves: { title: 'Saves', icon: 'save', desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
-  updates: { title: 'Updates', icon: 'update', desc: 'New versions from the public repository: checked when this window opens, downloaded and built only when you say so.' },
-  engine: { title: 'Engine', icon: 'engine', expert: true, desc: 'For testing and troubleshooting: which build starts, the hardware preset, processor cores, mods and extra settings.',
-    groups: [['Build and preset', ['Build', 'Preset']], ['Processor', ['Cores']], ['GPU work', ['EmptyLists']], ['Mods', ['Mods']],
-      ['Measuring', ['FrameTimes']], ['Extra settings', ['More']]] },
-  files: { title: 'Files and logs', nav: 'Files', icon: 'files', expert: true, desc: "Where the game, the engine's settings file and AMD's FSR files are, and what each start keeps.",
-    groups: [['Game and files', ['Exe', 'Config', 'FidelityFX', '#ffx']], ['Logs', ['LogFile', '#logs', '#settings']], ['The start', ['#play', '#shortcut', '#icon']]] },
-  memory: { title: 'Memory', icon: 'memory', expert: true, desc: 'The page file this PC needs for the game, and what the starts made here measured.' },
-  output: { title: 'Output', icon: 'output', expert: true, desc: 'What a start prints, live: the engine has no console window of its own.' },
+  updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens, downloaded only when you say so. Uninstall is at the bottom.' },
+  system: { title: 'System', icon: 'engine', expert: true, desc: "This PC: the engine's build and preset, processor cores, the shaders and their caches, and the page file the game needs.",
+    groups: [['Engine', ['#pc', 'Build', 'Preset', 'Cores', 'EmptyLists']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
+  diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "What a start prints, live; the logs, the paths of the game and its files, the start line and the extra settings.",
+    groups: [['Logs', ['LogFile', 'FrameTimes', '#logs']], ['Paths', ['Exe', 'Config', 'FidelityFX']],
+      ['The start', ['#play', '#settings', 'More', 'Mods']], ['This launcher', ['#shortcut', '#icon']]] },
 };
+// The names the tabs had before (-Shot -Page, an old view file): where each went.
+const OLD_TABS = { display: 'graphics', controls: 'game', language: 'game', loading: 'system', engine: 'system', memory: 'system', files: 'diagnostics', output: 'diagnostics' };
+function tabOf(p) {
+  p = String(p || 'home').toLowerCase();
+  if (has(OLD_TABS, p)) p = OLD_TABS[p];
+  return has(TABS, p) ? p : 'home';
+}
 
 const NAMES = {
   Console: 'Detail level', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Frame rate limit', Hdr: 'HDR',
@@ -463,7 +463,7 @@ function setChoice(k, v) {
 }
 
 function go(p) {
-  if (!has(TABS, p)) p = 'home';
+  p = tabOf(p);
   if (TABS[p].expert && !expert) setExpert(true);
   const moved = page !== p;
   if (moved) { page = p; query = ''; }
@@ -476,11 +476,10 @@ function go(p) {
 // What a tab asks for when it is shown: the Memory tab the page file, the Engine tab the caches, the
 // Output tab the start's output (and its end).
 function pageShown(p) {
-  if (p === 'memory') askMemory();
-  if (p === 'engine') askCaches();
+  if (p === 'system') { askMemory(); askCaches(); }
   if (p === 'updates' && !upd && !updChecking) checkUpdates();
   if (p === 'saves') askSaves();
-  if (p === 'output') {
+  if (p === 'diagnostics') {
     pollOutput(true);
     requestAnimationFrame(() => { outPre.scrollTop = outPre.scrollHeight; });
   }
@@ -539,7 +538,7 @@ function renderNav() {
   nav.replaceChildren(
     ...basic.map(item),
     ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'ADVANCED'), ...more.map(item)] : []),
-    h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'Shows the Engine, Files, Memory and Output tabs (for testing and troubleshooting)',
+    h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'Shows the System and Diagnostics tabs (for testing and troubleshooting)',
       onclick: () => { setExpert(!expert); render(); } },
       h('span', { class: 'sw' + (expert ? ' on' : '') }, h('i')), 'Advanced'),
     h('div', { class: 'version' }, init && init.version ? 'v' + init.version : ''));
@@ -555,14 +554,22 @@ function homeWarnings() {
   return w;
 }
 
+// What changes whether the game starts, or what it does: to fix. The rest is good to know.
+function isFix(w) {
+  return isBlocking(w) || /^(Game:|Settings file|Not built|Agility SDK|Runtime:|AMD FSR files|Page file|Resolution:)/.test(w)
+    || /^Frame generation needs/.test(w);
+}
+function homeFixes() { return homeWarnings().filter(isFix); }
+function homeKnow() { return homeWarnings().filter(w => !isFix(w)); }
+
 function state() {
-  const n = homeWarnings().length;
+  const n = homeFixes().length;
   if (init && !init.repo) return { level: 'bad', eyebrow: 'NOT READY', head: 'Not set up' };
   if (run) return { level: 'run', eyebrow: run.preload ? 'PRELOADING' : 'RUNNING', head: run.preload ? 'Preloading' : run.cachesDone ? 'Playing' : 'Starting' };
   if (!facts && factsError) return { level: 'warn', eyebrow: 'COULD NOT CHECK', head: 'Not checked' };
   if (!facts) return { level: 'wait', eyebrow: 'CHECKING', head: 'One moment' };
   if (facts.blocked) return { level: 'bad', eyebrow: 'NOT READY', head: 'Start waits' };
-  if (n) return { level: 'warn', eyebrow: 'ALMOST READY', head: n === 1 ? 'One thing to know' : `${n} things to know` };
+  if (n) return { level: 'warn', eyebrow: 'ALMOST READY', head: n === 1 ? 'One thing to fix' : `${n} things to fix` };
   return { level: 'ok', eyebrow: 'READY TO PLAY', head: "Everything's set" };
 }
 
@@ -588,9 +595,9 @@ function pcLine() {
 function chips() {
   if (!facts) return [];
   const out = [];
-  const chip = (level, text) => h('span', { class: 'chip' }, h('span', { class: 'dot', style: 'background:' + (LEVEL[level] || 'var(--mute)') }), text);
+  const chip = (level, text, title) => h('span', { class: 'chip', title: title || null }, h('span', { class: 'dot', style: 'background:' + (LEVEL[level] || 'var(--mute)') }), text);
   const e = facts.exe || {};
-  out.push(chip(e.level, e.level === 'ok' ? 'Game found' : e.level === 'warn' ? 'Game: check it' : e.path ? 'Not the game' : 'Game not found'));
+  out.push(chip(e.level, e.level === 'ok' ? 'Game found' : e.level === 'warn' ? 'Game: check it' : e.path ? 'Not the game' : 'Game not found', e.path));
   out.push(chip(facts.built ? 'ok' : 'bad', facts.built ? 'Engine built' : 'Engine not built'));
   const f = facts.ffx || {};
   if (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) {
@@ -616,9 +623,9 @@ function summaryValue(k) {
 
 // What sets each warning right, by how launcher.ps1's Get-Warnings begins it.
 function fixOf(w) {
-  const rules = [[/^Game:/, 'files'], [/^Settings file/, 'files'], [/^Not built/, 'repo'], [/^Agility SDK/, 'repo'],
-    [/^AMD FSR files/, 'files'], [/^Frame generation/, 'graphics'], [/^Engine/, 'engine'], [/^Resolution/, 'display'],
-    [/^First start/, 'loading'], [/^Page file/, 'memory']];
+  const rules = [[/^Game:/, 'diagnostics'], [/^Settings file/, 'diagnostics'], [/^Not built/, 'repo'], [/^Agility SDK/, 'repo'],
+    [/^AMD FSR files/, 'graphics'], [/^Frame generation/, 'graphics'], [/^Engine/, 'system'], [/^Resolution/, 'graphics'],
+    [/^First start/, 'system'], [/^Page file/, 'system']];
   for (const [re, to] of rules) if (re.test(w)) return to;
   return '';
 }
@@ -650,7 +657,10 @@ function warnAction(w, i) {
     return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: anyGetting() || !!run, onclick: () => getThing(what) },
       g && g.busy ? 'Getting it…' : 'Get it');
   }
-  if (/^Not built/.test(w)) return h('button', { class: 'ghost small', onclick: () => post('open\nrepo') }, 'Open the folder');
+  if (/^Not built/.test(w)) {
+    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!updRun || !!run, onclick: buildEngine },
+      updRun && updRun.engine ? 'Building…' : init && init.readyMade ? 'Repair' : 'Build now');
+  }
   return null;
 }
 
@@ -678,45 +688,87 @@ function getThing(what) {
   post('get\n' + what);
 }
 
+// The four choices changed most, on Home; the others on their tabs.
+const QUICK = [['Resolution', 'Output'], ['Frame rate', 'FrameRate'], ['Upscaling', 'Fsr'], ['Controls', 'Controls']];
+
+// The choices of a tab set away from their first (recommended) option.
+function changedOn(p, skip) {
+  const out = [];
+  for (const [, keys] of TABS[p].groups || []) {
+    for (const k of keys) if (has(SPEC.options, k) && !(skip || []).includes(k) && offered(k)[0] && S[k] !== offered(k)[0][0]) out.push(k);
+  }
+  return out;
+}
+
+function otherChoicesLine() {
+  const quick = QUICK.map(q => q[1]);
+  const link = (p, n) => h('button', { class: 'more', id: 'home-to-' + p, style: 'margin-left:0', onclick: () => go(p) }, TABS[p].title + (n ? ` (${n})` : ''));
+  const g = changedOn('graphics', quick).length, m = changedOn('game', quick).length;
+  return h('div', { class: 'note', style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
+    h('span', null, g + m ? `${g + m} other choice${g + m === 1 ? '' : 's'} set away from the recommended:` : 'The other choices are the recommended ones:'),
+    link('graphics', g), link('game', m));
+}
+
+// Home: the state, what to fix (only when something is), four choices, the last game, Start.
 function renderHome() {
   const st = state();
   const color = STATE_COLOR[st.level];
+  const fixes = facts ? homeFixes() : [];
+  const reason = !run && fixes.length ? fixes[0].replace(/^([^:]+):\s*/, '$1: ').split(/(?<=\.)\s/)[0] : pcLine();
   const hero = h('div', { class: 'hero' }, heroBands(),
     h('div', { class: 'herotext' },
       h('div', { class: 'eyebrow', style: 'color:' + color }, h('span', { class: 'dot', style: 'background:' + color }), st.eyebrow,
         factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null,
         h('span', { class: 'chips', style: 'margin-left:8px;letter-spacing:0;font-weight:500' }, chips())),
       h('h1', { class: 'disp' }, st.head),
-      h('div', { class: 'pcline' }, pcLine())));
+      h('div', { class: 'pcline', title: pcLine() }, reason)));
 
-  // This start: every choice changed here.
-  const items = [['Resolution', 'Output'], ['Display mode', 'Window'], ['Frame rate', 'FrameRate'],
-    ['Upscaling', 'Fsr'], ['Frame generation', 'FrameGen'], ['Detail level', 'Console'],
-    ['Controls', 'Controls'], ['Button icons', 'Prompts'], ['Game language', 'GameLanguage']];
-  const thisStart = h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:none' },
+  const quick = h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:none' },
     h('div', { class: 'cardhead' }, h('h2', { class: 'disp', style: 'font-size:15px' }, 'This start'),
-      h('span', { class: 'note' }, 'Kept for the next starts too. More choices in the tabs on the left.')),
-    h('div', { class: 'summary' }, items.map(([label, k]) => homeChoice(label, k))));
+      h('span', { class: 'note' }, 'Kept for the next starts too.')),
+    h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(label, k))),
+    otherChoicesLine());
 
-  // Before you start: always in view under the choices.
-  const left = [thisStart];
-  const warnings = facts ? homeWarnings() : [];
-  if (warnings.length) {
-    const anyBad = warnings.some(isBlocking);
+  const left = [quick];
+  const rowOf = (w, i, dot) => h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + dot }),
+    h('span', { class: 't' }, w, gotText(w)), warnAction(w, i));
+  if (fixes.length) {
+    const anyBad = fixes.some(isBlocking);
     left.push(h('div', { class: 'card attention' + (anyBad ? ' bad' : '') },
-      h('div', { class: 'lbl', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, 'Before you start'),
-      h('div', { class: 'list', 'data-scroll': 'warnings' }, warnings.map((w, i) =>
-        h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + (isBlocking(w) ? 'var(--bad)' : 'var(--warn)') }),
-          h('span', { class: 't' }, w, gotText(w)), warnAction(w, i))))));
+      h('div', { class: 'lbl', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, 'To fix'),
+      h('div', { class: 'list', 'data-scroll': 'warnings' }, fixes.map((w, i) => rowOf(w, i, isBlocking(w) ? 'var(--bad)' : 'var(--warn)')))));
   } else if (factsError && facts) {
     left.push(h('div', { class: 'card attention' }, h('div', { class: 'lbl', style: 'color:var(--warn)' }, 'Not checked again'),
       h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), h('span', { class: 't' }, factsError))));
   }
+  const know = facts && !run ? homeKnow() : [];
+  if (know.length) {
+    left.push(h('div', { class: 'card', style: 'padding:10px 14px;display:flex;flex-direction:column;gap:8px;' + (fixes.length ? 'flex:none' : 'flex:1 1 0;min-height:64px') },
+      h('div', { class: 'lbl' }, 'Good to know'),
+      h('div', { class: 'list', 'data-scroll': 'know', style: 'overflow:auto;display:flex;flex-direction:column;gap:8px' },
+        know.map((w, i) => rowOf(w, 'k' + i, 'var(--mute)')))));
+  }
 
+  // The game's card only while it is looked for or not right; the update and the engine's build when
+  // there is one; the shaders while a start runs; else the last start.
+  const e = facts && facts.exe;
+  const gameOk = e && e.path && e.level === 'ok' && !factsAsked;
+  const right = [gameOk ? null : gameCard(), updateTile(), run ? preloadCard() : lastCard()];
   return h('div', { class: 'home' }, hero,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
-      h('div', { class: 'col right' }, gameCard(), updateTile(), preloadCard(), shortcutCard())),
+      h('div', { class: 'col right' }, right)),
     bottom());
+}
+
+// The engine built (a copy from the source) or put back (a ready-made copy) here, with its progress
+// on Home: launcher.ps1 -Update -EngineOnly. By itself once, when the window finds it missing.
+let engineAuto = false;
+function buildEngine() {
+  if (updRun || run || !init || !init.repo) return;
+  updDone = null;
+  updRun = { state: null, lines: [], engine: true };
+  render();
+  post('buildEngine');
 }
 
 function seconds(s) {
@@ -768,7 +820,7 @@ function preloadCard() {
 
 // Why Start waits a moment: what changes what a start reads.
 function busyWhy() {
-  if (updRun) return 'An update is running: Start when it ends (Updates tab).';
+  if (updRun) return updRun.engine ? 'The engine is being made: Start when it ends.' : 'An update is running: Start when it ends (Version tab).';
   if (planBusy) return 'Counting the shaders in the cache first (a moment).';
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
   if (anyGetting()) return 'Getting: ' + (Object.values(got).find(g => g && g.busy).text || '…');
@@ -815,7 +867,7 @@ function lastCard() {
   }
   head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
     h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub)),
-    h('button', { class: 'ghost small', id: 'last-output', onclick: () => go('output') }, 'Output'),
+    h('button', { class: 'ghost small', id: 'last-output', onclick: () => go('diagnostics') }, 'Output'),
     h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log'));
   box.append(head);
   const tail = Array.isArray(last.tail) ? last.tail : [];
@@ -1015,9 +1067,9 @@ function talkingBar() {
   const pct = st.total > 0 ? Math.min(100, Math.round(100 * st.done / st.total)) : -1;
   const overall = st.steps ? Math.round(100 * (Math.max(0, (st.step || 1) - 1) + (pct >= 0 && st.step >= 2 && st.step <= 4 ? pct / 100 : 0)) / st.steps) : 0;
   const setup = !!(init && init.setup);
-  const words = !st.title ? (setup ? 'Starting the install…' : 'Starting the update…')
+  const words = !st.title ? (setup ? 'Starting the install…' : updRun && updRun.engine ? 'Starting…' : 'Starting the update…')
     : st.unit === 'MB' && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of ${st.total} MB)`
-    : st.step >= 3 && st.step <= 4 && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of about ${st.total} ${st.unit === '' && upd && upd.mode === 'release' ? 'files' : 'parts'})`
+    : st.step >= 2 && st.step <= 4 && pct >= 0 ? `${st.title}: ${pct} % (${st.done} of about ${st.total} ${st.unit === '' && upd && upd.mode === 'release' ? 'files' : 'parts'})`
     : st.title + '…';
   const now = st.line && /^built /.test(st.line) ? st.line.replace(/^built /, 'Built ') : st.line && /^Downloaded /.test(st.line) ? st.line : '';
   return h('div', { style: 'display:flex;flex-direction:column;gap:5px' },
@@ -1035,7 +1087,18 @@ function showUpdateDetails(lines) {
 function updateTile() {
   if (updRun) {
     return h('div', { class: 'card', id: 'update-home', style: 'flex:none;padding:10px 14px;display:flex;flex-direction:column;gap:6px' },
-      h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, 'Updating'), talkingBar());
+      h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, updRun.engine ? (init && init.readyMade ? 'Putting the engine back' : 'Building the engine') : 'Updating'),
+      updRun.engine && !(init && init.readyMade) ? h('div', { class: 'note' }, 'hle.exe was missing: the launcher builds it with Rust (a few minutes, longer the first time).') : null,
+      talkingBar());
+  }
+  if (updDone && updDone.code !== 0 && updDone.engine) {
+    return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none;border-color:#5A2A2A' },
+      h('div', { class: 'round', style: 'background:#2A1414;color:var(--bad)' }, icon('engine')),
+      h('div', { class: 'body' }, h('div', { class: 'title' }, 'The engine was not built'),
+        h('div', { class: 'note' }, 'Details says why: most often a tool this PC lacks (README.md, Build).')),
+      h('div', { style: 'display:flex;gap:8px;flex:none' },
+        h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'),
+        h('button', { class: 'ghost small', id: 'engine-again', disabled: !!run, onclick: buildEngine }, 'Try again')));
   }
   if (updDone && updDone.code !== 0) {
     return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none;border-color:#5A2A2A' },
@@ -1052,7 +1115,7 @@ function updateTile() {
       h('div', { style: 'flex:1;min-width:0' }, h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, upd.state === 'rebuild' ? 'Rebuild available' : 'Update available'),
         h('div', { class: 'note' }, blockedBy || (upd.state === 'rebuild' ? 'The files are newer than this launcher.' : `${upd.count} change${upd.count === 1 ? '' : 's'} since this version.`)))),
     h('div', { class: 'btnrow' },
-      h('button', { class: 'primary', id: 'update-home-now', disabled: !upd.canUpdate || !!run, title: upd.canUpdate ? null : 'The Updates tab says what is missing', onclick: askUpdate },
+      h('button', { class: 'primary', id: 'update-home-now', disabled: !upd.canUpdate || !!run, title: upd.canUpdate ? null : 'The Version tab says what is missing', onclick: askUpdate },
         upd.state === 'rebuild' ? 'Build now' : 'Update now'),
       upd.state === 'available' ? h('button', { class: 'ghost', id: 'update-home-news', onclick: showChanges }, "What's new") : null));
 }
@@ -1186,8 +1249,6 @@ function renderSetup() {
 // ---------------------------------------------------------------------------------------------
 // A tab of settings
 function renderTab(p) {
-  if (p === 'memory') return tabFrame(p, null, renderMemory(), false);
-  if (p === 'output') return tabFrame(p, null, renderOutput(), false);
   if (p === 'updates') return tabFrame(p, null, renderUpdates(), false);
   if (p === 'saves') return tabFrame(p, null, renderSaves(), false);
   const t = TABS[p];
@@ -1195,19 +1256,30 @@ function renderTab(p) {
   const groups = [];
   for (const [gname, keys] of t.groups) {
     const rows = [];
-    for (let k of keys) {
-      const advanced = k.endsWith('*');
-      if (advanced) k = k.slice(0, -1);
-      if (advanced && !expert) continue;
+    for (const k of keys) {
+      // Shader preparation is a choice only when there is more than one way.
+      if (k === 'WarmPreset' && Object.keys(SPEC.warmPresets).length < 2) continue;
       if (q && !matches(k, q)) continue;
-      rows.push(row(k, advanced));
+      rows.push(row(k, false));
     }
     if (rows.length) groups.push(h('section', null, h('h2', { class: 'lbl' }, gname), h('div', { class: 'card' }, rows)));
   }
-  if (p === 'engine' && (!q || CACHE_WORDS.includes(q))) groups.push(cachesSection());
+  if (p === 'system') {
+    if (!q || CACHE_WORDS.includes(q)) groups.push(cachesSection());
+    if (!q || 'memory page file commit ram'.includes(q)) groups.push(h('section', null, h('h2', { class: 'lbl' }, 'Memory'), renderMemory()));
+  }
   if (!groups.length) groups.push(h('div', { class: 'note none' }, q ? 'No setting on this tab matches that.' : 'Nothing here.'));
-
-  return tabFrame(p, null, h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups), true);
+  const scroll = h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups);
+  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !changedOn(p).length, title: 'Every choice of this tab back to the recommended one',
+    onclick: () => ask(`Put every choice of ${t.title} back to the recommended one?`, 'Reset', 'Not now', () => { for (const k of changedOn(p)) S[k] = offered(k)[0][0]; planWanted = true; changed(); }) },
+    'Reset to recommended') : null;
+  if (p === 'diagnostics') {
+    // The start's output on top, live; the rest under it.
+    const outView = renderOutput();
+    outView.style.flex = '0 0 46%';
+    return tabFrame(p, reset, h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' }, outView, scroll), true);
+  }
+  return tabFrame(p, reset, scroll, true);
 }
 
 // A tab's head (its name, what it is, a button, the search), what a start under way says, its body.
@@ -1231,7 +1303,7 @@ function runBanner() {
     : run.cachesDone ? 'The title is running: what you change here counts from the next start.'
       : 'A start is under way: what you change here counts from the next start.';
   return h('div', { class: 'banner' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), h('span', { style: 'flex:1;min-width:0' }, text),
-    page !== 'output' ? h('button', { class: 'ghost small', onclick: () => go('output') }, 'Output') : null,
+    page !== 'diagnostics' ? h('button', { class: 'ghost small', onclick: () => go('diagnostics') }, 'Output') : null,
     h('button', { class: 'ghost small', onclick: () => go('home') }, 'Home'));
 }
 
@@ -1248,6 +1320,8 @@ function matches(k, q) {
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
   if (k === '#shortcut') text = 'desktop shortcut lnk';
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
+  if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
+  if (k === '#pc') text = 'this pc cards threads ram screen preset';
   return text.toLowerCase().includes(q);
 }
 
@@ -1278,6 +1352,14 @@ function defaultLine(k) {
     h('button', { class: 'more', id: 'reset-' + k, onclick: () => setChoice(k, first[0]) }, 'Reset'));
 }
 
+// The warnings a choice causes, on its own row too.
+const ROW_WARN = { Fsr: /^AMD FSR files/, FrameGen: /^Frame generation/, Output: /^Resolution/, Console: /^Resolution/, EmptyLists: /^Engine/ };
+function rowWarnings(k) {
+  if (!facts || !has(ROW_WARN, k)) return null;
+  const w = homeWarnings().filter(x => ROW_WARN[k].test(x));
+  return w.length ? h('div', { class: 'say', style: 'margin-top:5px;color:var(--warn)' }, w.join(' ')) : null;
+}
+
 function row(k, advanced) {
   if (k === 'WarmPreset') return warmRow(advanced);
   if (SPEC.texts.includes(k)) return textRow(k, advanced);
@@ -1294,7 +1376,7 @@ function row(k, advanced) {
     ctl = h('select', { id: 'sel-' + k, 'aria-label': nameOf(k), onchange: e => setChoice(k, e.target.value) },
       opts.map((o, i) => h('option', { value: o[0], selected: S[k] === o[0] }, labels[i])));
   }
-  return h('div', { class: 'row' }, what(k, advanced), h('div', { class: 'ctl' }, ctl));
+  return h('div', { class: 'row' }, what(k, advanced, rowWarnings(k)), h('div', { class: 'ctl' }, ctl));
 }
 
 function warmRow(advanced) {
@@ -1332,6 +1414,14 @@ function textRow(k, advanced) {
 
 function factRow(k) {
   const say = s => (s && s.text ? h('div', { class: 'say selectable', style: 'margin-top:5px;color:' + (LEVEL[s.level] || 'var(--soft)') }, s.text) : null);
+  if (k === '#render') {
+    return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'What you get'),
+      h('div', { class: 'say', id: 'render-size', style: 'margin-top:2px;color:var(--soft)' }, renderSize())));
+  }
+  if (k === '#pc') {
+    return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'This PC'),
+      h('div', { class: 'fact selectable', style: 'margin-top:4px' }, pcLine())));
+  }
   if (k === '#play') {
     return h('div', { class: 'row stack' },
       h('div', { style: 'display:flex;gap:24px;align-items:center' },
@@ -1388,6 +1478,26 @@ function factRow(k) {
     h('button', { class: 'ghost', onclick: () => post('open\n' + (logs ? 'logs' : 'settings')) }, logs ? 'Open logs folder' : 'Open choices file'));
 }
 
+// The resolution the game draws at and the one it shows, from Resolution and Upscaling.
+const FSR_SCALE = { native: 1, quality: 0.67, balanced: 0.58, performance: 0.5 };
+function renderSize() {
+  let out = S.Output === 'title' ? '3840x2160' : '';
+  if (S.Output === 'screen') {
+    const o = offered('Output').find(x => x[0] === 'screen');
+    const m = o && /(\d+)x(\d+)/.exec(o[1]);
+    out = m ? m[1] + 'x' + m[2] : '';
+  } else if (!out) out = S.Output;
+  const m = /^(\d+)x(\d+)$/.exec(out);
+  const ffx = !!(facts && facts.ffx && facts.ffx.path);
+  const mode = S.Fsr === 'auto' ? (ffx ? 'performance' : 'off') : S.Fsr;
+  if (!m) return 'Shown at the resolution picked above.';
+  if (mode === 'off') return `Shown at ${out}; the game's own upscaler draws it` + (S.Fsr === 'auto' ? " (AMD's DLLs not found, so FSR stays off)." : '.');
+  const f = FSR_SCALE[mode] || 1;
+  const w = Math.round(m[1] * f), hh = Math.round(m[2] * f);
+  return f === 1 ? `Drawn and shown at ${out}: FSR only smooths the edges.` : `The game draws at ${w}x${hh} and AMD FSR shows it at ${out}.`
+    + (ffx ? '' : " It needs AMD's DLLs: Get AMD's DLLs below.");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The Memory tab (launcher.ps1 -Memory), and Set it (scripts\pagefile.ps1 -Set)
 function askMemory() {
@@ -1426,7 +1536,7 @@ function renderMemory() {
       fact('The title', l && l.game), fact("The layer's words", l && l.layer, l && LEVEL[l.layerLevel])),
     m ? h('div', { class: 'say', id: 'mem-verdict', style: 'font-size:13px;line-height:18px;color:' + (LEVEL[m.verdictLevel] || 'var(--mute2)') }, m.verdict) : null,
     m && m.runs ? h('div', { class: 'note' }, m.runs) : null);
-  return h('div', { class: 'scroll', 'data-scroll': 'tab-memory' }, h('div', { class: 'grid2' }, left, right));
+  return h('div', { class: 'grid2' }, left, right);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1684,7 +1794,7 @@ const OUT_KEEP = 1000000;
 const outPre = h('pre', { class: 'outtext selectable', id: 'outtext', 'data-scroll': 'output', 'data-cut': 'ok', tabindex: '0' });
 
 function pollOutput(now) {
-  if (page !== 'output' || out.asked || !init || !init.repo) return;
+  if (page !== 'diagnostics' || out.asked || !init || !init.repo) return;
   if (!now && (out.idle || init.shot)) return;
   out.asked = true;
   post('output\n' + out.to + '\n' + (out.log || ''));
@@ -1740,7 +1850,7 @@ function onOutput(m) {
     // A whole chunk: more is waiting.
     if (m.to - m.from >= 512 * 1024) setTimeout(() => pollOutput(true), 0);
   }
-  if (page === 'output' && (was[0] !== out.log || was[1] !== out.running)) render();
+  if (page === 'diagnostics' && (was[0] !== out.log || was[1] !== out.running)) render();
   shoot();
 }
 
@@ -1871,9 +1981,9 @@ function outputState() {
 function shoot(force) {
   if (shotSent || !init || !init.shot) return;
   const ready = !init.repo || ((facts || factsError)
-    && (!['home', 'memory'].includes(page) || mem || memError)
-    && (page !== 'engine' || caches || cachesError)
-    && (page !== 'output' || out.got)
+    && (!['home', 'system'].includes(page) || mem || memError)
+    && (page !== 'system' || caches || cachesError)
+    && (page !== 'diagnostics' || out.got)
     && (page !== 'saves' || saves));
   if (!ready && force !== true) return;
   shotSent = true;
@@ -1891,8 +2001,7 @@ function onMessage(m) {
       expert = /^\s*expert\s*=\s*on\s*$/im.test(m.view || '');
       if (m.shot) {
         expert = !!m.shot.expert;
-        const p = String(m.shot.page || 'home').toLowerCase();
-        page = has(TABS, p) ? p : 'home';
+        page = tabOf(m.shot.page);
         if (TABS[page].expert) expert = true;
         setTimeout(() => shoot(true), 15000);
       }
@@ -1913,9 +2022,9 @@ function onMessage(m) {
         askMemory();
         // Updates: checked once at the opening (no account; nothing changes until Update now).
         if (!m.shot) checkUpdates();
-        if (page === 'engine') askCaches();
+        if (page === 'system') askCaches();
         if (page === 'saves') askSaves();
-        if (page === 'output') pollOutput(true);
+        if (page === 'diagnostics') pollOutput(true);
       } else {
         if (m.setup && !m.shot) post('setupFacts');
         shoot();
@@ -1935,6 +2044,7 @@ function onMessage(m) {
       // A resolution this screen does not offer is left at the default, as launcher.ps1 does.
       if (facts && Array.isArray(facts.output) && !facts.output.some(o => o[0] === S.Output)) S.Output = SPEC.options.Output[0][0];
       if (planWanted && canPlan() && !planBusy) { planWanted = false; askPlan(); }
+      if (facts && !facts.built && init && init.repo && !init.shot && !run && !updRun && !engineAuto) { engineAuto = true; buildEngine(); }
       render();
       shoot();
       break;
@@ -1972,12 +2082,12 @@ function onMessage(m) {
     case 'caches':
       caches = m.caches || null;
       cachesError = '';
-      if (page === 'engine') render();
+      if (page === 'system') render();
       shoot();
       break;
     case 'cachesFailed':
       cachesError = m.text || 'launcher.ps1 -Caches failed.';
-      if (page === 'engine') render();
+      if (page === 'system') render();
       shoot();
       break;
     case 'cachesEmptied': {
@@ -2084,12 +2194,16 @@ function onMessage(m) {
       updRun.lines = Array.isArray(m.lines) ? m.lines : updRun.lines;
       if (page === 'updates' || page === 'home') render();
       break;
-    case 'updateDone':
+    case 'updateDone': {
+      const engine = !!(updRun && updRun.engine) || !!m.engine;
       updRun = null;
-      updDone = { code: m.code, lines: Array.isArray(m.lines) ? m.lines : [] };
-      if (m.code !== 0) { upd = null; checkUpdates(); }
+      updDone = { code: m.code, lines: Array.isArray(m.lines) ? m.lines : [], engine };
+      if (engine) {
+        if (m.code === 0) { updDone = null; toast('The engine is ready.'); planWanted = true; askFacts(); }
+      } else if (m.code !== 0) { upd = null; checkUpdates(); }
       render();
       break;
+    }
     case 'started':
       run = { preload: !!m.preload, log: m.log, since: Date.now(), progress: null, cachesDone: false };
       stopArmed = false;
