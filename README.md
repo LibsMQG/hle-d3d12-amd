@@ -75,8 +75,11 @@ is not signed with a paid certificate. The checks below are how you can tell it 
 - **What it changes.** Its own folder (`%LOCALAPPDATA%\Programs\hle-d3d12-amd`), its settings, caches and logs
   (`%LOCALAPPDATA%\hle`), the desktop shortcut. No administrator rights, no service, nothing that starts with
   Windows. To remove it: delete those two folders and the shortcut.
-- **The source.** Everything in the release is built from this repository: `cargo build --locked --release`
-  here and in `launcher`, then `scripts/make-release.ps1` (see Build). The release notes name the commit.
+- **The source.** Everything in the release is built from this repository by `scripts/make-release.ps1`
+  (`cargo build --locked --release` here and in `launcher`, with the builder's folders taken out of the exes;
+  see Build). One thing is not in it: the launcher's icon, an `.ico` the builder keeps on their own PC
+  (`HLE_LAUNCHER_ICON` or `%LOCALAPPDATA%\hle\icon.ico`) that the build puts inside the exe. The release notes
+  name the commit.
 
 ## Build
 
