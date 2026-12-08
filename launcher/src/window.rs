@@ -124,6 +124,7 @@ static MEMORY: Mutex<Job> = Mutex::new(Job::IDLE);
 static CACHES: Mutex<Job> = Mutex::new(Job::IDLE);
 static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
 static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
+static SETUP_FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
 /// What runs once at a time, and keeps Start back while it runs.
 static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, getting: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
@@ -164,6 +165,9 @@ enum Later {
     Pick { key: String, current: String },
     /// The desktop shortcut.
     Shortcut,
+    /// Installed (the setup): the desktop shortcut to the copy's launcher, that launcher started, this
+    /// window closed.
+    Installed { dir: PathBuf },
 }
 
 thread_local! {
@@ -476,6 +480,7 @@ fn do_later(hwnd: HWND) {
                 }
             }
             Later::Shortcut => send(shortcut()),
+            Later::Installed { dir } => installed(&dir),
         }
     }
 }
@@ -676,6 +681,14 @@ fn on_message(text: &str) {
             }
         }
         "updateNow" => update_now(),
+        // The setup (this exe opened by itself, outside a copy).
+        "setupFacts" => {
+            if paths().repo.is_none() && args().shot.is_none() {
+                run_job(&SETUP_FACTS, setup_facts_now);
+            }
+        }
+        "setupInstall" => setup_install(),
+        "setupOpen" => later(Later::Installed { dir: setup_dir() }),
         "ffx" => get_ffx(),
         "get" => get_thing(rest.trim()),
         "pagefile" => set_pagefile(rest),
@@ -729,7 +742,7 @@ fn hello() {
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"setup":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
@@ -738,7 +751,151 @@ fn hello() {
         json_str(env!("CARGO_PKG_VERSION")),
         json_str(COMMIT),
         shortcut_there().as_deref().map_or("null".to_string(), json_path),
+        if p.repo.is_none() {
+            let dir = setup_dir();
+            format!(r#"{{"dir":{},"installed":{}}}"#, json_path(&dir), dir.join("release.json").is_file())
+        } else {
+            "null".to_string()
+        },
     ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The setup: this exe opened by itself (no scripts\launcher.ps1 above it, as the release's
+// hle-d3d12-amd-setup.exe is): it installs the newest ready-made copy into its folder, makes the desktop
+// shortcut, and opens that copy's launcher, which gets the rest by itself.
+
+/// What the setup runs (`setup.ps1`, written to `%LOCALAPPDATA%\hle` first).
+const SETUP_SCRIPT: &str = include_str!("setup.ps1");
+
+/// Where the setup installs: `%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights needed).
+/// `HLE_SETUP_DIR` names another folder, for a test (and then no desktop shortcut is made).
+fn setup_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("HLE_SETUP_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    local.join("Programs").join("hle-d3d12-amd")
+}
+
+/// The setup script written where it runs from, with a BOM (Windows PowerShell reads the file so).
+fn setup_script() -> std::result::Result<PathBuf, String> {
+    let kept = paths().logs.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    let _ = fs::create_dir_all(&kept);
+    let file = kept.join("setup.ps1");
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(SETUP_SCRIPT.as_bytes());
+    fs::write(&file, bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+    Ok(file)
+}
+
+fn setup_command(script: &Path) -> Command {
+    let mut c = Command::new("powershell.exe");
+    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// The newest release and this program's own SHA-256 (`setup.ps1 -Facts`).
+fn setup_facts_now() -> String {
+    let failed = |t: &str| format!(r#"{{"kind":"setupFacts","facts":null,"text":{}}}"#, json_str(t));
+    let script = match setup_script() {
+        Ok(s) => s,
+        Err(e) => return failed(&e),
+    };
+    let out = temp_file("setup-facts", "json");
+    let _ = fs::remove_file(&out);
+    let me = std::env::current_exe().unwrap_or_default();
+    let status = setup_command(&script).arg("-Facts").arg("-Self").arg(&me).arg("-Log").arg(&out).status();
+    let raw = fs::read_to_string(&out);
+    let _ = fs::remove_file(&out);
+    match (status, raw) {
+        (Ok(s), Ok(raw)) if s.success() => match json_object(&raw) {
+            Some(j) => format!(r#"{{"kind":"setupFacts","facts":{j}}}"#),
+            None => failed("setup.ps1 wrote something that is not its JSON."),
+        },
+        (Ok(s), _) => failed(&format!("setup.ps1 ended with {s}.")),
+        (Err(e), _) => failed(&format!("powershell.exe did not start: {e}")),
+    }
+}
+
+/// Install: `setup.ps1 -Install -To <setup_dir>`, its progress sent as it changes (as Update now).
+fn setup_install() {
+    if paths().repo.is_some() {
+        return;
+    }
+    {
+        let mut b = lock(&BUSY);
+        if b.updating {
+            return;
+        }
+        b.updating = true;
+    }
+    let script = match setup_script() {
+        Ok(s) => s,
+        Err(e) => {
+            lock(&BUSY).updating = false;
+            return send(error(&e));
+        }
+    };
+    let dir = setup_dir();
+    let state = temp_file("setup-state", "json");
+    let lines = temp_file("setup-lines", "txt");
+    let _ = fs::remove_file(&state);
+    let _ = fs::remove_file(&lines);
+    let child = setup_command(&script).arg("-Install").arg("-To").arg(&dir).arg("-State").arg(&state).arg("-Log").arg(&lines).spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            lock(&BUSY).updating = false;
+            return send(error(&format!("powershell.exe did not start: {e}")));
+        }
+    };
+    send(r#"{"kind":"updateStarted"}"#.to_string());
+    thread::spawn(move || {
+        let mut said = (None, 0u64);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Ok(s),
+                Err(e) => break Err(e),
+                Ok(None) => {}
+            }
+            let seen = (fs::metadata(&state).and_then(|m| m.modified()).ok(), fs::metadata(&lines).map(|m| m.len()).unwrap_or(0));
+            if seen != said {
+                said = seen;
+                let j = fs::read_to_string(&state).ok();
+                let j = j.as_deref().and_then(json_object).unwrap_or("null");
+                send(format!(r#"{{"kind":"updateProgress","state":{j},"lines":{}}}"#, json_lines(&read_tail(&lines, UPDATE_LINES))));
+            }
+            thread::sleep(UPDATE_EVERY);
+        };
+        let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        let tail = read_tail(&lines, 60);
+        let _ = fs::remove_file(&state);
+        let _ = fs::remove_file(&lines);
+        lock(&BUSY).updating = false;
+        send(format!(r#"{{"kind":"updateDone","code":{code},"lines":{}}}"#, json_lines(&tail)));
+        if code == 0 {
+            later(Later::Installed { dir });
+        }
+    });
+}
+
+/// Installed: the desktop shortcut to the copy's launcher (made again: it is the new copy's), that
+/// launcher started, this window closed.
+fn installed(dir: &Path) {
+    let exe = dir.join("target").join("release").join("hle-launcher.exe");
+    if !exe.is_file() {
+        return send(error(&format!("{} is not there: install again.", exe.display())));
+    }
+    let test = std::env::var_os("HLE_SETUP_DIR").is_some_and(|d| !d.is_empty());
+    if let (false, Some(desktop)) = (test, desktop()) {
+        let _ = write_shortcut(&desktop.join(SHORTCUT), &exe, dir, "");
+    }
+    match Command::new(&exe).current_dir(dir).spawn() {
+        Ok(_) => post(WM_CLOSE),
+        Err(e) => send(error(&format!("Installed, but {} did not start ({e}): open it from the desktop shortcut.", exe.display()))),
+    }
 }
 
 /// The newest `run-*.log` in the logs folder.

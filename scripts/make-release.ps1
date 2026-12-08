@@ -2,7 +2,9 @@
 # in one zip, and hle-release.json that says its version, its size and SHA-256 and what is new. Both go to
 # the repository's GitHub release ("latest"): the launcher of a ready-made copy reads hle-release.json from
 # https://github.com/LibsMQG/hle-d3d12-amd/releases/latest/download/ and updates itself from the zip, with
-# no Git and no Rust on the player's PC.
+# no Git and no Rust on the player's PC. hle-d3d12-amd-setup.exe is the launcher itself: opened on its own,
+# outside a copy, it installs the newest release (checked by its SHA-256) and opens it. SHA256SUMS.txt lists
+# the SHA-256 of the zip and of the setup, for whoever wants to check them by hand (Get-FileHash).
 #
 #   powershell -File scripts\make-release.ps1 [-Out <folder>] [-Version <name>]
 #
@@ -70,7 +72,12 @@ $manifest = [ordered]@{
     changes = @($changes | ForEach-Object { [ordered]@{ head = $_.head; items = @($_.items) } })
 }
 [IO.File]::WriteAllText((Join-Path $Out 'hle-release.json'), ($manifest | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+# The setup (the launcher, opened on its own) and the SHA-256 of what is uploaded.
+$setup = Join-Path $Out 'hle-d3d12-amd-setup.exe'
+Copy-Item -LiteralPath (Join-Path $repo 'target\release\hle-launcher.exe') -Destination $setup -Force
+$sums = foreach ($f in @($zip, $setup)) { "$((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant())  $(Split-Path $f -Leaf)" }
+[IO.File]::WriteAllText((Join-Path $Out 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
 Write-Host "Release $Version in $Out"
 Write-Host "  $zipName  $([math]::Round($manifest.bytes / 1MB, 1)) MB, $($list.Count) files, SHA-256 $($manifest.sha256)"
-Write-Host '  hle-release.json'
-Write-Host 'Upload both to a GitHub release of LibsMQG/hle-d3d12-amd marked latest (only with the maintainer''s word).'
+Write-Host '  hle-release.json, hle-d3d12-amd-setup.exe, SHA256SUMS.txt'
+Write-Host 'Upload all four to a GitHub release of LibsMQG/hle-d3d12-amd marked latest (only with the maintainer''s word).'

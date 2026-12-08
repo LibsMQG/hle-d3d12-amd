@@ -23,6 +23,26 @@ keeps its license notice in the file it is in.
 
 This project's own changes were made with [Claude Code](https://claude.com/claude-code).
 
+## Install (no Git, no Rust)
+
+From the [latest release](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest), run
+`hle-d3d12-amd-setup.exe`. It is the start window itself, opened on its own: it shows the newest release,
+its size and SHA-256, and its own SHA-256; on **Install** it downloads the release's zip, checks its size and
+SHA-256 against the ones the release publishes (a zip that differs is thrown away), unpacks it into
+`%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights), makes the desktop shortcut and opens the
+start window. There you point it at your copy of the title if it does not find it; what a start needs from
+elsewhere (the Agility SDK, AMD's FSR files, the Visual C++ runtime) it gets with one click, each checked
+(size, hash, signature) before it is put in place. Later updates come from the start window the same way.
+
+To check the files by hand, compare with `SHA256SUMS.txt` of the release:
+
+```powershell
+Get-FileHash .\hle-d3d12-amd-setup.exe
+```
+
+The program is not signed with a paid certificate, so Windows may say its publisher is unknown. Its source
+is this repository; `scripts\make-release.ps1` makes the release from a build of it.
+
 ## Build
 
 Rust from `rust-toolchain.toml` (run cargo inside this folder), Windows 10/11, the Windows SDK.

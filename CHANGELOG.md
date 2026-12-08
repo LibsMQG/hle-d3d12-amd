@@ -14,3 +14,6 @@ updates has not got yet. Each version is a `## ` line (date and name) with `- ` 
   builds itself, with a progress bar; if a step fails, the version you had stays.
 - In game, F10 menu: Quit game, the normal way out (the game saves as on the console).
 - Log file is off by default; turn it on before a start you want to report.
+- Ready-made releases: hle-d3d12-amd-setup.exe installs the newest one with no Git and no Rust (checked by
+  its SHA-256, no administrator rights), and the launcher of such a copy updates itself from the next ones.
+- One click gets the Agility SDK and the Visual C++ runtime, each checked before it is put in place.
