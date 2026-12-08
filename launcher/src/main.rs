@@ -36,10 +36,13 @@ const PAGE: &str = include_str!("ui/index.html");
 const SPEC: &str = include_str!("ui/spec.json");
 /// Where the page takes the choices.
 const SPEC_MARK: &str = "/*SPEC*/null";
+/// The window's words in Italian (LauncherLanguage=it), and where the page takes them.
+const LANG_IT: &str = include_str!("ui/lang-it.json");
+const LANG_IT_MARK: &str = "/*LANG_IT*/null";
 
-/// The page with the choices in it.
+/// The page with the choices and the Italian words in it.
 fn page() -> String {
-    PAGE.replacen(SPEC_MARK, SPEC.trim(), 1)
+    PAGE.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1)
 }
 
 /// What the program was started with.
@@ -359,8 +362,12 @@ mod tests {
     #[test]
     fn the_page_takes_the_choices() {
         assert_eq!(PAGE.matches(SPEC_MARK).count(), 1);
+        assert_eq!(PAGE.matches(LANG_IT_MARK).count(), 1);
         let p = page();
         assert!(!p.contains(SPEC_MARK));
+        assert!(!p.contains(LANG_IT_MARK));
+        assert!(!LANG_IT.to_ascii_lowercase().contains("</script"));
+        assert!(LANG_IT.trim().starts_with('{'));
         // The choices go inside a <script>: nothing in them may close it.
         assert!(!SPEC.to_ascii_lowercase().contains("</script"));
         assert!(SPEC.trim().starts_with("{\"options\":"));

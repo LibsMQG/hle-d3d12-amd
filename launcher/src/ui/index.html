@@ -201,6 +201,22 @@ select:hover,select:focus{border-color:#4A5262}
 'use strict';
 // The choices, built into the exe from `scripts\launcher.ps1 -Spec` (apps/hle-launcher/src/ui/spec.json).
 const SPEC = /*SPEC*/null;
+// The window's words in Italian (LauncherLanguage=it; English is the default and needs nothing), built
+// into the exe from lang-it.json: whole texts, a few patterns for those with a number or a name in
+// them, and each choice's first sentence. What has no translation stays in English.
+const IT = /*LANG_IT*/null;
+const IT_PATTERNS = IT ? IT.patterns.map(([r, to]) => [new RegExp(r), to]) : [];
+let LANG = 'en';
+function tr(t) {
+  if (LANG !== 'it' || !IT || typeof t !== 'string' || !t) return t;
+  if (Object.prototype.hasOwnProperty.call(IT.exact, t)) return IT.exact[t];
+  for (const [re, to] of IT_PATTERNS) if (re.test(t)) return t.replace(re, to);
+  return t;
+}
+function setLang(v) {
+  LANG = v === 'it' ? 'it' : 'en';
+  document.documentElement.lang = LANG;
+}
 
 // ---------------------------------------------------------------------------------------------
 // The exe: lines of text out (`what\n<data>`), JSON objects in.
@@ -317,11 +333,13 @@ const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idl
 const TABS = {
   home: { title: 'Home', icon: 'home' },
   graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'The screen, the picture and its smoothness: resolution, AMD FSR, frame rate, frame generation, Anti-Lag 2, HDR and the overlay.',
-    groups: [['Screen', ['Output', 'Window', 'Hdr']], ['Picture', ['Console', 'Fsr', '#render', '#ffx']],
-      ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag']], ['Overlay', ['Counter']]] },
+    groups: [['Screen', ['Output', 'Window', 'Stretch', 'Hdr', 'HdrMaxNits', 'HdrPaperWhite']],
+      ['Picture', ['Console', 'TextureDetail', 'Fsr', 'Sharpening', '#render', '#ffx', 'Exposure']],
+      ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag', 'NoTearing']], ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
   game: { title: 'Game', icon: 'game', reset: true, desc: 'Controller or mouse and keyboard, button icons, the languages and the intro videos.',
-    groups: [['Controls', ['Controls', 'Prompts']], ['Language', ['GameLanguage', 'Language']], ['Start of the game', ['SkipMovies']]] },
-  saves: { title: 'Saves', icon: 'save', desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
+    groups: [['Controls', ['Controls', 'Prompts']], ['Mouse', ['MouseSens', 'MouseInvertY']], ['PlayStation controller', ['DsTriggers', 'DsHaptics']],
+      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies']]] },
+  saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
   updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens, downloaded only when you say so. Uninstall is at the bottom.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: "This PC: the engine's build and preset, processor cores, the shaders and their caches, and the page file the game needs.",
     groups: [['Engine', ['#pc', 'Build', 'Preset', 'Cores', 'EmptyLists']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
@@ -343,6 +361,10 @@ const NAMES = {
   SkipMovies: 'Intro videos', Controls: 'Controls', Prompts: 'Button icons', Language: 'F10 menu language', GameLanguage: 'Game language',
   Mods: 'Mods', WarmPreset: 'Shader preparation', PipelineThreads: 'Preparation threads',
   Build: 'Engine build', Preset: 'Hardware preset', Cores: 'Processor cores', EmptyLists: 'Empty GPU work', FrameTimes: 'Frame time log',
+  Stretch: 'Fill a wider window', NoTearing: 'Tearing', HdrMaxNits: 'HDR: brightest highlights', HdrPaperWhite: 'HDR: menus and HUD',
+  Sharpening: 'Sharpening', TextureDetail: 'Texture detail', Exposure: 'Brightness at the start', HudScale: 'Radar size (ultrawide)',
+  HudPlacement: 'Radar placement (ultrawide)', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', DsTriggers: 'Adaptive triggers',
+  DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DataDir: 'Saves folder',
   More: 'Extra settings', Exe: 'Game executable', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's FSR files", LogFile: 'Keep a log of each start',
 };
 
@@ -364,6 +386,7 @@ function short(t) {
 function noteOf(k) {
   if (has(SPEC.tuning, k)) return SPEC.tuning[k].hint;
   if (k === 'WarmPreset') return "On this engine, while the title waits at its menu: every pipeline it asks for, with a panel at the top of its picture. The next starts load them from the cache.";
+  if (LANG === 'it' && IT && IT.notes[k]) return IT.notes[k];
   return cap(short(SPEC.help[k]));
 }
 
@@ -393,10 +416,11 @@ function h(tag, props, ...kids) {
       else if (k === 'style') e.style.cssText = v;
       else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
       else if (k === 'value') e.value = v;
+      else if (k === 'title' || k === 'placeholder' || k === 'aria-label') e.setAttribute(k, tr(String(v)));
       else e.setAttribute(k, v === true ? '' : v);
     }
   }
-  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c instanceof Node ? c : tr(String(c)));
   return e;
 }
 
@@ -458,6 +482,7 @@ function askFacts() {
 function setChoice(k, v) {
   if (S[k] === v) return;
   S[k] = v;
+  if (k === 'LauncherLanguage') setLang(v);
   if (PLAN_KEYS.has(k)) planWanted = true;
   changed();
 }
@@ -493,7 +518,7 @@ function setExpert(on) {
 
 function toast(text) {
   const box = document.getElementById('toast');
-  const t = h('div', { class: 'toast', role: 'alert' }, h('div', { style: 'flex:1;min-width:0' }, text),
+  const t = h('div', { class: 'toast', role: 'alert' }, h('div', { style: 'flex:1;min-width:0' }, tr(text)),
     h('button', { class: 'x', 'aria-label': 'Close', onclick: () => t.remove() }, '✕'));
   box.append(t);
   setTimeout(() => t.remove(), 8000);
@@ -657,7 +682,7 @@ function warnAction(w, i) {
     return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: anyGetting() || !!run, onclick: () => getThing(what) },
       g && g.busy ? 'Getting it…' : 'Get it');
   }
-  if (/^Not built/.test(w)) {
+  if (/^Not built/.test(w) && S.Build !== 'diag') {
     return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!updRun || !!run, onclick: buildEngine },
       updRun && updRun.engine ? 'Building…' : init && init.readyMade ? 'Repair' : 'Build now');
   }
@@ -691,11 +716,18 @@ function getThing(what) {
 // The four choices changed most, on Home; the others on their tabs.
 const QUICK = [['Resolution', 'Output'], ['Frame rate', 'FrameRate'], ['Upscaling', 'Fsr'], ['Controls', 'Controls']];
 
-// The choices of a tab set away from their first (recommended) option.
+// Rows that count only with another choice: HDR's with HDR on, the radar's at an ultrawide size.
+function rowShown(k) {
+  if (k === 'HdrMaxNits' || k === 'HdrPaperWhite') return S.Hdr === 'on';
+  if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
+  return true;
+}
+
+// The choices of a tab set away from their first (recommended) option (the window's language is not one).
 function changedOn(p, skip) {
   const out = [];
   for (const [, keys] of TABS[p].groups || []) {
-    for (const k of keys) if (has(SPEC.options, k) && !(skip || []).includes(k) && offered(k)[0] && S[k] !== offered(k)[0][0]) out.push(k);
+    for (const k of keys) if (has(SPEC.options, k) && k !== 'LauncherLanguage' && rowShown(k) && !(skip || []).includes(k) && offered(k)[0] && S[k] !== offered(k)[0][0]) out.push(k);
   }
   return out;
 }
@@ -753,11 +785,33 @@ function renderHome() {
   // there is one; the shaders while a start runs; else the last start.
   const e = facts && facts.exe;
   const gameOk = e && e.path && e.level === 'ok' && !factsAsked;
-  const right = [gameOk ? null : gameCard(), updateTile(), run ? preloadCard() : lastCard()];
+  const right = [gameOk ? null : gameCard(), updateTile(), continueCard(), run ? preloadCard() : lastCard()];
   return h('div', { class: 'home' }, hero,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
       h('div', { class: 'col right' }, right)),
     bottom());
+}
+
+// Where you left off: the newest save of the folder the next start uses; or, when that folder has
+// none and another has, the way to them (the Saves tab).
+function continueCard() {
+  const sv = saves;
+  if (!sv || !sv.mine) return null;
+  const list = Array.isArray(sv.mine.saves) ? sv.mine.saves : [];
+  const tile = (color, title, sub, btn) => h('div', { class: 'card tile', id: 'continue-home', style: 'flex:none' + (color === 'warn' ? ';border-color:#4A3218' : '') },
+    h('div', { class: 'round', style: 'background:#1A1F27;color:var(--' + (color === 'warn' ? 'warn' : 'ok') + ')' }, icon('save')),
+    h('div', { class: 'body' }, h('div', { class: 'title' }, title),
+      h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: sub }, sub)),
+    btn);
+  const toSaves = h('button', { class: 'ghost small', id: 'continue-saves', onclick: () => go('saves') }, 'Saves');
+  if (list.length) {
+    const l = latest(list);
+    const top = l.auto && (!l.hand || l.auto.when >= l.hand.when) ? l.auto : l.hand;
+    return tile('ok', 'Continue: ' + saveName(top), dateText(top.when) + ' · ' + (top.auto ? 'Autosave' : slotText(top)), toSaves);
+  }
+  const elsewhere = Array.isArray(sv.others) && sv.others.some(o => Array.isArray(o.saves) && o.saves.length);
+  if (elsewhere) return tile('warn', 'Your saves are in another folder', 'The next start uses ' + folderName(sv.mine.data, sv) + ', which has none.', toSaves);
+  return null;
 }
 
 // The engine built (a copy from the source) or put back (a ready-made copy) here, with its progress
@@ -1250,7 +1304,11 @@ function renderSetup() {
 // A tab of settings
 function renderTab(p) {
   if (p === 'updates') return tabFrame(p, null, renderUpdates(), false);
-  if (p === 'saves') return tabFrame(p, null, renderSaves(), false);
+  if (p === 'saves') {
+    const body = renderSaves();
+    body.append(h('section', null, h('h2', { class: 'lbl' }, 'Before each start'), h('div', { class: 'card' }, row('AutoBackup', false))));
+    return tabFrame(p, null, body, false);
+  }
   const t = TABS[p];
   const q = query.trim().toLowerCase();
   const groups = [];
@@ -1259,6 +1317,7 @@ function renderTab(p) {
     for (const k of keys) {
       // Shader preparation is a choice only when there is more than one way.
       if (k === 'WarmPreset' && Object.keys(SPEC.warmPresets).length < 2) continue;
+      if (!rowShown(k)) continue;
       if (q && !matches(k, q)) continue;
       rows.push(row(k, false));
     }
@@ -1348,7 +1407,7 @@ function defaultLine(k) {
   const opts = offered(k);
   const first = opts[0];
   if (!first || S[k] === first[0]) return null;
-  return h('div', { class: 'note', style: 'margin-top:4px' }, 'Default: ' + optLabel(k, first) + ' ',
+  return h('div', { class: 'note', style: 'margin-top:4px' }, 'Default: ' + tr(optLabel(k, first)) + ' ',
     h('button', { class: 'more', id: 'reset-' + k, onclick: () => setChoice(k, first[0]) }, 'Reset'));
 }
 
@@ -1546,9 +1605,23 @@ let saves = null;         // the last `saves`
 let savesAsked = false;
 let savesBusy = false;    // Back up now or Copy into mine under way
 
+// More as the exe reads it for the saves: with DataDir last, so it wins.
+function moreForSaves() {
+  return (S.More || '') + (S.DataDir ? ';HLE_DATA_DIR=' + S.DataDir : '');
+}
+
+// An old choices file kept the saves folder in More (HLE_DATA_DIR=...): moved to DataDir.
+function dataFromMore() {
+  const m = /(?:^|;)\s*HLE_DATA_DIR\s*=\s*([^;]*)/i.exec(S.More || '');
+  if (!m) return false;
+  if (!S.DataDir) S.DataDir = m[1].trim().replace(/^["']|["']$/g, '');
+  S.More = moreWithData('');
+  return true;
+}
+
 function askSaves() {
   savesAsked = true;
-  post('saves\n' + (S.More || '') + '\n' + (S.Config || ''));
+  post('saves\n' + moreForSaves() + '\n' + (S.Config || ''));
   render();
 }
 
@@ -1596,7 +1669,8 @@ function latest(list) {
 function dateText(secs) {
   if (!secs) return '-';
   const d = new Date(secs * 1000);
-  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const months = LANG === 'it' ? ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'] : MONTHS;
+  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()} ·${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 // The saves of a folder, one line each, like the game's own list: the name, its date and time beside
@@ -1627,7 +1701,7 @@ function renderSaves() {
   const notWhile = run ? 'Not while the game runs' : null;
   const mineName = folderName(m.data, sv);
   const mineIn = mineName.replace(/^This /, 'this ');  // in the middle of a sentence
-  const useFolder = o => { S.More = moreWithData(o.data); changed(); askSaves(); };
+  const useFolder = o => { S.DataDir = o.data; S.More = moreWithData(''); changed(); askSaves(); };
   const copyIn = o => ask(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first, so nothing is lost.`, 'Copy them', 'Not now',
     () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); });
   const count = n => `${n} save${n === 1 ? '' : 's'}`;
@@ -1676,7 +1750,7 @@ function renderSaves() {
         restoreButton(),
         h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, 'Open the folder'),
         /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
-          onclick: () => { S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
+          onclick: () => { S.DataDir = ''; S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
       lastLine());
   const said = sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null;
@@ -1963,6 +2037,8 @@ function report() {
   // Choices no tab shows.
   const placed = new Set();
   for (const t of Object.values(TABS)) for (const [, keys] of t.groups || []) for (const k of keys) placed.add(k.replace(/\*$/, ''));
+  // The Saves tab's own: the backup before each start, and the folder its Play with these picks.
+  for (const k of TABS.saves.keys) placed.add(k);
   const lost = ORDER.filter(k => !placed.has(k));
   if (lost.length) lines.push('not on any tab: ' + lost.join(', '));
   const head = `page=${page} expert=${expert} size=${W}x${H} facts=${facts ? 'ok' : factsError ? 'failed: ' + factsError : 'none'}`
@@ -2010,6 +2086,8 @@ function onMessage(m) {
         if (!m.shot) post('save\n' + serialize());
       } else {
         S = parseChoices(m.settings);
+        setLang(S.LauncherLanguage);
+        if (dataFromMore() && !m.shot) post('save\n' + serialize());
       }
       if (m.running) run = { preload: false, since: Date.now(), progress: null, cachesDone: true };
       if (m.last) last = m.last;
@@ -2022,6 +2100,8 @@ function onMessage(m) {
         askMemory();
         // Updates: checked once at the opening (no account; nothing changes until Update now).
         if (!m.shot) checkUpdates();
+        // Home's Continue: the saves of the folder in use (the Saves tab asks again when shown).
+        if (!m.shot || page === 'home') askSaves();
         if (page === 'system') askCaches();
         if (page === 'saves') askSaves();
         if (page === 'diagnostics') pollOutput(true);
@@ -2044,7 +2124,8 @@ function onMessage(m) {
       // A resolution this screen does not offer is left at the default, as launcher.ps1 does.
       if (facts && Array.isArray(facts.output) && !facts.output.some(o => o[0] === S.Output)) S.Output = SPEC.options.Output[0][0];
       if (planWanted && canPlan() && !planBusy) { planWanted = false; askPlan(); }
-      if (facts && !facts.built && init && init.repo && !init.shot && !run && !updRun && !engineAuto) { engineAuto = true; buildEngine(); }
+      // By itself only for the release build (what -EngineOnly makes); the diagnostic one is built by hand.
+      if (facts && !facts.built && S.Build !== 'diag' && init && init.repo && !init.shot && !run && !updRun && !engineAuto) { engineAuto = true; buildEngine(); }
       render();
       shoot();
       break;
@@ -2168,7 +2249,8 @@ function onMessage(m) {
       saves = m;
       savesAsked = false;
       savesBusy = false;
-      if (page === 'saves') render();
+      if (page === 'saves' || page === 'home') render();
+      shoot();
       break;
     case 'setupDir':
       if (init) { init.setup = m.setup; render(); }

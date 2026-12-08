@@ -1229,6 +1229,65 @@ fn config_file(picked: &str) -> Option<PathBuf> {
     paths().repo.as_ref().map(|r| r.join("hle.toml")).filter(|f| f.is_file())
 }
 
+/// The title's folder in a data folder: eight hex digits, with saves in it.
+fn title_in(data: &Path) -> Option<String> {
+    fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .find(|n| n.len() == 8 && n.bytes().all(|b| b.is_ascii_hexdigit()) && data.join(n).join("saves").is_dir())
+}
+
+/// A choice of the choices file (`Key=value`, the name without regard to case), trimmed; "" if none.
+fn choice(settings: &str, key: &str) -> String {
+    settings
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim().to_string())
+        .next_back()
+        .unwrap_or_default()
+}
+
+/// How many automatic backups are kept (the newest; those made with Back up now are never removed).
+const AUTO_BACKUPS: usize = 5;
+
+/// The backup before a start (AutoBackup, on unless "off"): the saves of the folder the start will
+/// use copied to `save-backups\<when>-auto`, then the automatic ones past the newest five removed.
+/// Nothing when there are no saves yet; why not, when it failed (the start goes on either way).
+fn auto_backup(settings: &str) -> Option<String> {
+    if choice(settings, "AutoBackup").eq_ignore_ascii_case("off") {
+        return None;
+    }
+    let mut more = choice(settings, "More");
+    let dir = choice(settings, "DataDir");
+    if !dir.is_empty() {
+        more = format!("{more};HLE_DATA_DIR={dir}");
+    }
+    let local = local_dir();
+    let (data, _) = crate::saves::data_dir(&more, config_file(&choice(settings, "Config")).as_deref(), &local);
+    let title = title_in(&data)?;
+    let backups = crate::saves::backups(&local);
+    if let Err(e) = crate::saves::back_up(&data, &title, &backups, &format!("{}-auto", local_time(true))) {
+        return Some(format!("The backup before the start did not work ({e}); the game starts anyway."));
+    }
+    let mut autos: Vec<String> = fs::read_dir(&backups)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| n.len() == 20 && n.ends_with("-auto"))
+        .collect();
+    // The name is the time: the oldest sort first.
+    autos.sort();
+    let extra = autos.len().saturating_sub(AUTO_BACKUPS);
+    for n in &autos[..extra] {
+        let _ = fs::remove_dir_all(backups.join(n));
+    }
+    None
+}
+
 /// The list, made on a thread (the search of the other folders takes a moment); `said` goes with it
 /// (how a backup or a copy went).
 fn saves_job(more: String, config: String, said: Option<(String, &'static str)>) {
@@ -1247,12 +1306,7 @@ fn saves_job(more: String, config: String, said: Option<(String, &'static str)>)
         }
         let until = Instant::now() + Duration::from_secs(8);
         let others = crate::saves::find_all(&known, &roots, until, &data);
-        let title = fs::read_dir(&data)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().map(String::from))
-            .find(|n| n.len() == 8 && n.bytes().all(|b| b.is_ascii_hexdigit()) && data.join(n).join("saves").is_dir())
+        let title = title_in(&data)
             .or_else(|| others.first().map(|p| p.title.clone()))
             .unwrap_or_default();
         let mine = crate::saves::read_place(&data, &title);
@@ -1875,6 +1929,9 @@ fn start(preload: bool) {
         let _ = fs::remove_file(old);
     }
     let settings = fs::read_to_string(&p.settings).unwrap_or_default();
+    if !preload && let Some(why) = auto_backup(&settings) {
+        send(error(&why));
+    }
     let stamp = local_time(true);
     let me = std::process::id();
     let temp = std::env::temp_dir();

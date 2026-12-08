@@ -125,6 +125,24 @@ $options = [ordered]@{
     EmptyLists      = @(@('skip', 'Skip them (faster)'), @('send', 'Send them'))
     FrameTimes      = @(@('off', 'Off'), @('on', 'On'))
     LogFile         = @(@('off', 'Off'), @('on', 'On'))
+    # Engine settings that were only in More, now choices of their own (docs/environment-variables.md).
+    Stretch         = @(@('off', 'Keep its shape (black bars)'), @('on', 'Fill the window'))
+    NoTearing       = @(@('off', 'Allowed (lowest latency)'), @('on', 'No tearing'))
+    HdrMaxNits      = @(@('auto', "The screen's own"), @('400', '400 nits'), @('600', '600 nits'), @('800', '800 nits'), @('1000', '1000 nits'),
+        @('1500', '1500 nits'), @('2000', '2000 nits'), @('4000', '4000 nits'))
+    HdrPaperWhite   = @(@('auto', '150 nits (default)'), @('100', '100 nits'), @('200', '200 nits'), @('250', '250 nits'), @('300', '300 nits'), @('400', '400 nits'))
+    Sharpening      = @(@('off', 'Off'), @('0.25', 'Light'), @('0.5', 'Medium'), @('0.75', 'Strong'), @('1', 'Strongest'))
+    TextureDetail   = @(@('full', 'Full'), @('1', 'One level lower'), @('2', 'Two levels lower'))
+    Exposure        = @(@('0', 'Normal'), @('-1', 'Darker (-1)'), @('-0.5', 'A little darker (-0.5)'), @('0.5', 'A little brighter (+0.5)'), @('1', 'Brighter (+1)'))
+    HudScale        = @(@('100%', '100 %'), @('50%', '50 %'), @('75%', '75 %'), @('125%', '125 %'), @('150%', '150 %'))
+    HudPlacement    = @(@('centered', 'Centered'), @('edges', 'At the screen edges'))
+    MouseSens       = @(@('1.0', 'Normal (1.0)'), @('0.5', '0.5'), @('0.75', '0.75'), @('1.25', '1.25'), @('1.5', '1.5'), @('2.0', '2.0'))
+    MouseInvertY    = @(@('off', 'Off'), @('on', 'Inverted'))
+    DsTriggers      = @(@('auto', 'Automatic (with a PlayStation pad)'), @('on', 'On'), @('off', 'Off'))
+    DsHaptics       = @(@('auto', 'Automatic (with a PlayStation pad)'), @('on', 'On'), @('off', 'Off'))
+    # The window's own: its language, and a backup of the saves before each start (the last 5 kept).
+    LauncherLanguage = @(@('en', 'English'), @('it', 'Italiano'))
+    AutoBackup      = @(@('on', 'On (keeps the last 5)'), @('off', 'Off'))
 }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
@@ -143,7 +161,7 @@ $warmPresets = [ordered]@{
 # The earlier engine's preload names, read as this one.
 $renamedPresets = @{ played = 'menu'; likely = 'menu'; most = 'menu'; all = 'menu'; base = 'menu'; near5 = 'menu'; near20 = 'menu'; around = 'menu'; complete = 'menu'; none = 'menu'; off = 'menu' }
 # Kept as text: a path, or nothing for the one found by itself.
-$texts = @('Exe', 'Config', 'FidelityFX', 'More')
+$texts = @('Exe', 'Config', 'FidelityFX', 'More', 'DataDir')
 # What each choice does, shown under its name: the first sentence says what changes in the game, the next
 # ones what is recommended and the details (docs/environment-variables.md has every setting).
 $help = @{
@@ -172,6 +190,22 @@ $help = @{
     EmptyLists      = "Leaves out GPU command lists that hold no work (HLE_SKIP_EMPTY_LISTS): about 190 a frame, measured +6.5 % average fps on an RX 7900 XTX. Recommended: Skip them. Also a row of the F10 menu; off with HLE_D3D12_DRED."
     FrameTimes      = "Writes the time between frames, one line per frame, to a file beside the start's log (HLE_FRAMETIMES): for measuring 1 % lows and frame pacing. Recommended: Off unless you are measuring."
     LogFile         = "Keeps each start's output in $logs, one file per start: what you send when reporting a problem. Recommended: Off; turn it on before a start you want to report."
+    Stretch         = 'How the picture fills a window that is not 16:9: kept in its shape with black bars, or stretched to fill it (HLE_STRETCH).'
+    NoTearing       = 'Turns off tearing: no torn band across the picture, a little more latency. Leave it allowed with a variable refresh rate (FreeSync) screen (HLE_NO_TEARING).'
+    HdrMaxNits      = "The brightest the screen shows, told to the game in HDR. The screen's own value is read from it; set it by hand when highlights look flat or clipped (HLE_HDR_MAX_NITS)."
+    HdrPaperWhite   = 'How bright the menus and the HUD are in HDR, in nits (HLE_HDR_PAPER_WHITE).'
+    Sharpening      = "Sharpens the upscaled picture with FSR's own sharpening; nothing with the game's own upscaler (HLE_SHARPENING)."
+    TextureDetail   = 'Textures one or two levels coarser at every distance, for a graphics card whose memory fills up. Recommended: Full (HLE_TEXTURE_DETAIL).'
+    Exposure        = 'How bright the game starts; the F10 menu changes it while you play (HLE_EXPOSURE).'
+    HudScale        = 'Experimental, ultrawide only: the size of the radar, anchored at the bottom left (HLE_HUD_SCALE).'
+    HudPlacement    = 'Experimental, ultrawide only: the radar at the center 16:9 area or at the edges of the screen (HLE_HUD_PLACEMENT).'
+    MouseSens       = 'How fast the camera turns with the mouse (HLE_MOUSE_SENS; controls.ini can set it too).'
+    MouseInvertY    = 'Moving the mouse up looks down (HLE_MOUSE_INVERT_Y).'
+    DsTriggers      = "A PlayStation pad's adaptive triggers, as the game uses them on PS5: resistance, the throttle notch (HLE_DS_TRIGGERS). Automatic turns them on when one is connected; also in F10."
+    DsHaptics       = "A PlayStation pad's HD vibration, from the game's own vibration sounds, over USB (HLE_DS_HAPTICS). Automatic turns it on when one is connected; also in F10."
+    LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
+    AutoBackup      = "Before each Start, a copy of the saves in use goes to the backups (%LOCALAPPDATA%\hle\save-backups, its name ends in -auto); the last 5 are kept, the ones you make with Back up now are never removed."
+    DataDir         = "The folder the game keeps its saves and settings in (HLE_DATA_DIR). Empty: the one found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
     More            = 'Any other engine setting, as NAME=value;NAME=value (play.ps1 -More), applied over the ones above: docs/environment-variables.md lists them all.'
 }
 # The time of this start, for the files it names (frame times).
@@ -258,6 +292,12 @@ function Get-OutputOptions {
     $list = @(@('title', 'Game default (3840x2160)'),
         @('screen', $(if ($mode -ne 'title') { "Match this screen ($mode)" } else { 'Match this screen' })))
     foreach ($m in $wideSizes) { if ($m -ne '3840x2160') { $list += , @($m, $m) } }
+    $screen = Get-Screen
+    if ($screen) {
+        foreach ($u in @(@(3440, 1440, '3440x1440 (ultrawide 21:9)'), @(5120, 1440, '5120x1440 (super ultrawide 32:9)'))) {
+            if ($screen.W -ge $u[0] -and $screen.H -ge $u[1] -and $screen.W / $screen.H -ge 2.2) { $list += , @("$($u[0])x$($u[1])", $u[2]) }
+        }
+    }
     $list
 }
 
@@ -986,6 +1026,20 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.GameLanguage -ne 'auto') { $more.HLE_GAME_LANGUAGE = $S.GameLanguage }
     if ($S.Mods -eq 'off') { $more.HLE_NO_MODS = '1' }
     if ($S.FrameTimes -eq 'on') { $more.HLE_FRAMETIMES = Join-Path $logs "frametimes-$stamp.txt" }
+    if ($S.Stretch -eq 'on') { $more.HLE_STRETCH = '1' }
+    if ($S.NoTearing -eq 'on') { $more.HLE_NO_TEARING = '1' }
+    if ($S.Hdr -eq 'on' -and $S.HdrMaxNits -ne 'auto') { $more.HLE_HDR_MAX_NITS = $S.HdrMaxNits }
+    if ($S.Hdr -eq 'on' -and $S.HdrPaperWhite -ne 'auto') { $more.HLE_HDR_PAPER_WHITE = $S.HdrPaperWhite }
+    if ($S.Sharpening -ne 'off') { $more.HLE_SHARPENING = $S.Sharpening }
+    if ($S.TextureDetail -ne 'full') { $more.HLE_TEXTURE_DETAIL = $S.TextureDetail }
+    if ($S.Exposure -ne '0') { $more.HLE_EXPOSURE = $S.Exposure }
+    if ($S.HudScale -ne '100%') { $more.HLE_HUD_SCALE = $S.HudScale }
+    if ($S.HudPlacement -eq 'edges') { $more.HLE_HUD_PLACEMENT = 'screen edges' }
+    if ($S.MouseSens -ne '1.0') { $more.HLE_MOUSE_SENS = $S.MouseSens }
+    if ($S.MouseInvertY -eq 'on') { $more.HLE_MOUSE_INVERT_Y = '1' }
+    if ($S.DsTriggers -ne 'auto') { $more.HLE_DS_TRIGGERS = $(if ($S.DsTriggers -eq 'on') { '1' } else { '0' }) }
+    if ($S.DsHaptics -ne 'auto') { $more.HLE_DS_HAPTICS = $(if ($S.DsHaptics -eq 'on') { '1' } else { '0' }) }
+    if ($S.DataDir) { $more.HLE_DATA_DIR = $S.DataDir }
     foreach ($pair in ($S.More -split ';' | Where-Object { $_.Trim() })) {
         $k, $v = $pair -split '=', 2
         if ($null -ne $v -and $k.Trim()) { $more[$k.Trim()] = $v.Trim().Trim("'", '"') }
@@ -2000,10 +2054,17 @@ function Invoke-Update {
     # One build at a time on this PC: a .lock-build folder beside the copy while one builds (taken here
     # too, and given back however the build ends).
     $shared = Join-Path (Split-Path $repo -Parent) '.lock-build'
+    # A lock left by a launcher build whose process is gone (closed mid-build) is taken back.
+    $owner = Join-Path $shared 'owner'
+    if ((Test-Path -LiteralPath $owner) -and ([IO.File]::ReadAllText($owner) -match '^hle-launcher pid=(\d+) ') -and -not (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue)) {
+        & $say "A build lock left by a launcher build that ended without giving it back: taken back."
+        Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
+    }
     try {
         New-Item -ItemType Directory -Path $shared -ErrorAction Stop | Out-Null
         $lockTaken = $true
-        [IO.File]::WriteAllText((Join-Path $shared 'owner'), "hle-launcher build of $repo, $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))")
+        $script:lockToGiveBack = $shared
+        [IO.File]::WriteAllText($owner, "hle-launcher pid=$PID build of $repo, $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))")
     } catch { return (& $fail "another build is running on this PC ($shared): try again when it ends.") }
     $missing = @(Get-UpdateNeeds | Where-Object { -not $_.ok -and (-not $EngineOnly -or $_.name -notmatch '^(Git|This folder is a Git copy)') })
     foreach ($m in $missing) { & $say "Missing: $($m.name). $($m.fix)" }
@@ -2107,7 +2168,12 @@ if ($UpdateCheck) {
     exit 0
 }
 if ($Update) {
-    exit (@(Invoke-Update)[-1])
+    # The build lock is given back however the update ends (an error half-way included).
+    $script:lockToGiveBack = ''
+    $code = 1
+    try { $code = @(Invoke-Update)[-1] }
+    finally { if ($script:lockToGiveBack -and (Test-Path -LiteralPath $script:lockToGiveBack)) { Remove-Item -LiteralPath $script:lockToGiveBack -Recurse -Force -ErrorAction SilentlyContinue } }
+    exit $code
 }
 
 # The resolutions this screen allows (a kept one it does not is left at the default).
