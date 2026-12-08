@@ -1131,7 +1131,7 @@ function renderSetup() {
     h('ol', { style: 'margin:0;padding-left:20px;font-size:13px;line-height:20px;color:var(--soft)' },
       h('li', null, 'Reads the newest release of github.com/LibsMQG/hle-d3d12-amd (the source of everything in it is there).'),
       h('li', null, 'Downloads its zip and checks its size and SHA-256 against the ones the release publishes; a zip that differs is thrown away.'),
-      h('li', null, 'Unpacks it into ' + (s.dir || 'its folder') + '. Nothing else on this PC is changed.'),
+      h('li', null, 'Unpacks it into the folder shown below (Change folder… picks another one). Nothing else on this PC is changed.'),
       h('li', null, 'Makes the desktop shortcut and opens the launcher, which finds the game (or lets you pick its folder) and gets what a start needs by itself: the Agility SDK, AMD\'s FSR files, the Visual C++ runtime.')),
     h('div', { class: 'note' }, 'Later updates come the same way, from the launcher: checked, and the version you had kept if anything fails.'));
   const proof = h('div', { class: 'card pane' },
@@ -1153,7 +1153,14 @@ function renderSetup() {
     : updDone ? h('div', { style: 'display:flex;align-items:center;gap:10px' },
       h('div', { class: 'say', style: 'flex:1;color:' + (done ? 'var(--ok)' : 'var(--bad)') }, done ? 'Installed: opening the launcher…' : (updDone.lines || []).slice(-1)[0] || 'Not installed.'),
       h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'))
-    : h('div', { class: 'note' }, s.installed ? 'A copy is already in ' + s.dir + '.' : 'Into ' + (s.dir || '') + ', for this Windows user.');
+    : h('div', { style: 'display:flex;align-items:center;gap:10px;min-width:0' },
+      icon('files', 'width:16px;height:16px;opacity:.7;flex:none'),
+      h('div', { style: 'flex:1;min-width:0;display:flex;flex-direction:column' },
+        h('span', { class: 'note' }, s.installed ? 'A copy is already in:' : 'Installs into' + (s.picked ? ' the folder you picked:' : ', for this Windows user:')),
+        h('span', { class: 'selectable', style: 'font-size:13px;color:var(--text);overflow-wrap:anywhere' }, s.dir || '')),
+      h('button', { class: 'ghost small', id: 'setup-pick', disabled: busy || done, title: 'Pick where to install: a folder hle-d3d12-amd is made inside it',
+        onclick: () => post('setupPick') }, 'Change folder…'),
+      s.picked ? h('button', { class: 'ghost small', disabled: busy || done, onclick: () => post('setupDefault') }, 'Usual folder') : null);
   return h('div', { class: 'home' }, head,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, what), h('div', { class: 'col right', style: 'flex:1.1' }, proof)),
     h('div', { class: 'bottom' }, h('div', { class: 'hint', style: 'flex:1' }, status), action));
@@ -1996,6 +2003,9 @@ function onMessage(m) {
       savesAsked = false;
       savesBusy = false;
       if (page === 'saves') render();
+      break;
+    case 'setupDir':
+      if (init) { init.setup = m.setup; render(); }
       break;
     case 'setupFacts':
       setupFacts = m.facts || null;

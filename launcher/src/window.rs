@@ -168,6 +168,8 @@ enum Later {
     /// Installed (the setup): the desktop shortcut to the copy's launcher, that launcher started, this
     /// window closed.
     Installed { dir: PathBuf },
+    /// The setup's Change folder: the folder to install into, picked in Windows' dialog.
+    PickSetup,
 }
 
 thread_local! {
@@ -481,6 +483,18 @@ fn do_later(hwnd: HWND) {
             }
             Later::Shortcut => send(shortcut()),
             Later::Installed { dir } => installed(&dir),
+            Later::PickSetup => {
+                let near = setup_dir().parent().map(|p| p.display().to_string()).unwrap_or_default();
+                if let Some(path) = pick(hwnd, "Setup", &near) {
+                    match setup_target(Path::new(&path)) {
+                        Ok(dir) => {
+                            *lock(&SETUP_TO) = Some(dir);
+                            send(setup_dir_json());
+                        }
+                        Err(text) => send(error(&text)),
+                    }
+                }
+            }
         }
     }
 }
@@ -688,6 +702,18 @@ fn on_message(text: &str) {
             }
         }
         "setupInstall" => setup_install(),
+        // Change folder / back to the usual one (not while installing).
+        "setupPick" => {
+            if paths().repo.is_none() && !lock(&BUSY).updating {
+                later(Later::PickSetup);
+            }
+        }
+        "setupDefault" => {
+            if !lock(&BUSY).updating {
+                *lock(&SETUP_TO) = None;
+                send(setup_dir_json());
+            }
+        }
         // The Saves tab: `saves\n<Extra settings>\n<settings file>`, `savesBackup\n<data>\n<title>`,
         // `savesCopy\n<from>\n<data>\n<title>`, `savesOpen\n<folder>`.
         "saves" => {
@@ -760,8 +786,7 @@ fn hello() {
         json_str(COMMIT),
         shortcut_there().as_deref().map_or("null".to_string(), json_path),
         if p.repo.is_none() {
-            let dir = setup_dir();
-            format!(r#"{{"dir":{},"installed":{}}}"#, json_path(&dir), dir.join("release.json").is_file())
+            setup_dir_fields()
         } else {
             "null".to_string()
         },
@@ -773,14 +798,64 @@ fn hello() {
 // hle-d3d12-amd-setup.exe is): it installs the newest ready-made copy into its folder, makes the desktop
 // shortcut, and opens that copy's launcher, which gets the rest by itself.
 
-/// Where the setup installs: `%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights needed).
+/// The folder picked with Change folder, when one was (else the usual one).
+static SETUP_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The folder name a copy gets inside the folder picked.
+const SETUP_NAME: &str = "hle-d3d12-amd";
+
+/// The usual folder: `%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights needed).
+fn setup_default_dir() -> PathBuf {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    local.join("Programs").join(SETUP_NAME)
+}
+
+/// Where the setup installs: the folder picked with Change folder, else the usual one.
 /// `HLE_SETUP_DIR` names another folder, for a test (and then no desktop shortcut is made).
 fn setup_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("HLE_SETUP_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    local.join("Programs").join("hle-d3d12-amd")
+    lock(&SETUP_TO).clone().unwrap_or_else(setup_default_dir)
+}
+
+/// The folder a pick installs into: the folder picked when it is named hle-d3d12-amd already, else
+/// hle-d3d12-amd inside it (the copy never mixes with what the folder holds). Refused when this
+/// program cannot write there without administrator rights (Program Files, a drive's root on some
+/// PCs, a read-only drive).
+fn setup_target(picked: &Path) -> std::result::Result<PathBuf, String> {
+    let named = picked.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(SETUP_NAME));
+    let dir = if named { picked.to_path_buf() } else { picked.join(SETUP_NAME) };
+    let existed = dir.is_dir();
+    let probe = dir.join(".hle-setup-write-test");
+    let ok = fs::create_dir_all(&dir).and_then(|_| fs::write(&probe, b"x")).is_ok();
+    let _ = fs::remove_file(&probe);
+    if !existed {
+        let _ = fs::remove_dir(&dir);
+    }
+    if ok {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "Windows does not let this program write in {} without administrator rights: pick another folder (on another drive too).",
+            picked.display()
+        ))
+    }
+}
+
+/// The setup's folder as the page shows it: where, whether a copy is there, whether it was picked.
+fn setup_dir_fields() -> String {
+    let dir = setup_dir();
+    format!(
+        r#"{{"dir":{},"installed":{},"picked":{}}}"#,
+        json_path(&dir),
+        dir.join("release.json").is_file(),
+        lock(&SETUP_TO).is_some()
+    )
+}
+
+fn setup_dir_json() -> String {
+    format!(r#"{{"kind":"setupDir","setup":{}}}"#, setup_dir_fields())
 }
 
 /// The newest release and this program's own SHA-256 (`setup::facts`).
@@ -1794,10 +1869,11 @@ fn open(what: &str) {
 /// Browse: Windows' own dialog for a file (your copy's executable, hle.toml) or a folder (AMD's
 /// DLLs), opened where the current one is; the path picked, or None.
 fn pick(hwnd: HWND, key: &str, current: &str) -> Option<String> {
-    let folder = key == "FidelityFX";
+    let folder = matches!(key, "FidelityFX" | "Setup");
     let (title, filter) = match key {
         "Exe" => (w!("Your copy's executable"), Some((w!("Programs (*.exe)"), w!("*.exe")))),
         "Config" => (w!("The settings file (hle.toml)"), Some((w!("Settings (*.toml)"), w!("*.toml")))),
+        "Setup" => (w!("Where to install hle-d3d12-amd (a folder hle-d3d12-amd is made inside it)"), None),
         _ => (w!("The folder with AMD's FidelityFX DLLs for PC"), None),
     };
     let current = Path::new(current.trim().trim_matches('"'));
@@ -1938,6 +2014,22 @@ impl ICoreWebView2CapturePreviewCompletedHandler_Impl for Photographed_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Change folder: hle-d3d12-amd inside the folder picked, or the folder itself when it has that
+    /// name; nothing left behind by the check.
+    #[test]
+    fn setup_target_names_its_folder() {
+        let root = std::env::temp_dir().join(format!("hle-setup-target-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let dir = setup_target(&root).unwrap();
+        assert_eq!(dir, root.join(SETUP_NAME));
+        assert!(!dir.exists(), "the write check leaves no folder behind");
+        let named = root.join("HLE-D3D12-AMD");
+        fs::create_dir_all(&named).unwrap();
+        assert_eq!(setup_target(&named).unwrap(), named);
+        assert_eq!(fs::read_dir(&named).unwrap().count(), 0, "the write check leaves no file behind");
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// The desktop shortcut's own writing, into a folder of the test's.
     #[test]
