@@ -548,6 +548,7 @@ fn ops_for_writing() -> std::sync::MutexGuard<'static, Vec<Op>> {
 
 fn queue(ops: impl IntoIterator<Item = Op>) {
     ops_for_writing().extend(ops);
+    crate::host::mip_ops_queued();
 }
 
 /// What waits for the submission about to start, in order.
@@ -558,6 +559,34 @@ pub(crate) fn take() -> Vec<Op> {
     let mut g = OPS.lock().unwrap_or_else(|e| e.into_inner());
     HAS_OPS.store(false, std::sync::atomic::Ordering::Release);
     std::mem::take(&mut *g)
+}
+
+/// The textures the first `most` of what waits name, left waiting: for the
+/// recorder to make before it takes them (`crate::host` `mip_recorder`).
+pub(crate) fn peek_textures(most: usize) -> Vec<Arc<Hosted>> {
+    let queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut textures = Vec::new();
+    for op in queued.iter().take(most) {
+        match op {
+            Op::Upload { into, .. } => textures.push(into.clone()),
+            Op::Copy { from, into, .. } => textures.extend([from.clone(), into.clone()]),
+            Op::Shows { hosted, .. } => textures.push(hosted.clone()),
+        }
+    }
+    textures
+}
+
+/// The first `most` of what waits, in order: the rest stays for the next
+/// take.
+pub(crate) fn take_some(most: usize) -> Vec<Op> {
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = queued.len().min(most);
+    let some = queued.drain(..n).collect();
+    if queued.is_empty() {
+        // (Under the lock, as in [`take`]: a writer raises it again.)
+        HAS_OPS.store(false, std::sync::atomic::Ordering::Release);
+    }
+    some
 }
 
 /// The record of `handle`, or the premise its use breaks: not of a
@@ -579,6 +608,60 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
     slot.record.as_mut().ok_or(STALE)
 }
 
+/// Host textures of changes to make ahead of their uploads and copies
+/// ([`make_soon`]).
+static TO_MAKE: Mutex<Vec<Arc<Hosted>>> = Mutex::new(Vec::new());
+static TO_MAKE_READY: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Has `hosted`, a change's new texture, made on a thread of its own soon:
+/// it is made there and not by the submission that sends its copies
+/// (`Host::mips_send`, which makes what is not made by then). A change
+/// whose levels are all kept, or whose read has not landed, had its texture
+/// made there: 30 to 45 a frame while the title streamed, some 70 us each
+/// (placed in the pools' heaps; a 6 GB card near its budget). One the
+/// change no longer holds when its turn comes is not made.
+///
+/// Where the thread could not be started (`crate::workers`), nothing is
+/// queued: a queue no thread takes from would hold its textures for the rest
+/// of the run. The texture is then made by the submission, as before.
+fn make_soon(hosted: Arc<Hosted>) {
+    static MAKER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let running = crate::workers::running(&MAKER, "hle-mip-textures", || {
+        loop {
+            let batch = {
+                let mut queued = TO_MAKE.lock().unwrap_or_else(|e| e.into_inner());
+                while queued.is_empty() {
+                    queued = TO_MAKE_READY.wait(queued).unwrap_or_else(|e| e.into_inner());
+                }
+                std::mem::take(&mut *queued)
+            };
+            for hosted in batch {
+                if worth_making(Arc::strong_count(&hosted)) {
+                    let _ = hosted.texture(crate::texevents::Maker::Thread);
+                }
+            }
+        }
+    });
+    if !running {
+        return;
+    }
+    TO_MAKE.lock().unwrap_or_else(|e| e.into_inner()).push(hosted);
+    TO_MAKE_READY.notify_one();
+}
+
+/// Whether a texture the maker holds with `strong` references in all is
+/// still wanted: something besides the maker holds it.
+fn worth_making(strong: usize) -> bool {
+    strong > 1
+}
+
+#[cfg(test)]
+#[test]
+fn the_maker_makes_only_textures_something_else_holds() {
+    assert!(!worth_making(1));
+    assert!(worth_making(2));
+}
+
 /// Opens a change of `r` to the levels from `first` on, bringing `new`:
 /// with the store's texture of its name if it has one (no read), else a
 /// texture of its own.
@@ -593,6 +676,9 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         Some((hosted, hashes)) => (Some(hosted), true, hashes),
         None => (shape.as_deref().and_then(Hosted::for_handle), false, None),
     };
+    if let (Some(hosted), false) = (&hosted, found) {
+        make_soon(hosted.clone());
+    }
     if shape.is_none() {
         premise(PLACE, || {
             format!(
@@ -1401,6 +1487,15 @@ fn detile(
         }
     }
     if !copies.is_empty() {
+        // The host texture is made here, on the storage worker that
+        // detiled it, and not by the submission that sends its upload
+        // (`Host::mips_send`): making placed textures there, a heap now and
+        // then among them, took that thread up to 16 ms a frame while the
+        // title streamed (a 6 GB card near its budget). With
+        // `HLE_STREAM_ASIDE=0` the submission makes it, as before.
+        if crate::workers::stream_aside() {
+            let _ = hosted.texture(crate::texevents::Maker::Thread);
+        }
         d.upload = Some(Op::Upload { into: hosted.clone(), buffer, copies });
         d.base = data.wrapping_sub(at as usize).cast_const();
     }
@@ -1545,7 +1640,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
 /// queue's lock, so a drain takes both or neither (its making of the
 /// handle's slots finds the new entry). A texture no drain has sent waits
 /// behind the handle's entry until the drain that takes these ops has
-/// sent them (`crate::texevents::handle_shows`, `handle_sent`): that drain
+/// sent them (`crate::texevents::handle_shows`, `handles_sent`): that drain
 /// finds it waiting, as the registry has it before the ops are queued.
 fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
@@ -1553,6 +1648,8 @@ fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<
     let mut queued = ops_for_writing();
     crate::texevents::handle_shows(handle, r.key, first, shape, hosted);
     queued.extend(ops);
+    drop(queued);
+    crate::host::mip_ops_queued();
 }
 
 /// A plain image of a texture's level ([`cpu_image`]: level 0;
@@ -2041,6 +2138,8 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             let mut queued = ops_for_writing();
             crate::texevents::handle_shows(handle, key, 0, shape.clone(), hosted.clone());
             queued.extend(ops);
+            drop(queued);
+            crate::host::mip_ops_queued();
         }
         handle
     });
@@ -2280,13 +2379,16 @@ thread_local! {
 /// (`Host::mips_send`, after its list is on the graphics queue): a loaded
 /// handle's levels are read on the card from here on ([`level_image`]),
 /// and its upload memory goes.
-pub(crate) fn sent(handle: u64) {
+pub(crate) fn sent(handles: impl IntoIterator<Item = u64>) {
+    // (Under one taking of the handles' lock: a submission's exchanges.)
     with_mips(|m| {
-        if let Ok(r) = record(m, handle)
-            && let Some(l) = r.loaded.as_mut()
-        {
-            l.unsent = None;
-            l.sent = true;
+        for handle in handles {
+            if let Ok(r) = record(m, handle)
+                && let Some(l) = r.loaded.as_mut()
+            {
+                l.unsent = None;
+                l.sent = true;
+            }
         }
     });
 }

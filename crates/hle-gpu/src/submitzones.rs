@@ -215,8 +215,103 @@ pub(crate) fn report() {
         open as f64 / frames as f64,
         crate::list::translated_by(),
     );
+    texture_line(frames as f64);
     crate::pipeline::blobs_writer_line();
     crate::record_stats::window_line(frames);
+}
+
+/// Parts of the `texture_send` stage timed with the stages ([`stages_on`];
+/// [`texture_part`]): the mip handles' copies, the texture events' drain,
+/// the slots made again that were due, the slots of released textures
+/// made null.
+pub(crate) const TEXTURE_MIPS: usize = 0;
+pub(crate) const TEXTURE_DRAIN: usize = 1;
+pub(crate) const TEXTURE_DUE: usize = 2;
+pub(crate) const TEXTURE_LINGERED: usize = 3;
+/// Of the mip handles' part: the store's look at the card's memory
+/// (`crate::mips::submission`).
+pub(crate) const TEXTURE_LOOK: usize = 4;
+/// Of the mip handles' part: the graphics queue's sends ahead of their list;
+/// recording their list (with the host textures made for it); the lists'
+/// textures and ops let go; the slots showing their handles made again.
+pub(crate) const TEXTURE_MIPS_AHEAD: usize = 5;
+pub(crate) const TEXTURE_MIPS_RECORD: usize = 6;
+pub(crate) const TEXTURE_MIPS_DROP: usize = 7;
+pub(crate) const TEXTURE_MIPS_REMAKE: usize = 8;
+/// Of recording the mip handles' list: its close and `ExecuteCommandLists`.
+pub(crate) const TEXTURE_MIPS_EXECUTE: usize = 9;
+/// Of recording the mip handles' list: working out its commands (the
+/// textures' states, and the host textures not made yet).
+pub(crate) const TEXTURE_MIPS_PLAN: usize = 10;
+const TEXTURE_PARTS: usize = 11;
+
+/// The mip handles' copies recorded since the last line (`Host::mips_send`).
+pub(crate) static MIPS_COPIES: AtomicU64 = AtomicU64::new(0);
+/// Of them, the card copies of levels a change keeps.
+pub(crate) static MIPS_CARD_COPIES: AtomicU64 = AtomicU64::new(0);
+/// Of them, the copies the recorder had recorded ahead of the submission.
+pub(crate) static MIPS_AHEAD_COPIES: AtomicU64 = AtomicU64::new(0);
+/// The host textures the mip handles' list made, not made before it.
+pub(crate) static MIPS_MADE: AtomicU64 = AtomicU64::new(0);
+/// The texture events' drain: the host textures it made, not made before it,
+/// and its copies.
+pub(crate) static DRAIN_MADE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DRAIN_COPIES: AtomicU64 = AtomicU64::new(0);
+/// The drain's slots kept on released textures (lingering), and its slots
+/// mirrored: each counted, and microseconds.
+pub(crate) static DRAIN_LINGER: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+pub(crate) static DRAIN_MIRRORS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Microseconds the submission waited for the slots made aside
+/// (`crate::host` `mirrors_made`).
+pub(crate) static DRAIN_MIRRORS_WAITED: AtomicU64 = AtomicU64::new(0);
+
+/// Microseconds in each part of `texture_send` since the last line.
+static TEXTURE_US: [AtomicU64; TEXTURE_PARTS] = [const { AtomicU64::new(0) }; TEXTURE_PARTS];
+
+/// With the stages timed ([`stages_on`]): part `part` of `texture_send`
+/// took the time since `since`.
+pub(crate) fn texture_part(part: usize, since: Instant) {
+    if part < TEXTURE_PARTS && stages_on() {
+        TEXTURE_US[part].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+}
+
+/// The `texture_send` line by part, per frame over `frames` frames.
+fn texture_line(frames: f64) {
+    let t: [f64; TEXTURE_PARTS] =
+        std::array::from_fn(|i| TEXTURE_US[i].swap(0, Ordering::Relaxed) as f64 / 1e3 / frames);
+    tracing::info!(
+        "texture_send by part (HLE_SUBMIT_STAGES), ms per frame: the mip handles' copies {:.2} (of it the store's \
+         look {:.2}; the sends ahead {:.2}, recording {:.2} (working out its commands {:.2} with {:.1} host textures \
+         made, its close and execute {:.2}, {:.0} copies a frame, {:.0} of them card copies, {:.0} recorded \
+         ahead), letting go {:.2}, slots made again {:.2}), the \
+         texture events' drain {:.2} ({:.1} host textures made, {:.0} copies a frame; {:.0} slots kept on released \
+         textures, {:.2} ms; {:.0} slots mirrored, {:.2} ms, aside, waited for {:.2} ms), slots made again that \
+         were due {:.2}, slots of \
+         released textures made null {:.2}",
+        t[TEXTURE_MIPS],
+        t[TEXTURE_LOOK],
+        t[TEXTURE_MIPS_AHEAD],
+        t[TEXTURE_MIPS_RECORD],
+        t[TEXTURE_MIPS_PLAN],
+        MIPS_MADE.swap(0, Ordering::Relaxed) as f64 / frames,
+        t[TEXTURE_MIPS_EXECUTE],
+        MIPS_COPIES.swap(0, Ordering::Relaxed) as f64 / frames,
+        MIPS_CARD_COPIES.swap(0, Ordering::Relaxed) as f64 / frames,
+        MIPS_AHEAD_COPIES.swap(0, Ordering::Relaxed) as f64 / frames,
+        t[TEXTURE_MIPS_DROP],
+        t[TEXTURE_MIPS_REMAKE],
+        t[TEXTURE_DRAIN],
+        DRAIN_MADE.swap(0, Ordering::Relaxed) as f64 / frames,
+        DRAIN_COPIES.swap(0, Ordering::Relaxed) as f64 / frames,
+        DRAIN_LINGER[0].swap(0, Ordering::Relaxed) as f64 / frames,
+        DRAIN_LINGER[1].swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
+        DRAIN_MIRRORS[0].swap(0, Ordering::Relaxed) as f64 / frames,
+        DRAIN_MIRRORS[1].swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
+        DRAIN_MIRRORS_WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
+        t[TEXTURE_DUE],
+        t[TEXTURE_LINGERED]
+    );
 }
 
 /// Open uses of buffer objects counted since the last [`report`], and the

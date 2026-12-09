@@ -1,7 +1,15 @@
 # Changelog
 
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
-updates has not got yet. Each version is a `## 2026-12-09 Night, F10 shadows, clouds without squares
+updates has not got yet. Each version is a `## 2026-12-09 Night, streaming aside, ray tracing kept whole
+
+- Streamed textures' work (mip copies, the texture events' drain) is done on worker threads instead of the thread
+  that sends frames (HLE_STREAM_ASIDE=0 keeps it there). Community work.
+- Ray tracing: structures that take updates are kept whole, so an object that loses its ray-traced reflections
+  or shadows gets them back at the next frame (HLE_RT_KEEP_WHOLE=0 turns it off). Community work.
+- No new log on by default.
+
+## 2026-12-09 Night, F10 shadows, clouds without squares
 
 - Clouds and sky no longer show in squares: thick 3D textures are laid out as AMD's address library does,
   each depth slab with its whole mip chain (HLE_THICK3D_ADDRLIB=0 packs them as before).
