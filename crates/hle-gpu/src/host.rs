@@ -3244,6 +3244,19 @@ fn create() -> windows::core::Result<Host> {
                 "shader translation: killed pixels leave at the kill, not with their quad (HLE_NO_LIVE_QUADS; 0 turns it off)"
             );
         }
+        if let Some(programs) = hle_shader::emit::kills_go_on_key() {
+            tracing::info!(
+                programs,
+                "shader translation: every pixel goes on past a kill, the killed ones until the export (HLE_KILLS_GO_ON; AMD default, 0 turns it off)"
+            );
+        }
+        let unread = hle_shader::emit::kills_go_on_unread();
+        if !unread.is_empty() {
+            tracing::warn!(
+                ?unread,
+                "HLE_KILLS_GO_ON: entries that are no 16-digit shader hash (nor all); they take no shader"
+            );
+        }
         let unread = hle_shader::emit::no_live_quads_unread();
         if !unread.is_empty() {
             tracing::warn!(

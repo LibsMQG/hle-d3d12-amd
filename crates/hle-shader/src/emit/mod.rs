@@ -248,6 +248,17 @@ pub fn branch_chains() -> bool {
     *ON.get_or_init(|| std::env::var("HLE_BRANCH_CHAINS").ok().as_deref().map(str::trim) == Some("1"))
 }
 
+/// `HLE_FLOAT_BITCASTS`: a loop's `i32` phi that only carries a float's bits is made an `f32`
+/// phi, and a bitcast of a select of two bitcasts selects the floats
+/// ([`bitcode::opt::Module::retype_float_phis`] and the select fold of the clean-up). Exact:
+/// the bits stay the same, and a signaling NaN's bits are never taken. On unless `0` (about
+/// 1.2 % less DXIL at 64 lanes, translation time the same). Part of the translation: the
+/// shader cache keys on it ([`crate::SWITCHES`]).
+pub fn float_bitcasts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_FLOAT_BITCASTS").ok().as_deref().map(str::trim) != Some("0"))
+}
+
 /// `HLE_MEDIAN_BOUNDS`: an integer median of three whose bounds are constants is one
 /// `max` and one `min` (a clamp), one with the type's least or greatest value among its
 /// inputs the `min` or `max` of the other two, and one of three constants a constant, in
@@ -666,6 +677,75 @@ pub fn no_live_quads_key() -> Option<String> {
     no_live_quads().key(live_quads_host())
 }
 
+/// `HLE_KILLS_GO_ON`: the pixel programs whose killed lanes go on with their quad
+/// ([`structure::live_quad_sources`]) that are translated with every lane going on past the
+/// kill, the killed ones until the export ([`lower::with_kills_going_on`]). Read as
+/// `HLE_NO_LIVE_QUADS` is (`0`, `all`, a list of program hashes); unset (or not readable),
+/// the programs `HLE_NO_LIVE_QUADS` takes ([`kills_go_on_takes`]): every one on an AMD host
+/// under Windows by default, so the form leaving at the kill is left only to the programs
+/// that do not translate so. It wins over `HLE_NO_LIVE_QUADS` for the programs it takes.
+///
+/// A third form beside the two of [`NoLiveQuads`]: as the first, a lane that goes on past a
+/// kill has its quad partners, so a sample past the kill has its derivatives (with the lanes
+/// leaving at the kill, the form an AMD host takes, it has not: the level of detail of a
+/// texture sampled past a kill is undefined in the pixels beside a killed one, which shows as
+/// coarse blocks around alpha-tested foliage); as the second, no lane reads the live bits of
+/// its quad (`isHelperLane`, four `QuadReadLaneAt`) and none leaves at the kill: the two
+/// things the first form does where the AMD Windows driver removed the device (#353).
+fn kills_go_on() -> &'static NoLiveQuads {
+    &kills_go_on_read().0
+}
+
+/// `HLE_KILLS_GO_ON` as read once: what it takes and the entries that were not read.
+fn kills_go_on_read() -> &'static (NoLiveQuads, Vec<String>) {
+    static ASKED: std::sync::OnceLock<(NoLiveQuads, Vec<String>)> = std::sync::OnceLock::new();
+    ASKED.get_or_init(|| read_kills_go_on_with_unread(std::env::var("HLE_KILLS_GO_ON").ok().as_deref()))
+}
+
+/// The entries of `HLE_KILLS_GO_ON` that were not read (no program hash, no word for every
+/// program), as written: for the log, so a mistyped hash does not leave the shader unchanged
+/// unseen.
+pub fn kills_go_on_unread() -> &'static [String] {
+    &kills_go_on_read().1
+}
+
+/// [`NoLiveQuads`] of a `HLE_KILLS_GO_ON` value: read as `HLE_NO_LIVE_QUADS` is; unset or not
+/// readable it is [`NoLiveQuads::ByHost`], which here means "the programs `HLE_NO_LIVE_QUADS`
+/// takes" ([`kills_go_on_takes`]).
+#[cfg(test)]
+fn read_kills_go_on(value: Option<&str>) -> NoLiveQuads {
+    read_kills_go_on_with_unread(value).0
+}
+
+/// [`read_kills_go_on`] and the entries that were not read.
+fn read_kills_go_on_with_unread(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
+    read_no_live_quads(value)
+}
+
+/// Whether `HLE_KILLS_GO_ON` takes the program `hash`: as asked, or, unset, as
+/// `HLE_NO_LIVE_QUADS` takes it on this host (`no_live_quads`: what it takes on an AMD host
+/// by default, or as set).
+fn kills_go_on_takes(hash: u64) -> bool {
+    kills_go_on_takes_with(kills_go_on(), no_live_quads(), live_quads_host(), hash)
+}
+
+/// [`kills_go_on_takes`] of given values, for tests.
+fn kills_go_on_takes_with(going_on: &NoLiveQuads, leaving: &NoLiveQuads, amd: bool, hash: u64) -> bool {
+    match going_on {
+        NoLiveQuads::ByHost => leaving.takes(amd, hash),
+        asked => asked.takes(amd, hash),
+    }
+}
+
+/// `HLE_KILLS_GO_ON` as it comes out on this host, for the log: `all`, a list of hashes, or
+/// nothing; unset, what `HLE_NO_LIVE_QUADS` takes here.
+pub fn kills_go_on_key() -> Option<String> {
+    match kills_go_on() {
+        NoLiveQuads::ByHost => no_live_quads_key(),
+        asked => asked.key(false),
+    }
+}
+
 /// The host [`NoLiveQuads::ByHost`] takes programs on: an AMD card under Windows only. The
 /// device losses it avoids were AMD's Windows driver's (`amdxc64`); under Wine the programs go
 /// to vkd3d-proton and RADV/ACO, which run the first form, and the other form there gives the
@@ -685,6 +765,16 @@ pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, Shader
     structure::without_live_quads(|| translate_structured(&c, &native, &p))
 }
 
+/// [`translate`] with every lane of a pixel program going on past its kills, whatever the
+/// switches say: the form `HLE_KILLS_GO_ON` picks, for tools and tests.
+pub fn translate_going_on_past_kills(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let c = Container::parse(container)?;
+    let native = translated_program(&c)?;
+    let p = crate::spill::build(&native)?;
+    FELL_BACK.with(|f| f.set(None));
+    lower::with_kills_going_on(|| translate_structured(&c, &native, &p))
+}
+
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
 /// leaving at the kill ([`structure::without_live_quads`]), as before they went on; so is
@@ -694,6 +784,17 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
     if native.stage != HwStage::Ps {
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
         return structure::without_live_quads(|| translate_structured(c, native, p));
+    }
+    if kills_go_on_takes(by_hash::hash(c)) && !structure::live_quad_sources(p).is_empty() {
+        // Every lane goes on past the kills; a program that does not translate so leaves at
+        // them, as one that does not translate in the first form does.
+        return match lower::with_kills_going_on(|| translate_structured(c, native, p)) {
+            Err(e) => {
+                FELL_BACK.with(|f| f.set(Some(e)));
+                structure::without_live_quads(|| translate_structured(c, native, p))
+            }
+            r => r,
+        };
     }
     if no_live_quads().takes(live_quads_host(), by_hash::hash(c)) && !structure::live_quad_sources(p).is_empty() {
         return structure::without_live_quads(|| translate_structured(c, native, p));
@@ -1515,10 +1616,59 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
 
 #[cfg(test)]
 mod no_live_quads_tests {
-    use super::{NoLiveQuads, parse_no_live_quads, read_no_live_quads};
+    use super::{NoLiveQuads, parse_no_live_quads, read_kills_go_on, read_no_live_quads};
 
     const A: u64 = 0xc10e_7d95_d826_6d2a;
     const B: u64 = 0x43fc_2af1_f709_20f1;
+
+    /// `HLE_KILLS_GO_ON` unset (or not readable) takes what `HLE_NO_LIVE_QUADS` takes on the
+    /// host: every program on an AMD host by default, none on another, none on AMD with
+    /// `HLE_NO_LIVE_QUADS=0`. `0` takes none anywhere; `all` and a list take what the same
+    /// words take for `HLE_NO_LIVE_QUADS`, on any host. A mistyped hash is reported.
+    #[test]
+    fn kills_go_on_follows_no_live_quads_unless_it_is_set() {
+        let by_host = NoLiveQuads::ByHost;
+        for unset in [None, Some(""), Some("  "), Some("junk"), Some("c10e7d95")] {
+            let asked = read_kills_go_on(unset);
+            assert_eq!(asked, NoLiveQuads::ByHost, "{unset:?}");
+            for h in [A, B] {
+                assert!(super::kills_go_on_takes_with(&asked, &by_host, true, h), "{unset:?}: AMD default");
+                assert!(!super::kills_go_on_takes_with(&asked, &by_host, false, h), "{unset:?}: other host");
+                assert!(
+                    !super::kills_go_on_takes_with(&asked, &NoLiveQuads::None, true, h),
+                    "{unset:?}: HLE_NO_LIVE_QUADS=0 on AMD"
+                );
+            }
+            assert!(super::kills_go_on_takes_with(&asked, &NoLiveQuads::Named(vec![A]), false, A));
+            assert!(!super::kills_go_on_takes_with(&asked, &NoLiveQuads::Named(vec![A]), true, B));
+        }
+        for none in [Some("0"), Some("off"), Some("none")] {
+            let asked = read_kills_go_on(none);
+            assert_eq!(asked, NoLiveQuads::None, "{none:?}");
+            for amd in [false, true] {
+                for leaving in [&by_host, &NoLiveQuads::All] {
+                    assert!(!super::kills_go_on_takes_with(&asked, leaving, amd, A), "{none:?} amd={amd}");
+                }
+                assert_eq!(asked.key(amd), None, "{none:?} amd={amd}");
+            }
+        }
+        for all in ["1", "all", " ALL ", "all,c10e7d95d8266d2a"] {
+            let asked = read_kills_go_on(Some(all));
+            assert_eq!(asked, NoLiveQuads::All, "{all:?}");
+            assert!(super::kills_go_on_takes_with(&asked, &NoLiveQuads::None, false, A), "{all:?}");
+            assert!(super::kills_go_on_takes_with(&asked, &NoLiveQuads::None, true, B), "{all:?}");
+            assert_eq!(asked.key(false).as_deref(), Some("all"), "{all:?}");
+        }
+        let (asked, unread) = super::read_kills_go_on_with_unread(Some("c10e7d95"));
+        assert_eq!(asked, NoLiveQuads::ByHost);
+        assert_eq!(unread, vec!["c10e7d95".to_string()], "a mistyped hash is reported");
+        let asked = read_kills_go_on(Some("0xC10E7D95D8266D2A"));
+        assert_eq!(asked, NoLiveQuads::Named(vec![A]));
+        for amd in [false, true] {
+            assert!(super::kills_go_on_takes_with(&asked, &NoLiveQuads::None, amd, A));
+            assert!(!super::kills_go_on_takes_with(&asked, &by_host, amd, B));
+        }
+    }
 
     #[test]
     fn unset_takes_every_program_on_an_amd_host_and_none_on_another() {
