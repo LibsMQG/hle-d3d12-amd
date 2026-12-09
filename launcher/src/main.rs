@@ -521,8 +521,8 @@ mod tests {
             ("[]", "", "title", None),
         ];
         for (screens, screen, mode, output) in cases {
-            let out = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            let out = powershell()
+                .arg("-File")
                 .arg(&script)
                 .args(["-ScreenCheck", "-Screens", screens])
                 .output();
