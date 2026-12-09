@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Slots the heap pass looked at, and of them those left in place.
 pub static SLOTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Heap pass slots not mirrored: untouched since a renderer reset and over a buffer the card
+/// took (#3064, `HLE_STALE_TAKEN_SKIP`). A count, not per frame (it comes in bursts).
+pub static STALE_SKIPPED: AtomicU64 = AtomicU64::new(0);
 /// Heap feed through the shards: copies queued, merged into the copy before,
 /// bytes taken with the lock let go.
 pub static FEED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -68,6 +71,7 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let [looked, kept] = take(&SLOTS);
+    let stale = STALE_SKIPPED.swap(0, Relaxed);
     let [queued, merged, unlocked] = take(&FEED);
     let [feed_waits, feed_us] = take(&FEED_WAITS);
     let [list_waits, list_us, list_self] = take(&LIST_WAITS);
@@ -86,7 +90,7 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     tracing::info!(
-        "cpu lever per frame: heap pass slots looked at {:.0}, left in place {:.0} ({:.0}%); heap feed shards: copies {:.1}, \
+        "cpu lever per frame: heap pass slots looked at {:.0}, left in place {:.0} ({:.0}%), stale slots skipped {stale}; heap feed shards: copies {:.1}, \
          merged {:.1}, {:.3} MB taken outside the lock, submissions waiting for writers {:.2} ({:.3} ms); lists translated by \
          {lists}: title waits {:.1} ({:.3} ms), recordings it translated itself {:.2}; audio on our threads: jobs {:.1}, in \
          flight now {audio_now}, at most {audio_peak}, queue full {audio_full}",

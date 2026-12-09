@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::UserData;
-use super::bitcode::{Attr, Bin, Cast, Rmw, Term, V, pred};
+use super::bitcode::{Attr, Bin, Cast, FxHashMap, Rmw, Term, V, pred};
 use super::container::SigElement;
 use super::shader::{Shader, flags};
 use crate::ShaderError;
@@ -207,6 +207,30 @@ fn inline_f16(c: u8) -> u32 {
     ][usize::from(c - 240)]
 }
 
+/// The bits of inline constant `c` as a 64-bit operand reads it: the integers
+/// (128..=208) sign-extended, the floats (240..=248) as doubles, not as the f32
+/// bits a 32-bit operand reads (`s_mov_b64 s[0:1], 1.0` sets s1 to 0x3FF00000;
+/// LLVM's `getInlineImmVal64`). The hardware's 1/(2 pi) is 0x3FC45F306DC9C882,
+/// one below the nearest double.
+fn inline64(c: u8) -> Option<u64> {
+    const FLOATS: [u64; 9] = [
+        0x3FE0_0000_0000_0000,
+        0xBFE0_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0x4000_0000_0000_0000,
+        0xC000_0000_0000_0000,
+        0x4010_0000_0000_0000,
+        0xC010_0000_0000_0000,
+        0x3FC4_5F30_6DC9_C882,
+    ];
+    match c {
+        128..=208 => crate::resource::inline(c).map(|x| i64::from(x as i32) as u64),
+        240..=248 => Some(FLOATS[usize::from(c - 240)]),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Numeric {
     Unorm,
@@ -275,9 +299,9 @@ fn half_shift(width: u32) -> u32 {
 /// all translation time.
 pub(super) struct Readers {
     /// The phis a value is an argument of.
-    pub(super) phis: HashMap<Value, Vec<Value>>,
+    pub(super) phis: FxHashMap<Value, Vec<Value>>,
     /// The instructions that read a value.
-    pub(super) insts: HashMap<Value, Vec<Site>>,
+    pub(super) insts: FxHashMap<Value, Vec<Site>>,
     /// The descriptors built from what a load loads.
     taken: HashMap<Site, HashSet<Site>>,
     /// Per scalar load, the resource descriptors with a leaf made of its dwords: (descriptor,
@@ -290,8 +314,8 @@ pub(super) struct Readers {
 impl Readers {
     fn of(p: &Program, res: &Resources) -> Self {
         let mut r = Readers {
-            phis: HashMap::new(),
-            insts: HashMap::new(),
+            phis: FxHashMap::default(),
+            insts: FxHashMap::default(),
             taken: HashMap::new(),
             loaded_uses: HashMap::new(),
             sampler_loads: HashSet::new(),
@@ -334,8 +358,8 @@ impl Readers {
     #[cfg(test)]
     pub(super) fn from_program(p: &Program) -> Self {
         let mut r = Readers {
-            phis: HashMap::new(),
-            insts: HashMap::new(),
+            phis: FxHashMap::default(),
+            insts: FxHashMap::default(),
             taken: HashMap::new(),
             loaded_uses: HashMap::new(),
             sampler_loads: HashSet::new(),
@@ -361,14 +385,14 @@ impl Readers {
 /// so made once and borrowed by each (each field is the [`Lower`] field of its name). A program
 /// that needs many attempts spent a large part of its lowering building these again for each.
 struct Fixed<'a> {
-    phi_at: HashMap<Value, (usize, usize)>,
+    phi_at: FxHashMap<Value, (usize, usize)>,
     readers: Readers,
-    params: HashMap<Value, (usize, u32)>,
+    params: FxHashMap<Value, (usize, u32)>,
     descriptors: HashMap<(Site, bool), &'a Source>,
     scalar: HashMap<Site, Address>,
     exports: HashMap<Site, &'a Export>,
     interps: HashMap<Site, &'a Interp>,
-    def_block: HashMap<Value, usize>,
+    def_block: FxHashMap<Value, usize>,
     round16: Vec<Option<u8>>,
     /// [`all_lane_blocks`], made at the first attempt that needs it ([`Fixed::whole_blocks`]):
     /// a program with no descriptor join and no left-out branch never pays for it.
@@ -382,7 +406,7 @@ struct Fixed<'a> {
 impl<'a> Fixed<'a> {
     fn new(x: &'a Parts<'a>) -> Self {
         let p = x.p;
-        let mut phi_at = HashMap::new();
+        let mut phi_at = FxHashMap::default();
         for (b, block) in p.blocks.iter().enumerate() {
             for (i, phi) in block.phis.iter().enumerate() {
                 phi_at.insert(phi.value, (b, i));
@@ -547,9 +571,9 @@ struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
     bad: &'a HashMap<Value, Why>,
-    lane_fail: HashMap<Value, Why>,
-    vals: HashMap<Value, Val>,
-    floats: HashMap<Value, V>,
+    lane_fail: FxHashMap<Value, Why>,
+    vals: FxHashMap<Value, Val>,
+    floats: FxHashMap<Value, V>,
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
@@ -558,19 +582,19 @@ struct Lower<'a> {
     bools: HashMap<(usize, bool, Bool), V>,
     /// The lane booleans as they are lowered ([`Self::boolean`]).
     reordered: Reordered,
-    lane_bits: HashMap<Value, V>,
+    lane_bits: FxHashMap<Value, V>,
     /// IR phi location by value.
-    phi_at: &'a HashMap<Value, (usize, usize)>,
+    phi_at: &'a FxHashMap<Value, (usize, usize)>,
     /// Who reads each value, for [`Self::read_as_numbers`].
     readers: &'a Readers,
     /// Descriptor dwords with no host value (addresses, formats, all of a constant
     /// buffer's): no program reads them as numbers ([`Self::dead`]).
     stale: HashSet<Value>,
-    mask_phis: HashMap<Value, V>,
+    mask_phis: FxHashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
     read_phis: HashSet<Value>,
-    params: &'a HashMap<Value, (usize, u32)>,
+    params: &'a FxHashMap<Value, (usize, u32)>,
     user_data: Option<V>,
     user_reads: BTreeMap<u32, UserData>,
     /// Table places the code moves halves through
@@ -688,13 +712,13 @@ struct Lower<'a> {
     /// The instruction being lowered may read lane masks as data.
     mask_ok: bool,
     /// Ballots of masks read as data, by low dword: (low, high).
-    ballots: HashMap<Value, (V, V)>,
+    ballots: FxHashMap<Value, (V, V)>,
     /// Masks whose ballot is being built: a mask whose lane bit needs its
     /// own value as a number (an opaque mask keyed by a dword it shares
     /// with another) would otherwise recurse until the stack overflows.
     balloting: HashSet<Value>,
     /// Block writing each value.
-    def_block: &'a HashMap<Value, usize>,
+    def_block: &'a FxHashMap<Value, usize>,
     /// IR block being lowered.
     cur_ir: usize,
     /// The console instruction being lowered: its block and index there.
@@ -703,7 +727,7 @@ struct Lower<'a> {
     /// each was made as (the same in every lane of the console wave), and the joins of such
     /// numbers still to fill (the phi, the IR block and its phi).
     made_of: Made,
-    made: HashMap<Value, V>,
+    made: FxHashMap<Value, V>,
     made_phis: Vec<(V, usize, usize)>,
     /// An instruction is being evaluated for every lane, whatever EXEC ([`Self::make`]).
     unguarded: bool,
@@ -715,7 +739,7 @@ struct Lower<'a> {
     /// For the values of `scalars`: what the scalars make, computed by every thread whether or
     /// not its lane is in EXEC (the instruction's result before its guard picks between it
     /// and the register's old value).
-    free: HashMap<Value, V>,
+    free: FxHashMap<Value, V>,
     /// The instruction being lowered is one of `scalars`: its VGPR operands are read as what
     /// the scalars make ([`Self::get`]).
     free_on: bool,
@@ -2445,6 +2469,40 @@ pub fn set_host_nvidia(on: bool) {
     HOST_NVIDIA.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// How `v_mul_legacy_f32` and its kin (`v_mac_legacy_f32`, `v_mad_legacy_f32`) are
+/// written (`HLE_LEGACY_MUL`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LegacyMul {
+    /// `exact`: `0 × anything = 0`, as the console computes it, every product tested.
+    Exact,
+    /// `plain`: the host's product. Wrong (a zero times an infinity or NaN gives NaN);
+    /// only for measuring what the zero tests cost.
+    Plain,
+    /// Unset, `data` or unknown (the default): the exact form, and the clean-up drops the test of each factor it proves
+    /// cannot be an infinity or NaN (`Module::legacy_product`), taking what the program
+    /// reads from memory to be finite. Not exact for non-finite data, and a zero product
+    /// may be -0 where the console's is +0.
+    Data,
+}
+
+/// The form `HLE_LEGACY_MUL` asks for: `exact`, `plain`, else `data`.
+pub(super) fn legacy_mul_form() -> LegacyMul {
+    #[cfg(test)]
+    if let Some(form) = TEST_LEGACY_MUL.get() {
+        return form;
+    }
+    static FORM: std::sync::OnceLock<LegacyMul> = std::sync::OnceLock::new();
+    *FORM.get_or_init(|| legacy_mul_for(std::env::var("HLE_LEGACY_MUL").ok().as_deref()))
+}
+
+pub(super) fn legacy_mul_for(value: Option<&str>) -> LegacyMul {
+    match value.map(str::trim) {
+        Some("exact") => LegacyMul::Exact,
+        Some("plain") => LegacyMul::Plain,
+        _ => LegacyMul::Data,
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_HOST_FLOAT_BITS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
@@ -2481,6 +2539,12 @@ pub fn host_float_bits() -> u32 {
         }).unwrap_or(0)
     });
     resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`legacy_mul_form`] as given, whatever the environment says.
+    pub(super) static TEST_LEGACY_MUL: std::cell::Cell<Option<LegacyMul>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -3257,17 +3321,17 @@ impl<'a> Lower<'a> {
             s,
             x,
             bad,
-            lane_fail: HashMap::new(),
-            vals: HashMap::new(),
-            floats: HashMap::new(),
+            lane_fail: FxHashMap::default(),
+            vals: FxHashMap::default(),
+            floats: FxHashMap::default(),
             block: vec![None; p.blocks.len()],
             cur: 0,
             bools: HashMap::new(),
             reordered: Reordered::new(&x.st.bools),
-            lane_bits: HashMap::new(),
+            lane_bits: FxHashMap::default(),
             phi_at: &fixed.phi_at,
             readers: &fixed.readers,
-            mask_phis: HashMap::new(),
+            mask_phis: FxHashMap::default(),
             pending_masks: Vec::new(),
             data_phis: Vec::new(),
             read_phis: HashSet::new(),
@@ -3328,18 +3392,18 @@ impl<'a> Lower<'a> {
                 _ => MaskData::None,
             },
             mask_ok: false,
-            ballots: HashMap::new(),
+            ballots: FxHashMap::default(),
             balloting: HashSet::new(),
             def_block: &fixed.def_block,
             cur_ir: 0,
             cur_site: (0, 0),
             made_of,
-            made: HashMap::new(),
+            made: FxHashMap::default(),
             made_phis: Vec::new(),
             unguarded: false,
             cur_inst: 0,
             scalars,
-            free: HashMap::new(),
+            free: FxHashMap::default(),
             free_on: false,
             free_phis: Vec::new(),
             free_bits: HashSet::new(),
@@ -5776,10 +5840,17 @@ impl<'a> Lower<'a> {
     /// where the host's compare flushes it), and there `x × x` is +0 too (a denormal's
     /// square is below half the least denormal, so +0 to nearest whether the host
     /// flushes or not); everywhere else the legacy product is the plain one.
+    ///
+    /// `HLE_LEGACY_MUL` ([`legacy_mul_form`]): `plain` writes the host's product,
+    /// `exact` keeps every test, `data` (the default) marks the select for the clean-up (`Module::legacy`).
     fn legacy_mul(&mut self, inst: &Inst, a: V, b: V) -> V {
         let c = self.cur;
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
+        }
+        let form = legacy_mul_form();
+        if form == LegacyMul::Plain {
+            return self.s.m.bin(c, Bin::Mul, a, b);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);
@@ -5804,7 +5875,14 @@ impl<'a> Lower<'a> {
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
-        self.s.m.select(c, z, zero, m)
+        let r = self.s.m.select(c, z, zero, m);
+        if form == LegacyMul::Data {
+            self.s.m.finite_reads = true;
+            if let V::Inst(i) = r {
+                self.s.m.legacy.insert(i);
+            }
+        }
+        r
     }
 
     // ---- lane booleans ----
@@ -8278,18 +8356,19 @@ impl<'a> Lower<'a> {
             l.operand(inst, op)
         };
         let sext16 = |l: &mut Self| l.s.m.i32(i32::from(imm.unwrap_or(0) as i16) as u32);
-        // Dword `h` of 64-bit source `k` (inline constants sign-extend).
+        // Dword `h` of 64-bit source `k` (inline integers sign-extend, inline
+        // floats are doubles: [`inline64`]).
         let half = |l: &mut Self, k: usize, h: u8| -> Result<V, Why> {
             match src.get(k) {
                 Some(&Operand::Scalar { code, .. }) if code != NULL => {
                     let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
                     l.i32_of(v)
                 }
-                Some(op) if h == 0 => l.operand(inst, op),
-                Some(Operand::Const(k)) => {
-                    let x = crate::resource::inline(*k).ok_or("a special operand")?;
-                    Ok(l.s.m.i32(if (x as i32) < 0 { u32::MAX } else { 0 }))
+                Some(&Operand::Const(k)) if inline64(k).is_some() => {
+                    let x = inline64(k).expect("checked");
+                    Ok(l.s.m.i32((x >> (32 * u32::from(h))) as u32))
                 }
+                Some(op) if h == 0 => l.operand(inst, op),
                 _ => Ok(l.s.m.i32(0)),
             }
         };
@@ -11797,9 +11876,9 @@ impl<'a> Lower<'a> {
             Operand::Scalar { code, .. } if code != NULL => {
                 pair(self, Reg::S(code), Reg::S(code + 1))
             }
-            Operand::Const(k @ 128..=208) => {
-                let x = crate::resource::inline(k).ok_or("a special operand")?;
-                Ok(self.s.m.int_const(i64t, i64::from(x as i32)))
+            Operand::Const(k) if inline64(k).is_some() => {
+                let x = inline64(k).expect("checked");
+                Ok(self.s.m.int_const(i64t, x as i64))
             }
             _ => {
                 // Literals and the null register: zero-extended.
@@ -11831,18 +11910,7 @@ impl<'a> Lower<'a> {
             }
             Operand::Const(128) => (self.s.m.i32(0), self.s.m.i32(0)),
             Operand::Const(c @ 240..=248) => {
-                const INLINE_F64: [f64; 9] = [
-                    0.5,
-                    -0.5,
-                    1.0,
-                    -1.0,
-                    2.0,
-                    -2.0,
-                    4.0,
-                    -4.0,
-                    1.0 / std::f64::consts::TAU,
-                ];
-                let bits = INLINE_F64[(c - 240) as usize].to_bits();
+                let bits = inline64(c).expect("an inline float");
                 (self.s.m.i32(bits as u32), self.s.m.i32((bits >> 32) as u32))
             }
             // GFX10 places a 32-bit literal in the high 32 bits of a 64-bit float operand.
@@ -16722,6 +16790,51 @@ mod int_image_load_tests {
         let mut n = 0;
         dxil_records(dxil, |blk, code, _| n += usize::from(blk == Some(12) && code == 34));
         n
+    }
+
+    /// The integer constants of the image-load program with `body` before its store of v0.
+    fn stored_constants(body: &[u32]) -> Vec<u32> {
+        dxil_int_constants(&emit_image_load_cs(body))
+    }
+
+    #[test]
+    fn a_64_bit_operand_reads_an_inline_float_as_a_double() {
+        // An inline float constant of a 64-bit operand is a double (LLVM's
+        // `getInlineImmVal64`): `s_mov_b64 s[12:13], 1.0` sets s13 to 0x3FF00000 and s12
+        // to 0. It used to be read as the f32's bits, zero- or sign-extended: s12 was
+        // 0x3F800000 and s13 0.
+        const fn s_mov_b64(sdst: u8, src0: u8) -> u32 {
+            0xBE80_0000 | (sdst as u32) << 16 | 0x04 << 8 | src0 as u32
+        }
+        const ONE: u8 = 242;
+        let high = stored_constants(&[s_mov_b64(12, ONE), vop1(0x001, 0, 13)]);
+        assert!(high.contains(&0x3FF0_0000), "s13 of 1.0: {high:x?}");
+        assert!(!high.contains(&0x3F80_0000), "s13 of 1.0: {high:x?}");
+        let low = stored_constants(&[s_mov_b64(12, ONE), vop1(0x001, 0, 12)]);
+        assert!(!low.contains(&0x3F80_0000), "s12 of 1.0: {low:x?}");
+        // The same through a vector 64-bit operand: v_lshlrev_b64 v[6:7], 0, 1.0.
+        let [lo, hi] = vop3(0x2FF, 6, 128, u16::from(ONE), 0);
+        let vector = stored_constants(&[lo, hi, vop1(0x001, 0, 256 + 7)]);
+        assert!(vector.contains(&0x3FF0_0000), "v7 of 1.0: {vector:x?}");
+        // Integers still sign-extend: -1 is all ones in both dwords.
+        let minus = stored_constants(&[s_mov_b64(12, 193), vop1(0x001, 0, 13)]);
+        assert!(minus.contains(&u32::MAX), "s13 of -1: {minus:x?}");
+    }
+
+    #[test]
+    fn inline_doubles_are_the_hardware_bits() {
+        let doubles = [0.5f64, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
+        for (c, d) in (240u8..).zip(doubles) {
+            assert_eq!(super::inline64(c), Some(d.to_bits()), "inline {c}");
+        }
+        // 1/(2 pi) cut short, not rounded (LLVM's `0x3fc45f306dc9c882`).
+        assert_eq!(super::inline64(248), Some(0x3FC4_5F30_6DC9_C882));
+        let nearest = (1.0 / std::f64::consts::TAU).to_bits();
+        assert_eq!(super::inline64(248).map(|b| b + 1), Some(nearest));
+        assert_eq!(super::inline64(128), Some(0));
+        assert_eq!(super::inline64(192), Some(64));
+        assert_eq!(super::inline64(208), Some(u64::MAX - 15));
+        assert_eq!(super::inline64(255), None);
     }
 
     #[test]

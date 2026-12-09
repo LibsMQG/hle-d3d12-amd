@@ -2244,13 +2244,15 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     let sized = map_read().as_ref().and_then(|m| m.get(&source)).map(|from| {
         let compact = (mode == COMPACT)
             .then(|| {
+                // Not built to be compacted first: such a source is counted as that, not as
+                // kept whole (review of the kept-whole change: the count before the check).
+                if !from.compactable {
+                    C[C_COMPACT_UNFLAGGED].fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
                 // (its compacted size was answered as its full size)
                 if keeps_whole(from.updatable) {
                     C[C_COMPACT_WHOLE].fetch_add(1, Ordering::Relaxed);
-                    return None;
-                }
-                if !from.compactable {
-                    C[C_COMPACT_UNFLAGGED].fetch_add(1, Ordering::Relaxed);
                     return None;
                 }
                 let n = from.compacted_size();

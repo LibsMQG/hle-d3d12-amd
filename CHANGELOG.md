@@ -3,7 +3,7 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
-## 2026-12-09 Night, fix for a GPU hang at a world load
+## 2026-12-09 Night, fix for a GPU hang, F10 and audio fixes, faster shader translator
 
 - A GPU hang (the driver resets) could come at a world load with the 21:00 version. The streamed textures' work,
   the likely cause, is back on the thread that sends frames, as before (HLE_STREAM_ASIDE=1 moves it to worker
@@ -11,6 +11,12 @@ updates has not got yet. Each version is a `## ` line (date and name) with `- ` 
 - Launcher: updates are checked again when the game closes, and a dot on the Version tab's icon says when one
   is there.
 - The newest versions' notes show again in the launcher's Updates.
+- F10 setting errors fixed (HLE_STALE_TAKEN_SKIP=0 turns the fix off); audio clicks in the game's compressed
+  sound fixed; a crash at start in 4K fixed; smaller fixes from community work.
+- Shader translator about 7 % faster with the same output, and multiplications translated as the game's data
+  needs (HLE_LEGACY_MUL=exact goes back to the earlier translation). The shader cache is rebuilt once: the first
+  menu takes about 3 minutes longer.
+- No new log on by default.
 
 ## 2026-12-09 Night, streaming aside, ray tracing kept whole
 

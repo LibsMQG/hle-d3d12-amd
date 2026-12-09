@@ -136,6 +136,7 @@ pub const SWITCHES: &[&str] = &[
     "HLE_HOST_WAVE",
     "HLE_JOIN_EDGES",
     "HLE_KILLS_GO_ON",
+    "HLE_LEGACY_MUL",
     "HLE_LOOP_EXIT",
     "HLE_LOOP_REPORT",
     "HLE_LOWER_BATCH",
