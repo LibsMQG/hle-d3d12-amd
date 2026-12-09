@@ -57,6 +57,18 @@ pub(crate) fn opt_release_held() -> bool {
     )
 }
 
+/// Whether to install the title's native fence wait detour on supported builds.
+/// `HLE_FENCE_WAIT=0` turns it off; `HLE_OPT_FENCE_WAIT=0` too.
+pub fn opt_fence_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = flag_on(std::env::var_os("HLE_FENCE_WAIT").as_deref())
+            && flag_on(std::env::var_os("HLE_OPT_FENCE_WAIT").as_deref());
+        tracing::info!(on, "perf: title fence wait (HLE_FENCE_WAIT)");
+        on
+    })
+}
+
 #[inline]
 pub(crate) fn opt_skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

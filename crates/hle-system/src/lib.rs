@@ -59,6 +59,7 @@ pub use hle_gpu::copyback;
 pub use hle_gpu::descriptor::translate_as_host;
 pub use hle_gpu::reflex;
 pub use hle_gpu::antilag;
+pub use hle_gpu::{fence::is_ours as fence_is_ours, fence::wait_on_address, opt_fence_wait};
 pub use modules::xmem::alias_pool_pages;
 pub use hle_gpu::title_wc_heap;
 pub use hle_gpu::wcdemand;
