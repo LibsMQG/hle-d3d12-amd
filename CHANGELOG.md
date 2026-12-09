@@ -3,6 +3,35 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-09 Evening, in game: clean foliage edges, audio, pad pointer
+
+- Foliage against the sky no longer shows thin stepped outlines (HLE_KILLS_GO_ON=0 brings the old form back).
+  The shaders are translated anew once after this update, so the first start takes longer.
+- Shader translator: simpler control flow, ray-query fixes, folded medians, about 1 % smaller shaders
+  (HLE_FLOAT_BITCASTS=0), f16 interpolation fixed.
+- Audio correctness fixes. With a pad, Windows' pointer hides and comes back with F10, the map, F6 and on
+  returning to the window.
+- Guards against rare crashes: phone photos, a DirectStorage store that cannot open, the on-screen keyboard
+  dialog. The pad's haptics start gain is held to -24..+24 dB like the F10 row.
+
+## 2026-12-09 Evening, launcher: start progress, short wait card
+
+- Start shows how far the start is, and the shader wait card is short: "Compiling shaders   1%   1,425 /
+  89,529   52/s   ~199 min", with the pipelines made per second.
+- Match this screen takes Windows' main screen, in its real pixels.
+- The program carries the release number as its version, and starts PowerShell without an execution policy
+  switch on its command line.
+
+## 2026-12-09 Evening, engine: lighter waits and passes, long-session watch
+
+- The title's fence wait sleeps instead of spinning (HLE_FENCE_WAIT=0); the heap pass keeps its spans' snapshot
+  between passes (HLE_HEAP_SPANS_CACHE=0); DirectStorage keeps its real-time queue class
+  (HLE_DSTORAGE_REALTIME=0).
+- Reports time each submission stage on the CPU (HLE_SUBMIT_STAGES=0), and a log line a minute watches long
+  sessions for the slow fps drop (HLE_SESSION_WATCH=0).
+- The warm pipeline manifest keeps its identity across diagnostic runs and notices a Windows update of the D3D12
+  files.
+
 ## 2026-12-09 In game: compact F10, live button icons, native ultrawide
 
 - F10 menu: compact, and it lists only the options that work on this engine. A launcher choice for an option the
