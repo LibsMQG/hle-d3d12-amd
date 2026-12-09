@@ -1,7 +1,12 @@
 # Changelog
 
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
-updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
+updates has not got yet. Each version is a `## 2026-12-09 Night, launcher: PlayStation pads
+
+- The launcher also reads DualShock 4, DualSense and DualSense Edge pads, over USB and Bluetooth, while its
+  window is in front: the same moves as with the other pads.
+
+## ` line (date and name) with `- ` lines under it.
 
 ## 2026-12-09 Night, launcher: drive it with a pad
 
