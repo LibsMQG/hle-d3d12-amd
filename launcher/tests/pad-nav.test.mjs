@@ -10,7 +10,7 @@ const page = readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf
 const begin = page.indexOf('// PAD-PURE-BEGIN');
 const end = page.indexOf('// PAD-PURE-END');
 assert.ok(begin > 0 && end > begin, 'the page has its PAD-PURE block');
-const pad = new Function(page.slice(begin, end) + '\nreturn { padHeld, padStep, padPick, PAD_FIRST, PAD_AGAIN };')();
+const pad = new Function(page.slice(begin, end) + '\nreturn { padHeld, padStep, padPick, padFromNative, PAD_FIRST, PAD_AGAIN };')();
 
 const btn = pressed => ({ pressed, value: pressed ? 1 : 0 });
 // A standard-mapping pad (an Xbox pad through XInput, a DualSense or DualShock 4) holding `names`.
@@ -84,4 +84,15 @@ test('left from the page reaches the tabs, at the same height first', () => {
 test('Home: down from the cards reaches Start at the bottom right', () => {
   const start = R(900, 640, 280, 66), hintLink = R(120, 655, 80, 16), card = R(800, 400, 200, 30);
   assert.equal(pad.padPick(card, [hintLink, start], 'down'), 1);
+});
+
+test('a PlayStation pad read from HID by the launcher counts as a standard pad', () => {
+  // Cross (bit 0), R1 (bit 5), d-pad left (bit 14); the left stick pushed down.
+  const p = pad.padFromNative({ id: 1, name: 'DualSense', buttons: 1 | 1 << 5 | 1 << 14, axes: [0, 90, 0, -40] });
+  assert.equal(p.mapping, 'standard');
+  assert.deepEqual(p.axes, [0, 0.9, 0, -0.4]);
+  assert.deepEqual([...pad.padHeld([p], new Map())].sort(), ['a', 'down', 'left', 'rb']);
+  // Options (bit 9) is Start; nothing held is nothing.
+  assert.deepEqual([...pad.padHeld([pad.padFromNative({ buttons: 1 << 9, axes: [0, 0, 0, 0] })], new Map())], ['start']);
+  assert.equal(pad.padHeld([pad.padFromNative({ buttons: 0, axes: [0, 0, 0, 0] })], new Map()).size, 0);
 });

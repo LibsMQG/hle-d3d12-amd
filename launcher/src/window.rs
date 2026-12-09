@@ -291,6 +291,10 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
     if let Err(e) = start_webview(hwnd) {
         no_webview(hwnd, &e.message());
     }
+    if shot.is_none() {
+        // PlayStation pads for the page's controller, read only while this window is in front.
+        crate::pad::start(hwnd, send);
+    }
     if shot.is_some() {
         thread::spawn(|| {
             thread::sleep(SHOT_AT_MOST);

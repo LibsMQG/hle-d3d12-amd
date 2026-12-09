@@ -30,6 +30,7 @@ mod saves;
 #[cfg(windows)]
 mod setup;
 mod logpack;
+mod pad;
 #[cfg(windows)]
 mod window;
 

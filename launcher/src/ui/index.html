@@ -2306,6 +2306,15 @@ function onMessage(m) {
     }
     case 'saved':
       break;
+    case 'pads':
+      // The PlayStation pads read from HID (only while this window is in front), beside the Gamepad
+      // API's own: a pad both list counts once per button all the same.
+      padNative = (m.pads || []).map(padFromNative);
+      if (padNative.length) {
+        if (padKind !== 'ps') { padKind = 'ps'; padHint(); }
+        if (!padLoop) padLoop = requestAnimationFrame(padPoll);
+      }
+      break;
     case 'logPack':
       logPack = m;
       render();
@@ -2610,6 +2619,16 @@ function padPick(from, rects, dir) {
   });
   return best;
 }
+
+// A PlayStation pad the launcher reads itself (from HID, launcher/src/pad.rs) as the Gamepad API
+// shows one: `buttons` a bit per standard button, `axes` in hundredths.
+function padFromNative(n) {
+  const buttons = Array.from({ length: 18 }, (_, i) => {
+    const on = ((n.buttons >>> i) & 1) === 1;
+    return { pressed: on, value: on ? 1 : 0 };
+  });
+  return { id: n.name || 'PlayStation', connected: true, mapping: 'standard', buttons, axes: (n.axes || []).map(v => v / 100) };
+}
 // PAD-PURE-END
 
 let padOn = false;         // a controller was the last thing used: the focus is drawn plainly
@@ -2617,6 +2636,7 @@ let padLoop = 0;           // the frame the pads are read at next
 let padMuted = true;       // after the window comes back to the front: nothing until every button is let go
 let padKind = 'xbox';      // which names the hint uses
 let padPicker = null;      // a list open over the page: { select }
+let padNative = [];        // the PlayStation pads the launcher reads itself, as the Gamepad API shows one
 const padHeldNow = new Map();
 
 const PAD_FOCUSABLE = 'button:not([disabled]),select:not([disabled]),input:not([disabled]):not([type=hidden]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])';
@@ -2808,8 +2828,8 @@ function padDo(a) {
 
 function padPoll(t) {
   padLoop = 0;
-  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
-  if (!pads.length) return; // gamepadconnected reads them again
+  const pads = (navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []).concat(padNative);
+  if (!pads.length) return; // gamepadconnected, or the launcher's own PlayStation pads, read them again
   padLoop = requestAnimationFrame(padPoll);
   // Only the window in front; back in front, nothing until every button is let go.
   if (!document.hasFocus()) { padMuted = true; padHeldNow.clear(); return; }
