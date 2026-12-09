@@ -1,7 +1,18 @@
 # Changelog
 
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
-updates has not got yet. Each version is a `## 2026-12-09 Night, streaming aside, ray tracing kept whole
+updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
+
+## 2026-12-09 Night, fix for a GPU hang at a world load
+
+- A GPU hang (the driver resets) could come at a world load with the 21:00 version. The streamed textures' work,
+  the likely cause, is back on the thread that sends frames, as before (HLE_STREAM_ASIDE=1 moves it to worker
+  threads again, for tests). Ray tracing kept whole and the clouds' fix stay on.
+- Launcher: updates are checked again when the game closes, and a dot on the Version tab's icon says when one
+  is there.
+- The newest versions' notes show again in the launcher's Updates.
+
+## 2026-12-09 Night, streaming aside, ray tracing kept whole
 
 - Streamed textures' work (mip copies, the texture events' drain) is done on worker threads instead of the thread
   that sends frames (HLE_STREAM_ASIDE=0 keeps it there). Community work.
@@ -31,8 +42,6 @@ updates has not got yet. Each version is a `## 2026-12-09 Night, streaming aside
 
 - The launcher also reads DualShock 4, DualSense and DualSense Edge pads, over USB and Bluetooth, while its
   window is in front: the same moves as with the other pads.
-
-## ` line (date and name) with `- ` lines under it.
 
 ## 2026-12-09 Night, launcher: drive it with a pad
 

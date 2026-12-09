@@ -9246,7 +9246,7 @@ impl Host {
         layer: &'static str,
         execute_part: Option<usize>,
     ) -> (windows::core::Result<()>, Vec<Small>) {
-        // One list, recorded here, with `HLE_STREAM_ASIDE=0`, as before.
+        // One list, recorded here, unless `HLE_STREAM_ASIDE=1`, as before.
         let cores = if crate::workers::stream_aside() { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { 1 };
         let shares = mip_list_shares(copies, cores);
         let mut lists = vec![first];

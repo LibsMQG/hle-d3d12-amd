@@ -1491,8 +1491,8 @@ fn detile(
         // detiled it, and not by the submission that sends its upload
         // (`Host::mips_send`): making placed textures there, a heap now and
         // then among them, took that thread up to 16 ms a frame while the
-        // title streamed (a 6 GB card near its budget). With
-        // `HLE_STREAM_ASIDE=0` the submission makes it, as before.
+        // title streamed (a 6 GB card near its budget). Unless
+        // `HLE_STREAM_ASIDE=1` the submission makes it, as before.
         if crate::workers::stream_aside() {
             let _ = hosted.texture(crate::texevents::Maker::Thread);
         }

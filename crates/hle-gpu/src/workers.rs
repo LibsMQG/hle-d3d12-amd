@@ -17,8 +17,9 @@ use std::sync::OnceLock;
 /// the work itself from then on, which is bounded, where a retry each call
 /// would cost a refused creation each time.
 ///
-/// With `HLE_STREAM_ASIDE=0` ([`stream_aside`]) no worker is started and
-/// every caller does its work itself, as before the workers.
+/// Without `HLE_STREAM_ASIDE=1` ([`stream_aside`], off by default) no
+/// worker is started and every caller does its work itself, as before the
+/// workers.
 pub(crate) fn running(once: &'static OnceLock<bool>, name: &'static str, body: impl FnOnce() + Send + 'static) -> bool {
     stream_aside() && running_with(once, name, || std::thread::Builder::new().name(name.into()).spawn(body).map(drop))
 }
@@ -26,23 +27,26 @@ pub(crate) fn running(once: &'static OnceLock<bool>, name: &'static str, body: i
 /// Whether the streaming's work is taken off the submission's thread: the
 /// workers above, the host textures of streamed levels made on the storage
 /// worker that detiled them (`crate::mips`), and the mip and drain copies
-/// recorded into several lists at once (`crate::host`). On unless
-/// `HLE_STREAM_ASIDE=0` (read once): then all of it is done on the
-/// submission's thread, as before.
+/// recorded into several lists at once (`crate::host`). Off unless
+/// `HLE_STREAM_ASIDE=1` (read once): then all of it is done on the
+/// submission's thread, as before. Off by default since a GPU hang at a
+/// world load with release v2026.12.09.2100 (device hung, RX 7900 XTX):
+/// a review found no fault in it, but it is the one change of that release
+/// that moves work between threads, and the hang came once in three loads.
 pub(crate) fn stream_aside() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = stream_aside_from(std::env::var("HLE_STREAM_ASIDE").ok().as_deref());
-        if !on {
-            tracing::info!("streaming: HLE_STREAM_ASIDE=0, the streamed textures' work stays on the submission's thread");
+        if on {
+            tracing::info!("streaming: HLE_STREAM_ASIDE=1, the streamed textures' work is taken off the submission's thread");
         }
         on
     })
 }
 
-/// [`stream_aside`] from the variable's value: off only for `0`.
+/// [`stream_aside`] from the variable's value: on only for `1`.
 fn stream_aside_from(value: Option<&str>) -> bool {
-    value.is_none_or(|v| v.trim() != "0")
+    value.is_some_and(|v| v.trim() == "1")
 }
 
 /// [`running`], with the thread's creation given (tests refuse it).
@@ -73,12 +77,14 @@ mod tests {
     }
 
     #[test]
-    fn only_zero_keeps_the_streaming_on_the_submissions_thread() {
-        assert!(stream_aside_from(None));
-        assert!(stream_aside_from(Some("1")));
-        assert!(stream_aside_from(Some("")));
+    fn only_one_takes_the_streaming_off_the_submissions_thread() {
+        assert!(!stream_aside_from(None));
+        assert!(!stream_aside_from(Some("")));
         assert!(!stream_aside_from(Some("0")));
         assert!(!stream_aside_from(Some(" 0 ")));
+        assert!(!stream_aside_from(Some("yes")));
+        assert!(stream_aside_from(Some("1")));
+        assert!(stream_aside_from(Some(" 1 ")));
     }
 
     #[test]

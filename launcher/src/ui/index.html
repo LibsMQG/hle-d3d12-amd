@@ -38,6 +38,8 @@ nav{width:84px;flex:none;background:var(--side);border-right:1px solid var(--sid
   gap:4px;font-size:11px;font-weight:500;color:var(--mute);text-align:center}
 .nav:hover{color:var(--text);background:#151920}
 .nav.on{background:#1D222B;color:var(--accent)}
+.nav{position:relative}
+.navbadge{position:absolute;top:5px;right:17px;width:9px;height:9px;border-radius:5px;background:var(--accent);box-shadow:0 0 0 2px var(--side)}
 .navsep{width:44px;height:1px;background:var(--cardline);margin:5px 0 1px}
 .navhead{font-size:10px;font-weight:600;letter-spacing:.14em;color:#6F7887;margin-bottom:2px}
 .expert{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:500;color:var(--mute2);padding:6px 4px}
@@ -374,7 +376,7 @@ const TABS = {
     groups: [['Controls', ['Controls', 'Prompts']], ['Mouse', ['MouseSens', 'MouseInvertY']], ['Driving', ['VehicleCamera', 'KeyboardDriving']], ['PlayStation controller', ['DsTriggers', 'DsHaptics']],
       ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies']], ['Testing', ['#logpack']]] },
   saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
-  updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens, downloaded only when you say so. Uninstall is at the bottom.' },
+  updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens and when the game closes, downloaded only when you say so. Uninstall is at the bottom.' },
   lab: { title: 'Lab', icon: 'lab', desc: "The game's settings whose effect on this engine is not measured yet. Change one, play, and the game's report says what it did; Make the log pack (Game tab, Testing) puts it in a zip to send us. With the game closed only." },
   system: { title: 'System', icon: 'engine', expert: true, desc: "This PC: the engine's build and preset, processor cores, the shaders and their caches, and the page file the game needs.",
     groups: [['Engine', ['#pc', 'Build', 'Preset', 'Cores', 'EmptyLists']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
@@ -597,7 +599,10 @@ function render() {
 function renderNav() {
   const nav = document.getElementById('nav');
   const item = p => h('button', { class: 'nav' + (page === p ? ' on' : ''), id: 'nav-' + p, 'aria-current': page === p ? 'page' : null,
-    onclick: () => go(p) }, icon(TABS[p].icon), TABS[p].nav || TABS[p].title);
+    title: p === 'updates' && updateAvailable() ? 'Update available' : null,
+    onclick: () => go(p) }, icon(TABS[p].icon), TABS[p].nav || TABS[p].title,
+    // Something new to install: a dot on the Version tab's icon (Home has its tile).
+    p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null);
   const basic = Object.keys(TABS).filter(p => !TABS[p].expert);
   const more = Object.keys(TABS).filter(p => TABS[p].expert);
   nav.replaceChildren(
@@ -2325,7 +2330,8 @@ function onMessage(m) {
         askFacts();
         // Home's page-file line, and the Memory tab.
         askMemory();
-        // Updates: checked once at the opening (no account; nothing changes until Update now).
+        // Updates: checked at the opening and again when the game closes (no account; nothing
+        // changes until Update now). Something new: a dot on the Version tab's icon, a tile on Home.
         if (!m.shot) checkUpdates();
         // Home's Continue: the saves of the folder in use (the Saves tab asks again when shown).
         if (!m.shot || page === 'home') askSaves();
@@ -2569,6 +2575,9 @@ function onMessage(m) {
       // What the start measured, and its end on the Output tab.
       askMemory();
       pollOutput(true);
+      // A new version may have come out while the game ran: checked again (no account; nothing
+      // changes until Update now).
+      checkUpdates();
       break;
   }
 }

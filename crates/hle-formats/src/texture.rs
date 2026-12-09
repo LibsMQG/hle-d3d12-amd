@@ -2435,4 +2435,209 @@ mod tests {
             "only {checked} random descriptions were valid"
         );
     }
+
+    /// The device-hang check of the 2100 release: every element a 3D layout
+    /// addresses, every mip's extent in every slab and every slice's levels
+    /// lie inside the size the title is told to allocate (and the card's
+    /// copies are made from), in both thick layouts; mips have the host
+    /// subresource's size; whole layouts detile and tile in that size.
+    #[test]
+    fn layouts_3d_stay_inside_their_size_in_both_thick_layouts() {
+        let sides: [[u32; 2]; 12] = [
+            [1, 1],
+            [2, 3],
+            [5, 5],
+            [16, 16],
+            [17, 9],
+            [32, 32],
+            [33, 65],
+            [64, 64],
+            [100, 37],
+            [128, 128],
+            [256, 64],
+            [300, 300],
+        ];
+        let depths = [
+            1u32, 2, 3, 8, 15, 16, 17, 31, 32, 33, 48, 64, 65, 100, 128, 256,
+        ];
+        let formats = [
+            (1u32, 1u32),
+            (2, 1),
+            (4, 1),
+            (8, 1),
+            (16, 1),
+            (8, 4),
+            (16, 4),
+        ];
+        let (mut checked, mut detiled, mut grew) = (0u32, 0u32, 0u32);
+        for swizzle in [Swizzle::SW_4KB_S, Swizzle::SW_64KB_S] {
+            for &(bpe, block) in &formats {
+                for &[w, h] in &sides {
+                    for &depth in &depths {
+                        let full = 32 - w.max(h).max(depth).leading_zeros();
+                        for mips in [1, 2.min(full), 3.min(full), full] {
+                            let d =
+                                desc(Dimension::Tex3d, [w, h, depth], mips, bpe, block, swizzle);
+                            let mut sizes = [0u64; 2];
+                            for (k, addrlib) in [false, true].into_iter().enumerate() {
+                                let l = Layout::new_with(&d, addrlib).expect("valid 3D layout");
+                                let what = format!("{d:?} addrlib {addrlib}");
+                                check_3d_bounds(&l, &what);
+                                sizes[k] = l.size;
+                                if l.size <= 1 << 20 {
+                                    detile_tile_whole(&l, &what);
+                                    detiled += 1;
+                                }
+                                checked += 1;
+                            }
+                            grew += u32::from(sizes[1] > sizes[0]);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 7 * 12 * 16 * 4 * 2);
+        assert!(detiled > 1000, "only {detiled} layouts detiled whole");
+        // addrlib repeats the chain in every slab: deep chains grow.
+        assert!(grew > 0);
+    }
+
+    /// The bounds [`layouts_3d_stay_inside_their_size_in_both_thick_layouts`]
+    /// checks for one layout.
+    fn check_3d_bounds(l: &Layout, what: &str) {
+        let d = &l.desc;
+        let bpe = u64::from(d.element_bytes);
+        assert!(l.size > 0, "{what}: no size");
+        assert_eq!(
+            l.size,
+            l.slice_size * u64::from(l.slices),
+            "{what}: size is not the slices"
+        );
+        assert!(
+            l.size.is_multiple_of(l.alignment),
+            "{what}: size {:#x} not whole blocks",
+            l.size
+        );
+        assert_eq!(l.bytes_from(0), l.size, "{what}");
+        for first in 0..d.mips {
+            assert!(
+                l.bytes_from(first) <= l.size,
+                "{what}: bytes_from({first}) past the size"
+            );
+        }
+        assert_eq!(l.mips.len(), d.mips as usize, "{what}: mip count");
+        // A slab holds `block[2]` depth slices; every depth slice has one.
+        let slabs = if l.packed {
+            d.depth.div_ceil(l.block[2])
+        } else {
+            l.slices
+        };
+        assert!(
+            u64::from(slabs) * u64::from(l.block[2]) >= u64::from(d.depth),
+            "{what}: slabs short"
+        );
+        for (i, m) in l.mips.iter().enumerate() {
+            let i = i as u32;
+            // As the host's subresource (D3D12 halves each side, at least 1).
+            assert_eq!(
+                m.width,
+                (d.width >> i).max(1).div_ceil(d.block),
+                "{what}: mip {i} width"
+            );
+            assert_eq!(
+                m.height,
+                (d.height >> i).max(1).div_ceil(d.block),
+                "{what}: mip {i} height"
+            );
+            assert_eq!(m.depth, (d.depth >> i).max(1), "{what}: mip {i} depth");
+            assert_eq!(l.subresource_depth(i), m.depth, "{what}");
+            // Every slab's piece of this mip inside the layout.
+            let extent = match m.tail {
+                Some(_) => l.alignment,
+                None => u64::from(m.pitch) * u64::from(m.rows) * bpe * u64::from(l.block[2]),
+            };
+            let mip_slabs = if l.thick {
+                m.depth.div_ceil(l.block[2])
+            } else {
+                m.depth
+            };
+            for s in 0..mip_slabs {
+                let start = if l.thick {
+                    l.slab_base(m, s)
+                } else {
+                    u64::from(s) * l.slice_size + m.offset
+                };
+                assert!(
+                    start + extent <= l.size,
+                    "{what}: mip {i} slab {s} at {start:#x}+{extent:#x} past size {:#x}",
+                    l.size
+                );
+            }
+            // Corners, the slab edges and the middle of every mip.
+            let xs = [0, m.width / 2, m.width - 1];
+            let ys = [0, m.height / 2, m.height - 1];
+            let mut zs = vec![0, m.depth / 2, m.depth - 1];
+            for edge in [
+                l.block[2] - 1,
+                l.block[2],
+                l.block[2] + 1,
+                2 * l.block[2] - 1,
+                2 * l.block[2],
+            ] {
+                if edge < m.depth {
+                    zs.push(edge);
+                }
+            }
+            for &z in &zs {
+                for &y in &ys {
+                    for &x in &xs {
+                        let at = l
+                            .offset(i, x, y, z)
+                            .unwrap_or_else(|e| panic!("{what}: mip {i} ({x},{y},{z}) {e:?}"));
+                        assert!(
+                            at + bpe <= l.size,
+                            "{what}: mip {i} element ({x},{y},{z}) at {at:#x} past size {:#x}",
+                            l.size
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Detiles every mip of `l` out of exactly its size, tiles them all
+    /// into another buffer of that size, and detiles them back: a mip that
+    /// lay over another would come back changed.
+    fn detile_tile_whole(l: &Layout, what: &str) {
+        let mut tiled = vec![0u8; l.size as usize];
+        fill_pattern(&mut tiled, l.size);
+        let pitches = |m: &Mip| {
+            let row = m.width as usize * l.desc.element_bytes as usize;
+            (row, row * m.height as usize)
+        };
+        let mut images = Vec::with_capacity(l.mips.len());
+        for (i, m) in l.mips.iter().enumerate() {
+            let (row, depth_pitch) = pitches(m);
+            let mut linear = vec![0u8; depth_pitch * m.depth as usize];
+            l.detile(&tiled, i as u32, 0, &mut linear, row, depth_pitch)
+                .unwrap_or_else(|e| panic!("{what}: mip {i} detile {e:?}"));
+            images.push(linear);
+        }
+        let mut again = vec![0u8; l.size as usize];
+        for (i, (m, linear)) in l.mips.iter().zip(&images).enumerate() {
+            let (row, depth_pitch) = pitches(m);
+            l.tile(&mut again, i as u32, 0, linear, row, depth_pitch)
+                .unwrap_or_else(|e| panic!("{what}: mip {i} tile {e:?}"));
+        }
+        for (i, (m, linear)) in l.mips.iter().zip(&images).enumerate() {
+            let (row, depth_pitch) = pitches(m);
+            let mut back = vec![0u8; linear.len()];
+            l.detile(&again, i as u32, 0, &mut back, row, depth_pitch)
+                .unwrap_or_else(|e| panic!("{what}: mip {i} detile back {e:?}"));
+            assert!(
+                back == *linear,
+                "{what}: mip {i} changed: another mip lies over it"
+            );
+        }
+    }
 }
