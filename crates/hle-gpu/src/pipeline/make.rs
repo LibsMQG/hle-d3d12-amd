@@ -69,6 +69,10 @@ pub(crate) struct Pending {
     /// When its last making began (`crate::host::now_ms`, plus one; 0 never):
     /// a long wait for it is the making since then plus its time in the queue.
     make_began_ms: AtomicU64,
+    /// Put back in the queue once because another worker was making the
+    /// same host pipeline (`super::blobs::deferring`): the next time, the
+    /// worker waits.
+    put_back: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -113,6 +117,7 @@ impl Pending {
             world: AtomicBool::new(false),
             ahead: AtomicBool::new(false),
             make_began_ms: AtomicU64::new(0),
+            put_back: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -136,6 +141,7 @@ impl Pending {
             world: AtomicBool::new(false),
             ahead: AtomicBool::new(false),
             make_began_ms: AtomicU64::new(0),
+            put_back: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -268,6 +274,11 @@ impl Pending {
                 made
             },
         );
+        // Put back in the queue (another worker is making the same host
+        // pipeline): neither made nor failed, the worker queues it again.
+        if super::blobs::put_back_now() {
+            return;
+        }
         // Passed over and released: only now is it not made.
         let (passed_over, skipped) = passed_over_counted(skip, warmed.is_none());
         if passed_over {
@@ -2216,6 +2227,7 @@ impl Queue {
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
+        let requested_now = requested.is_some();
         // A queued entry can have been asked for since, and claimed.
         let p = requested
             .or_else(|| {
@@ -2226,10 +2238,36 @@ impl Queue {
                 std::iter::from_fn(|| self.queued.pop_front())
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })?;
+        POPPED_ASKED.set(requested_now);
         p.queue_state.store(MAKING, Ordering::Relaxed);
         p.maker.store(worker_id(worker), Ordering::Release);
         Some(p)
     }
+
+    /// Puts back a pipeline a worker took and did not make, another worker
+    /// making the same host pipeline (`super::blobs::deferring`): queued
+    /// again at the end, as if never taken; first among those asked for if a
+    /// draw or dispatch asked for it meanwhile.
+    fn put_back(&mut self, p: &Arc<Pending>) {
+        p.make_began_ms.store(0, Ordering::Relaxed);
+        if p.asked.load(Ordering::Relaxed) != u64::MAX {
+            p.queue_state.store(REQUESTED, Ordering::Relaxed);
+            self.requested.push_front(p.clone());
+            return;
+        }
+        p.queue_state.store(QUEUED, Ordering::Relaxed);
+        if p.computes() {
+            self.compute_queued.push_back(p.clone());
+        } else {
+            self.queued.push_back(p.clone());
+        }
+    }
+}
+
+thread_local! {
+    /// Whether the pipeline this worker last took ([`Queue::pop`]) was one
+    /// a title thread asked for.
+    static POPPED_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static AVAILABLE: Condvar = Condvar::new();
@@ -2346,9 +2384,11 @@ fn worker_count() -> (usize, usize) {
 }
 
 /// What one pipeline worker may take while the driver compiles, for `max`:
-/// 400-600 MB of working set a compile; measured on 12 threads and 32 GiB,
-/// 8 workers 9.9 GB private at most and 12 workers 11.5 GB.
-const MAX_WORKER_MIB: u64 = 512;
+/// measured 2026-12-08 on 24 threads and 32 GiB, a cold cache, the giant
+/// compute set included: 17 workers took the process from 3.5 to 7.1 GB
+/// private, about 210 MB a worker, so 320 MiB leaves a margin (it was 512,
+/// which held this PC at 17 of its 24 processors).
+const MAX_WORKER_MIB: u64 = 320;
 
 /// The memory `max` leaves free: for Windows, other programs and the title,
 /// which grows past its menu while the workers are still at work.
@@ -2551,6 +2591,12 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
             });
             let began = Instant::now();
             BUSY.fetch_add(1, Ordering::Relaxed);
+            // At the menu, one no title thread asked for, not put back
+            // before: if another worker is making the same host pipeline,
+            // put back in the queue and the next taken
+            // (`super::blobs::deferring`).
+            let may_put_back = holding_input() && !POPPED_ASKED.get() && !p.put_back.load(Ordering::Relaxed);
+            let put_back;
             {
                 // Cleared however `make` ends: no stale maker
                 // for a waiter to raise.
@@ -2559,9 +2605,16 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
                 // returns: `lost` accounts for what follows for it.
                 let _compile = Compile::begin(slot, &p);
                 p.make_began_ms.store(crate::host::now_ms() + 1, Ordering::Relaxed);
-                p.make();
+                put_back = super::blobs::deferring(may_put_back, || p.make()).1;
             }
             BUSY.fetch_sub(1, Ordering::Relaxed);
+            if put_back {
+                p.put_back.store(true, Ordering::Relaxed);
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).put_back(&p);
+                AVAILABLE.notify_one();
+                raised = after_made(lock, mark, raised);
+                continue;
+            }
             // Raised by a waiter: only the worker sets itself
             // back, at its next pipeline ([`after_made`]).
             raised = after_made(lock, mark, raised);
@@ -3601,6 +3654,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_put_back_goes_last_or_first_if_asked_for_meanwhile() {
+        let mut queue = Queue::new();
+        let [c1, c2, c3] = [pending("compute", "c1"), pending("compute", "c2"), pending("compute", "c3")];
+        for p in [&c1, &c2, &c3] {
+            assert_eq!(queue.push(p, QUEUED), Some(true));
+        }
+        let taken = queue.pop(0).unwrap();
+        assert_eq!(taken.shaders[0].hash, "c1");
+        queue.put_back(&taken);
+        assert_eq!(taken.queue_state.load(Ordering::Relaxed), QUEUED);
+        // Taken again, and asked for by a draw before it is put back.
+        let taken = queue.pop(0).unwrap();
+        assert_eq!(taken.shaders[0].hash, "c2");
+        taken.asked.store(7, Ordering::Relaxed);
+        queue.put_back(&taken);
+        assert_eq!(drained(&mut queue), ["c2", "c3", "c1"]);
+    }
+
+    #[test]
     fn queue_passes_over_one_a_title_thread_claimed() {
         let mut queue = Queue::new();
         let [a, b] = [pending("compute", "a"), pending("compute", "b")];
@@ -3614,9 +3686,14 @@ mod tests {
     fn hold_priority_switch_parses() {
         assert!(parse_raise_in_hold(Some("normal")));
         assert!(parse_raise_in_hold(Some(" 1 ")));
-        assert_eq!(parse_raise_in_hold(Some("other")), RAISE_IN_HOLD_DEFAULT);
         assert!(!parse_raise_in_hold(Some("Below")));
-        assert_eq!(parse_raise_in_hold(None), RAISE_IN_HOLD_DEFAULT);
+        assert!(!parse_raise_in_hold(Some(" 0 ")));
+        // The default is below normal on every host: `normal` is opt-in only.
+        // Literals, not `RAISE_IN_HOLD_DEFAULT`, so flipping the default fails.
+        assert!(!parse_raise_in_hold(None));
+        assert!(!parse_raise_in_hold(Some("")));
+        assert!(!parse_raise_in_hold(Some("other")));
+        assert!(!raised_now(true, parse_raise_in_hold(None)));
     }
 
     #[test]
@@ -3645,8 +3722,10 @@ mod tests {
         let (d, h) = (default_workers_for(24, Some(31)), hold_workers_for(24, Some(31)));
         assert_eq!(max_counts(24, d, h, gib(22), true), (8, 24));
         assert_eq!(max_counts(24, d, h, gib(22), false), (12, 24));
-        // The same PC with 14 GiB free: 16 fit past the 6 GiB left free.
-        assert_eq!(max_counts(24, d, h, gib(14), true), (8, 16));
+        // The same PC with 14 GiB free: all 24 fit past the 6 GiB left free;
+        // with 10 GiB free, 12.
+        assert_eq!(max_counts(24, d, h, gib(14), true), (8, 24));
+        assert_eq!(max_counts(24, d, h, gib(10), true), (8, 12));
         // Little free memory: never fewer than the default hold.
         assert_eq!(max_counts(24, d, h, gib(7), true), (8, h));
         // Free memory unknown: the default hold.

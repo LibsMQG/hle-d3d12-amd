@@ -123,7 +123,10 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{bvh_fences_enabled, heap_first_lane_enabled, host_uses_wave32, set_host_amd, set_host_max_wave};
+pub use lower::{
+    bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_float_bits, host_uses_wave32, scalar_blocks_enabled,
+    set_host_amd, set_host_max_wave, set_host_nvidia,
+};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -690,6 +693,12 @@ thread_local! {
 /// with the error of the attempt that had them go on; taken once.
 pub fn live_quads_fell_back() -> Option<ShaderError> {
     FELL_BACK.take()
+}
+
+/// Restarts of the lowering saved on this thread since the last call, by gathering every
+/// join a pass finds without a DXIL form (`HLE_LOWER_BATCH`), taken.
+pub fn lowering_restarts_saved() -> u64 {
+    lower::take_restarts_saved()
 }
 
 /// The kills of the last emission on this thread ([`emit`]) whose branch a lane takes by its

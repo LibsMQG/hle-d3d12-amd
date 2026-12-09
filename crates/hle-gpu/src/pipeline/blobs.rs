@@ -428,12 +428,71 @@ pub(crate) fn removal_note() -> String {
 /// A pipeline's name on disk: the hash of what its host
 /// description holds.
 pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> String {
+    CODE_BYTES.set(code.iter().map(|c| c.len() as u64).sum());
     let mut h = blake3::Hasher::new();
     for part in [kind.as_bytes(), root].into_iter().chain(code.iter().copied()).chain([state.as_bytes()]) {
         h.update(&(part.len() as u64).to_le_bytes());
         h.update(part);
     }
     h.finalize().to_hex()[..32].to_owned()
+}
+
+thread_local! {
+    /// The bytes of host code of the pipeline last named on this thread
+    /// ([`name`]), for [`timed`].
+    static CODE_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `HLE_PIPELINE_TIMES=<file>`: one line a pipeline the host creates, in
+/// the order they end: the seconds since the start, `blob` (from its cached
+/// blob) or `made` (compiled), its kind, the driver's milliseconds, the
+/// bytes of its host code (DXIL, all stages) and its name. For which
+/// pipelines the driver's compiler spends the first start's time on.
+fn times_file() -> Option<&'static Mutex<std::io::BufWriter<std::fs::File>>> {
+    static FILE: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let path = std::env::var_os("HLE_PIPELINE_TIMES").filter(|p| !p.is_empty())?;
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(file) => {
+                tracing::info!(file = %Path::new(&path).display(), "pipeline times: one line a pipeline created (HLE_PIPELINE_TIMES)");
+                let mut w = std::io::BufWriter::new(file);
+                let _ = std::io::Write::write_all(&mut w, b"seconds\tfrom\tkind\tdriver_ms\tdxil_bytes\tname\n");
+                Some(Mutex::new(w))
+            }
+            Err(e) => {
+                tracing::warn!(file = %Path::new(&path).display(), error = %e, "pipeline times: the file could not be opened");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// A line of [`times_file`]; written out every 256 lines and at each save.
+fn timed(from: &str, kind: usize, driver: Duration, name: &str) {
+    let Some(file) = times_file() else { return };
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    let start = *START.get_or_init(Instant::now);
+    let line = format!(
+        "{:.3}\t{from}\t{}\t{:.1}\t{}\t{name}\n",
+        start.elapsed().as_secs_f64(),
+        KINDS.get(kind).copied().unwrap_or("other"),
+        driver.as_secs_f64() * 1e3,
+        CODE_BYTES.get(),
+    );
+    let mut w = file.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::io::Write::write_all(&mut *w, line.as_bytes());
+    if LINES.fetch_add(1, Relaxed) % 256 == 255 {
+        let _ = std::io::Write::flush(&mut *w);
+    }
+}
+
+/// [`times_file`] written out.
+fn times_flush() {
+    if let Some(file) = times_file() {
+        let _ = std::io::Write::flush(&mut *file.lock().unwrap_or_else(|e| e.into_inner()));
+    }
 }
 
 /// The entry's file for the pipeline named `name` ([`name`], 32 hex
@@ -504,7 +563,7 @@ pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, 
 /// this thread ([`unless_on_disk`]): not a failure, and not to be tried
 /// another way.
 pub(crate) fn passed_over() -> bool {
-    WARMING.get().1
+    WARMING.get().1 || DEFER.get().1
 }
 
 /// Runs `f` counting the pipelines it creates as in play: made by a title
@@ -686,6 +745,87 @@ pub(crate) fn pipeline(
     pipeline_in(store(), name, kind, create, cached_blob)
 }
 
+/// The names of the pipelines being made now (`HLE_PIPELINE_ONCE`, on by
+/// default; `0` turns it off): two workers that ask for the same pipeline
+/// at once (two listed recipes that come to the same root signature, code
+/// and state) made it twice, a giant compute program's seconds of driver
+/// time twice (11 pipelines and 58 driver-seconds in the 2026-12-08 cold
+/// run); the second now waits for the first and loads its blob.
+static MAKING: (Mutex<Vec<String>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+/// Pipelines a worker waited for while another made them ([`MAKING`]).
+static WAITED_FOR: AtomicU64 = AtomicU64::new(0);
+
+/// Pipelines a worker put back in the queue because another was making
+/// them ([`deferring`]).
+static PUT_BACK: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Whether this thread may put back a pipeline another is making, and
+    /// whether it did ([`deferring`]).
+    static DEFER: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+/// Runs `make` letting [`pipeline`] put back, rather than wait for, a
+/// pipeline another worker is making (`HLE_PIPELINE_ONCE`) when `allowed`:
+/// a queue worker at the menu, with one no title thread asked for
+/// (`super::make`). The creation then fails as one passed over
+/// ([`passed_over`]); the second value says it was put back, for the
+/// worker to queue it again and take the next.
+pub(crate) fn deferring<T>(allowed: bool, make: impl FnOnce() -> T) -> (T, bool) {
+    DEFER.set((allowed, false));
+    let made = make();
+    let (_, put_back) = DEFER.replace((false, false));
+    (made, put_back)
+}
+
+/// Whether [`pipeline`] put back the pipeline it was last asked for on
+/// this thread, inside [`deferring`].
+pub(crate) fn put_back_now() -> bool {
+    DEFER.get().1
+}
+
+/// A name in [`MAKING`] while held.
+struct Making(Option<String>);
+
+impl Making {
+    /// `None`: another worker is making it and this one put it back
+    /// ([`deferring`]).
+    fn enter(name: &str) -> Option<Making> {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var("HLE_PIPELINE_ONCE").map_or(true, |v| v.trim() != "0")) {
+            return Some(Making(None));
+        }
+        let mut making = MAKING.0.lock().unwrap_or_else(|e| e.into_inner());
+        if making.iter().any(|n| n == name) && DEFER.get().0 {
+            DEFER.set((true, true));
+            PUT_BACK.fetch_add(1, Relaxed);
+            return None;
+        }
+        if making.iter().any(|n| n == name) {
+            WAITED_FOR.fetch_add(1, Relaxed);
+            let _zone = hle_tracy::zone!("pipeline: wait for the worker making it");
+            while making.iter().any(|n| n == name) {
+                making = MAKING.1.wait(making).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        making.push(name.to_owned());
+        Some(Making(Some(name.to_owned())))
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let Some(name) = self.0.take() else { return };
+        let mut making = MAKING.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = making.iter().position(|n| *n == name) {
+            making.swap_remove(i);
+        }
+        drop(making);
+        MAKING.1.notify_all();
+    }
+}
+
 fn pipeline_in<T>(
     store: Option<&Store>,
     name: &str,
@@ -699,6 +839,13 @@ fn pipeline_in<T>(
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
+    // Held until the blob is kept: a worker asking for a pipeline another
+    // is making waits for it, then creates it from that blob; or, where it
+    // may ([`deferring`]), puts it back in the queue and takes the next.
+    let _once = match store.map(|_| Making::enter(name)) {
+        Some(None) => return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT)),
+        once => once,
+    };
     let began = Instant::now();
     let (found, replace) = match store.map_or(Found::Absent, |store| read(store, name)) {
         Found::Blob(blob) => {
@@ -711,6 +858,7 @@ fn pipeline_in<T>(
                 Ok(pso) => {
                     let driver = created.elapsed();
                     COUNTS.with_blob[kind].add(driver);
+                    timed("blob", kind, driver, name);
                     note_in_play(true, driver);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
@@ -758,6 +906,7 @@ fn pipeline_in<T>(
     };
     let driver = created.elapsed();
     COUNTS.without[kind].add(driver);
+    timed("made", kind, driver, name);
     note_in_play(false, driver);
     MADE.fetch_add(1, Relaxed);
     crate::host::trail(|| {
@@ -996,6 +1145,7 @@ mod drain_tests {
 /// The counts' line, said `at` a save of the list, the end, or the
 /// diagnostics report.
 fn say(at: &str) {
+    times_flush();
     let refused = {
         let refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
         let n: u64 = refused.values().sum();
@@ -1013,10 +1163,12 @@ fn say(at: &str) {
         .join("; ");
     let loaded: u64 = COUNTS.with_blob.iter().map(Timed::n).sum();
     let made: u64 = COUNTS.without.iter().map(Timed::n).sum();
-    tracing::debug!(
+    tracing::info!(
         at,
         loaded_with_blob = loaded,
         made_without = made,
+        waited_for_the_worker_making_it = WAITED_FOR.load(Relaxed),
+        put_back_in_the_queue = PUT_BACK.load(Relaxed),
         no_entry = COUNTS.absent.load(Relaxed),
         damaged = COUNTS.damaged.load(Relaxed),
         refused = %refused,
@@ -1033,7 +1185,8 @@ fn say(at: &str) {
         create_without = %by_kind(&COUNTS.without),
         blob_mb = %blob_mb,
         "pipeline blobs since the start: pipelines created with their blob and made without one (no entry \
-         on disk, a damaged entry, or a blob the host refused, by result code), entries written by the writer \
+         on disk, a damaged entry, or a blob the host refused, by result code), those a worker waited for while \
+         another made them or put back in the queue for it (HLE_PIPELINE_ONCE), entries written by the writer \
          thread and their MB, its queue now and at most, and the times: writes, GetCachedBlob, reads, creation \
          with a blob and without by kind, and the MB of the blobs created with by kind"
     );

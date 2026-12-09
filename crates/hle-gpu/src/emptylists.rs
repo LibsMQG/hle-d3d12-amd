@@ -1,5 +1,5 @@
 //! Host lists with nothing for the card left out of their submission
-//! (`crate::host::HostList::skippable`): the switch,
+//! (`crate::host::HostList::skippable_after_steps`): the switch,
 //! read from `HLE_SKIP_EMPTY_LISTS` at the start and set from the settings
 //! menu while the title runs, and how many it left out.
 

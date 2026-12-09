@@ -572,7 +572,7 @@ fn take_map_inputs() -> (Option<DragStep>, i32) {
 /// map's cursor where the mouse is, and apply the drag and the wheel.
 unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     let Some(ret) = MAP_CAM_CALLS.with(|c| c.borrow_mut().pop()) else {
-        std::process::abort();
+        crate::hook_return_lost("the map camera hook (mapmouse)");
     };
     // SAFETY: `after_code`'s return-address slot on the stack.
     unsafe { *slot = ret };
@@ -755,11 +755,15 @@ impl Ui {
     }
 
     /// Follows the map opening and closing; true while it is open.
+    /// A newly opened map starts without a mouse cursor: only fresh mouse
+    /// movement on it shows one, so a pad-opened map never inherits a stale
+    /// position from the last mouse session.
     fn sync(&mut self, on_map: bool) -> bool {
         if on_map != self.on_map {
             *self = Self::new();
             self.on_map = on_map;
             if on_map {
+                CURSOR_ACTIVE.store(false, Ordering::Relaxed);
                 // SAFETY: plain key state queries.
                 let down = |vk: u16| unsafe {
                     windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(i32::from(vk)) < 0
@@ -1128,6 +1132,15 @@ pub unsafe fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_the_map_starts_without_a_stale_mouse_cursor() {
+        CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+        let mut ui = Ui::new();
+        assert!(ui.sync(true));
+        assert!(!CURSOR_ACTIVE.load(Ordering::Relaxed));
+        CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    }
 
     #[test]
     fn map_mouse_is_full_unless_set_to_0_or_wheel() {

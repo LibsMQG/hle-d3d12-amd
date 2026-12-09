@@ -194,11 +194,21 @@ pub(crate) struct OnList {
     /// A title query is open on the list: its draws are told
     /// ([`drawn`]).
     open: std::sync::atomic::AtomicBool,
+    /// True once any occlusion query segment/open query was recorded on the
+    /// list since its last reset (even after `EndQuery` / `close` cleared `open`).
+    touched: std::sync::atomic::AtomicBool,
 }
 
 impl OnList {
     pub(crate) fn open(&self) -> bool {
         self.open.load(Ordering::Relaxed)
+    }
+    pub(crate) fn has_work(&self) -> bool {
+        self.open() || self.touched.load(Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(crate) fn mark_touched_for_test(&self) {
+        self.touched.store(true, Ordering::Relaxed);
     }
     /// The list's steps name `answers` (a resolve's): held until its reset.
     pub(crate) fn hold(&self, answers: Arc<Answers>) {
@@ -409,14 +419,13 @@ fn chunk() -> Option<Chunk> {
 
 /// The title's `BeginQuery(heap, kind, index)` on host list `list`.
 pub(crate) fn begin(list: &crate::host::HostList, heap: This, kind: u32, index: u32) {
-    // Its answers come from the list's run: the list runs.
-    list.must_run();
     count(C_BEGINS + type_place(kind), 1);
     if kind != OCCLUSION {
         return;
     }
     let Some(heap) = occlusion(heap, index) else { return };
     let mut q = list.queries().state();
+    list.queries().touched.store(true, Ordering::Relaxed);
     q.hold(&heap.answers);
     q.end_segment(list);
     // Begun again while open: what it counted so far is not its answer.
@@ -452,13 +461,13 @@ pub(crate) fn begin(list: &crate::host::HostList, heap: This, kind: u32, index: 
 
 /// The title's `EndQuery(heap, kind, index)` on host list `list`.
 pub(crate) fn end(list: &crate::host::HostList, heap: This, kind: u32, index: u32) {
-    list.must_run();
     count(C_ENDS + type_place(kind), 1);
     if kind != OCCLUSION {
         return;
     }
     let Some(heap) = occlusion(heap, index) else { return };
     let mut q = list.queries().state();
+    list.queries().touched.store(true, Ordering::Relaxed);
     q.hold(&heap.answers);
     match q.open.iter().position(|o| Arc::ptr_eq(&o.answers, &heap.answers) && o.index == index) {
         None => {
@@ -543,13 +552,13 @@ pub(crate) fn take_over(list: &crate::host::HostList, open: Vec<Open>) {
     if open.is_empty() {
         return;
     }
-    list.must_run();
     let mut q = list.queries().state();
     for o in &open {
         q.hold(&o.answers);
     }
     q.open = open;
     q.begin_segment(list);
+    list.queries().touched.store(true, Ordering::Relaxed);
     list.queries().open.store(true, Ordering::Relaxed);
 }
 
@@ -600,6 +609,7 @@ pub(crate) fn reset(list: &crate::host::HostList) {
     q.segment = None;
     q.open.clear();
     q.held.clear();
+    list.queries().touched.store(false, Ordering::Relaxed);
     list.queries().open.store(false, Ordering::Relaxed);
 }
 

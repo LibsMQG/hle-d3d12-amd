@@ -293,7 +293,7 @@ pub(crate) fn skipped() {
 }
 
 /// Host lists a submission left out as they held nothing for
-/// the card (`crate::host::HostList::skippable`), since the last report.
+/// the card (`crate::host::HostList::skippable_after_steps`), since the last report.
 static SKIPPED_EMPTY: AtomicU64 = AtomicU64::new(0);
 
 /// A submission left out a host list with nothing for the card.
@@ -301,37 +301,17 @@ pub(crate) fn skipped_empty() {
     SKIPPED_EMPTY.fetch_add(1, Relaxed);
 }
 
-/// Since the last report (diagnostics): host lists sent that hold no work
-/// by `crate::host::HostList::untouched` (no draw, dispatch, copy, clear,
-/// texture state or bottom-of-pipe write; barriers on no texture and state
-/// alone do not count).
-#[cfg(feature = "diagnostics")]
-static UNTOUCHED: AtomicU64 = AtomicU64::new(0);
-
-/// A host list with no work by that measure was sent (diagnostics).
-#[cfg(feature = "diagnostics")]
-pub(crate) fn sent_untouched() {
-    UNTOUCHED.fetch_add(1, Relaxed);
-}
-
 /// The report's line, per frame (every build, beside the host objects
 /// made).
 pub(crate) fn log(frames: f64) {
     let [used, reset, lists, skipped] = [USED, RESET, LISTS, SKIPPED].map(|i| COUNTS[i].swap(0, Relaxed));
     let free = FREE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(Vec::len).sum::<usize>();
-    #[cfg(feature = "diagnostics")]
-    let untouched = format!(
-        "; host lists sent that hold no work (no draw, dispatch, copy, clear, texture state or bottom-of-pipe write) {:.1}",
-        UNTOUCHED.swap(0, Relaxed) as f64 / frames
-    );
-    #[cfg(not(feature = "diagnostics"))]
-    let untouched = "";
     let empty = SKIPPED_EMPTY.swap(0, Relaxed) as f64 / frames;
     crate::emptylists::note(empty);
     tracing::debug!(
         "command allocators a frame: {:.1} recorded into, {:.1} lists opened on them ({:.1} an allocator), {:.1} reset; \
          {} alive, {free} of them reset and free; host lists not sent as they held nothing {:.1}, as they held \
-         nothing for the card {empty:.1}{untouched}",
+         nothing for the card {empty:.1}",
         used as f64 / frames,
         lists as f64 / frames,
         lists as f64 / used.max(1) as f64,
