@@ -49,6 +49,9 @@ if (-not $NoBuild) {
     $config = "target.x86_64-pc-windows-msvc.rustflags=[$($flags -join ',')]"
     $before = $env:HLE_RELEASE_VERSION
     $env:HLE_RELEASE_VERSION = $Version
+    # The name the program shows in its caption and log (src/header.rs): a release, not "dev".
+    $beforeBuild = $env:HLE_BUILD
+    $env:HLE_BUILD = "v$Version-amd"
     try {
         foreach ($dir in $repo, (Join-Path $repo 'launcher')) {
             Write-Host "Building in $dir (cargo build --locked --release, into target\publish)"
@@ -56,7 +59,7 @@ if (-not $NoBuild) {
             try { & cargo build --locked --release --target-dir $pub --config $config } finally { Pop-Location }
             if ($LASTEXITCODE -ne 0) { throw "The build in $dir failed." }
         }
-    } finally { $env:HLE_RELEASE_VERSION = $before }
+    } finally { $env:HLE_RELEASE_VERSION = $before; $env:HLE_BUILD = $beforeBuild }
 }
 $exes = [ordered]@{ 'target\release\hle.exe' = (Join-Path $bin 'hle.exe'); 'target\release\hle-launcher.exe' = (Join-Path $bin 'hle-launcher.exe') }
 foreach ($exe in $exes.Values) {
