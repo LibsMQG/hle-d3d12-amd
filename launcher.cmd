@@ -18,7 +18,9 @@ if exist "%~dp0target\release\hle-launcher.exe" (
   start "" /D "%~dp0" "%~dp0target\release\hle-launcher.exe"
   exit /b 0
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\launcher.ps1"
+rem  PowerShell's Process-scope policy, inherited by what it starts: the scripts run on any PC's default.
+set "PSExecutionPolicyPreference=Bypass"
+powershell -NoProfile -File "%~dp0scripts\launcher.ps1"
 if errorlevel 1 (
   echo.
   pause

@@ -1,9 +1,12 @@
 //! What the build adds to the exe:
 //! - the commit it is built from, for the Updates tab (`HLE_LAUNCHER_COMMIT`): `git rev-parse HEAD` in
 //!   this folder, "unknown" without git. Built again when HEAD moves (its file and its reflog).
+//! - its version (`HLE_LAUNCHER_VERSION`): the release's number when `HLE_RELEASE_VERSION` says it
+//!   (scripts/make-release.ps1 sets it: `2026.12.09.1131`, four numbers of at most 65535), else the
+//!   crate's version (an everyday build).
 //! - its resources: the version information Windows shows in the file's Properties (name, maker,
 //!   licence, version) and the manifest `res/hle-launcher.manifest` (runs as the user, no
-//!   administrator rights; Windows 10 and 11). Compiled by the Windows SDK's `rc.exe` (the SDK is
+//!   administrator rights; Windows 10 and 11), its version written in as the exe's. Compiled by the Windows SDK's `rc.exe` (the SDK is
 //!   needed for the engine anyway); without it a warning, and the exe has no resources.
 //! - its icon, when this PC has one: `HLE_LAUNCHER_ICON` (a path), else `%LOCALAPPDATA%\hle\icon.ico` (the
 //!   one the Files tab's Launcher icon picks). The picture is never in the repository: a build without one
@@ -67,8 +70,7 @@ fn icon_file() -> Option<PathBuf> {
 /// The `.rc` file: version information, the manifest (resource type 24, id 1) and the icon (id 1) when
 /// there is one.
 fn rc_text(version: &str, commit: &str, manifest: &Path, icon: Option<&Path>) -> String {
-    let mut n: Vec<u16> = version.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
-    n.resize(4, 0);
+    let n = numbers(version);
     let numbers = format!("{},{},{},{}", n[0], n[1], n[2], n[3]);
     let product = match commit.get(..8) {
         Some(short) if commit != "unknown" => format!("{version} ({short})"),
@@ -102,9 +104,41 @@ fn rc_text(version: &str, commit: &str, manifest: &Path, icon: Option<&Path>) ->
     )
 }
 
-fn resources(commit: &str) {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("res").join("hle-launcher.manifest");
-    println!("cargo:rerun-if-changed={}", manifest.display());
+/// The four numbers of a version for Windows (VERSIONINFO, the manifest): `2026.12.09.1131` ->
+/// 2026, 12, 9, 1131; `0.1.0` -> 0, 1, 0, 0.
+fn numbers(version: &str) -> [u16; 4] {
+    let mut n = [0u16; 4];
+    for (slot, part) in n.iter_mut().zip(version.split(['.', '-', '+'])) {
+        *slot = part.parse().unwrap_or(0);
+    }
+    n
+}
+
+/// The exe's version: the release's (`HLE_RELEASE_VERSION`, checked: one to four numbers of at most
+/// 65535, as Windows keeps them), else the crate's.
+fn version() -> String {
+    println!("cargo:rerun-if-env-changed=HLE_RELEASE_VERSION");
+    match std::env::var("HLE_RELEASE_VERSION").ok().filter(|v| !v.trim().is_empty()) {
+        Some(v) => {
+            let v = v.trim().to_string();
+            let parts: Vec<&str> = v.split('.').collect();
+            let ok = parts.len() <= 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok_and(|n| n <= 65535));
+            assert!(ok, "HLE_RELEASE_VERSION is {v:?}: a release's version is up to four numbers of at most 65535 (2026.12.09.1131)");
+            v
+        }
+        None => std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string()),
+    }
+}
+
+/// The manifest with the exe's version in its assemblyIdentity (`version="0.1.0.0"` in the file).
+fn manifest_text(text: &str, version: &str) -> String {
+    let n = numbers(version);
+    text.replacen("version=\"0.1.0.0\"", &format!("version=\"{}.{}.{}.{}\"", n[0], n[1], n[2], n[3]), 1)
+}
+
+fn resources(commit: &str, version: &str) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("res").join("hle-launcher.manifest");
+    println!("cargo:rerun-if-changed={}", source.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -115,11 +149,15 @@ fn resources(commit: &str) {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let rc_file = out.join("hle-launcher.rc");
     let res_file = out.join("hle-launcher.res");
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let text = std::fs::read_to_string(&source).unwrap_or_else(|e| panic!("{} not read: {e}", source.display()));
+    assert!(text.contains("version=\"0.1.0.0\""), "{} has no version=\"0.1.0.0\" to write the exe's version in", source.display());
+    let written = manifest_text(&text, version);
+    let manifest = out.join("hle-launcher.manifest");
+    std::fs::write(&manifest, written).unwrap_or_else(|e| panic!("{} not written: {e}", manifest.display()));
     // The .rc is UTF-8 (a profile folder with accents in its name): rc.exe told so with /c65001. An icon rc.exe
     // refuses (a damaged .ico) is left out with a warning rather than failing the build (and an update).
     let compile = |icon: Option<&Path>| -> Result<(), String> {
-        std::fs::write(&rc_file, rc_text(&version, commit, &manifest, icon)).map_err(|e| format!("the .rc file not written: {e}"))?;
+        std::fs::write(&rc_file, rc_text(version, commit, &manifest, icon)).map_err(|e| format!("the .rc file not written: {e}"))?;
         match Command::new(&rc).arg("/nologo").arg("/c65001").arg("/fo").arg(&res_file).arg(&rc_file).status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("{} {} ended with {s}", rc.display(), rc_file.display())),
@@ -150,5 +188,7 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    resources(commit);
+    let version = version();
+    println!("cargo:rustc-env=HLE_LAUNCHER_VERSION={version}");
+    resources(commit, &version);
 }

@@ -72,6 +72,18 @@ struct Args {
 /// The commit this exe was built from (`build.rs`), or "unknown".
 const COMMIT: &str = env!("HLE_LAUNCHER_COMMIT");
 
+/// `powershell.exe -NoProfile`, allowed to run this repository's scripts on any PC: Windows' client
+/// default (Restricted) runs none, and RemoteSigned refuses an unsigned .ps1 that came from the internet
+/// (the release zip passes the download's mark on to its files). The allowance is PowerShell's Process
+/// scope, its `PSExecutionPolicyPreference` variable in the child's environment (what
+/// `Set-ExecutionPolicy -Scope Process` sets), not a switch on its command line; the PowerShell it starts
+/// in turn inherits it. A policy set by Group Policy still wins, as it would over the switch.
+pub(crate) fn powershell() -> std::process::Command {
+    let mut c = std::process::Command::new("powershell.exe");
+    c.env("PSExecutionPolicyPreference", "Bypass").arg("-NoProfile");
+    c
+}
+
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args::default();
     while let Some(arg) = args.next() {
@@ -454,8 +466,8 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let script = repo.join("scripts").join("launcher.ps1");
         let out = std::env::temp_dir().join(format!("hle-launcher-spec-test-{}.json", std::process::id()));
-        let status = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        let status = powershell()
+            .arg("-File")
             .arg(&script)
             .arg("-Spec")
             .arg("-Log")
@@ -471,7 +483,7 @@ mod tests {
         assert!(
             now.trim() == SPEC.trim(),
             "launcher/src/ui/spec.json is not what launcher.ps1 -Spec says now; write it again with\n  \
-             powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\launcher.ps1 -Spec -Log launcher\\src\\ui\\spec.json"
+             powershell -NoProfile -File scripts\\launcher.ps1 -Spec -Log launcher\\src\\ui\\spec.json"
         );
     }
 }

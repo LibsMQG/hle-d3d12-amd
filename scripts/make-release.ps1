@@ -22,6 +22,12 @@ $now = (Get-Date).ToUniversalTime()
 if (-not $Version) { $Version = $now.ToString('yyyy.MM.dd.HHmm') }
 $built = $now.ToString('yyyy-MM-ddTHH:mm:ssZ')
 $zipName = 'hle-d3d12-amd-windows-x64.zip'
+# The launcher (and so the setup) carries this version in its Properties and its manifest (launcher\build.rs,
+# HLE_RELEASE_VERSION). Windows keeps up to four numbers of at most 65535: any other version is refused here,
+# before anything is built.
+if ($Version -notmatch '^\d{1,5}(\.\d{1,5}){0,3}$' -or @($Version.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count) {
+    throw "-Version $Version is not up to four numbers of at most 65535 (2026.12.08.1830): the launcher could not carry it."
+}
 
 # The two exes are built here, in a folder of their own (target\publish), with the builder's folders taken
 # out of them: Rust writes into an exe the source path of every place that can stop with an error, and the
@@ -41,17 +47,24 @@ if (-not $NoBuild) {
         }) + "'-Clink-arg=/PDBALTPATH:%_PDB%'"
     # Added to what .cargo\config.toml already gives (launcher\: the C runtime linked in).
     $config = "target.x86_64-pc-windows-msvc.rustflags=[$($flags -join ',')]"
-    foreach ($dir in $repo, (Join-Path $repo 'launcher')) {
-        Write-Host "Building in $dir (cargo build --locked --release, into target\publish)"
-        Push-Location $dir
-        try { & cargo build --locked --release --target-dir $pub --config $config } finally { Pop-Location }
-        if ($LASTEXITCODE -ne 0) { throw "The build in $dir failed." }
-    }
+    $before = $env:HLE_RELEASE_VERSION
+    $env:HLE_RELEASE_VERSION = $Version
+    try {
+        foreach ($dir in $repo, (Join-Path $repo 'launcher')) {
+            Write-Host "Building in $dir (cargo build --locked --release, into target\publish)"
+            Push-Location $dir
+            try { & cargo build --locked --release --target-dir $pub --config $config } finally { Pop-Location }
+            if ($LASTEXITCODE -ne 0) { throw "The build in $dir failed." }
+        }
+    } finally { $env:HLE_RELEASE_VERSION = $before }
 }
 $exes = [ordered]@{ 'target\release\hle.exe' = (Join-Path $bin 'hle.exe'); 'target\release\hle-launcher.exe' = (Join-Path $bin 'hle-launcher.exe') }
 foreach ($exe in $exes.Values) {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "$exe is not built: run this without -NoBuild." }
 }
+# The launcher says this release's version (Properties: FileVersion; ProductVersion '<version> (<commit>)').
+$said = (Get-Item -LiteralPath $exes['target\release\hle-launcher.exe']).VersionInfo.FileVersion
+if ($said -ne $Version) { throw "hle-launcher.exe says version '$said', not ${Version}: build it again without -NoBuild." }
 # Nothing of the builder's PC in what is published: no user folder, no cargo folder, no repository folder,
 # looked for as bytes and as UTF-16, any case.
 $marks = @('\users\', '/users/') + @($remaps | ForEach-Object { [IO.Path]::GetFullPath($_[0]).TrimEnd('\').ToLowerInvariant() }) +

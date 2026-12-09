@@ -843,7 +843,7 @@ fn log_about() -> String {
     };
     format!(
         "hle-launcher {} ({COMMIT})\r\nMade by Game > Testing > Make the log pack, cleaned on the tester's PC.\r\nLab: {lab}\r\n",
-        env!("CARGO_PKG_VERSION")
+        env!("HLE_LAUNCHER_VERSION")
     )
 }
 
@@ -943,7 +943,7 @@ fn hello() {
         p.repo.as_deref().map_or("null".to_string(), json_path),
         json_path(&p.logs),
         json_str(&view),
-        json_str(env!("CARGO_PKG_VERSION")),
+        json_str(env!("HLE_LAUNCHER_VERSION")),
         json_str(COMMIT),
         shortcut_there().as_deref().map_or("null".to_string(), json_path),
         icon_there().as_deref().map_or("null".to_string(), json_path),
@@ -1535,10 +1535,11 @@ fn temp_file(what: &str, ext: &str) -> PathBuf {
     std::env::temp_dir().join(format!("hle-launcher-{what}-{}.{ext}", std::process::id()))
 }
 
-/// `powershell.exe -File launcher.ps1 ...`, with no console window, from the repository folder.
+/// `powershell.exe -File launcher.ps1 ...` (`crate::powershell`), with no console window, from the
+/// repository folder.
 fn engine(script: &Path) -> Command {
-    let mut c = Command::new("powershell.exe");
-    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script);
+    let mut c = crate::powershell();
+    c.arg("-File").arg(script);
     if let Some(repo) = &paths().repo {
         c.current_dir(repo);
     }
@@ -1827,8 +1828,8 @@ fn set_pagefile(rest: &str) {
         quote(&script),
         quote(&out)
     );
-    let child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &command])
+    let child = crate::powershell()
+        .args(["-Command", &command])
         .current_dir(&repo)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
