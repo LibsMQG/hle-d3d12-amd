@@ -1,7 +1,13 @@
 # Changelog
 
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
-updates has not got yet. Each version is a `## 2026-12-09 Night, in game: a bar while shaders rebuild, faster rebuilds
+updates has not got yet. Each version is a `## 2026-12-09 Night, F10: shadows
+
+- The compact F10 menu has a Shadows section: shadow quality, soft shadows, ray-traced directional and local
+  shadows, screen-space shadows, alpha shadows and grass shadows, changed live.
+- The program's caption and log name the release it is ("AMD build") instead of "dev".
+
+## 2026-12-09 Night, in game: a bar while shaders rebuild, faster rebuilds
 
 - Whenever the game stands still for 200 ms or more while pipelines are made, a "Rebuilding shaders" bar shows
   over the last picture (HLE_REBUILD_BAR=0 turns it off). The F10 menu says which settings bring that pause.
