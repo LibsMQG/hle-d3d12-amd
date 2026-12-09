@@ -16,6 +16,7 @@
 //! `present` (swap chain).
 
 mod submitzones;
+pub use submitzones::stages_timed as submit_stages_timed;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
@@ -110,6 +111,7 @@ mod primitive;
 pub mod query;
 pub mod queue;
 mod queues;
+mod record_stats;
 pub mod reflex;
 pub mod regions;
 mod residency;

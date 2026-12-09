@@ -1051,6 +1051,7 @@ mod copy_runs_tests {
 pub(crate) fn copy_line(frames: f64) {
     let c: [u64; 2 * COPY_CLASSES + 2] = std::array::from_fn(|i| COPY_COUNTS[i].swap(0, Ordering::Relaxed));
     let waits = COPY_WAITS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    crate::record_stats::report(frames, &c[..2 * COPY_CLASSES]);
     if c.iter().all(|&v| v == 0) && waits == [0, 0] {
         return;
     }
@@ -2400,12 +2401,13 @@ pub fn on_report(report: fn()) {
 }
 
 /// What the runtime prints with each report in every build, release too
-/// (`hle-system` gameinput's line).
-static ON_EVERY_REPORT: OnceLock<fn()> = OnceLock::new();
+/// (`hle-system` gameinput's line, the title fence wait's), in the order they
+/// were added.
+static ON_EVERY_REPORT: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
 
-/// Sets what the runtime prints with each report, in every build.
+/// Adds to what the runtime prints with each report, in every build.
 pub fn on_every_report(report: fn()) {
-    let _ = ON_EVERY_REPORT.set(report);
+    ON_EVERY_REPORT.lock().unwrap_or_else(|e| e.into_inner()).push(report);
 }
 
 /// What each of the layer's threads that does a frame's work beside the
@@ -8227,6 +8229,7 @@ impl Host {
             None
         };
         let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
+        crate::submitzones::part(crate::submitzones::Place::CopiesRecorded);
         if total > 0 {
             if !pieces.is_empty() {
                 crate::sparse::send(self);
@@ -8485,6 +8488,7 @@ impl Host {
 
     pub(crate) fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>]) {
         let _zone = hle_tracy::zone!("copy_send");
+        crate::record_stats::requested(copies.len());
         if copies.is_empty() {
             return;
         }
@@ -11354,6 +11358,7 @@ impl Host {
         // ahead of this submission's lists, then the slots the events wrote.
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
         self.texture_send(this_submission);
+        crate::submitzones::to(crate::submitzones::Place::OpenUses);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -11387,6 +11392,7 @@ impl Host {
                 crate::bufobj::submitting(used);
             }
         }
+        crate::submitzones::open_uses(sent_objects.len());
         #[cfg(feature = "diagnostics")]
         crate::bufobj::check::sweep();
         // Taken buffers' and buffer objects' bytes
@@ -15315,7 +15321,8 @@ impl Meter {
             crate::submitzones::report();
             crate::shadow::memory_line();
             crate::descriptor::fill_line();
-            if let Some(report) = ON_EVERY_REPORT.get() {
+            let every = ON_EVERY_REPORT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            for report in every {
                 report();
             }
             #[cfg(feature = "diagnostics")]

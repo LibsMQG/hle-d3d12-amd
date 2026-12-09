@@ -34,9 +34,30 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
             base + f.rva, f.entry, f.rip_relative, fence_wait_detour as *const () as usize, &FENCE_WAIT_ORIG,
         )
     } {
-        Ok(()) => tracing::info!("hook: installed title fence wait"),
+        Ok(()) => {
+            tracing::info!("hook: installed title fence wait");
+            if hle_gpu::submit_stages_timed() {
+                hle_gpu::on_every_report(fence_wait_window);
+            }
+        }
         Err(error) => tracing::warn!(%error, "hook: could not install title fence wait"),
     }
+}
+
+/// With the frame line (`HLE_SUBMIT_STAGES`): the fence wait's counters
+/// since the last line, so a stretch of a run reads on its own.
+fn fence_wait_window() {
+    static LAST: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    let now = [&FAST_HITS, &SPIN_HITS, &WAKE_HITS, &TIMEOUT_HITS, &TIMEOUTS, &FALLBACKS, &FOREIGN]
+        .map(|c| c.load(Ordering::Relaxed));
+    let d: Vec<u64> = now.iter().zip(&LAST).map(|(&n, last)| n.saturating_sub(last.swap(n, Ordering::Relaxed))).collect();
+    if d.iter().all(|&x| x == 0) {
+        return;
+    }
+    tracing::info!(
+        "title fence wait since the last line: {} at once, {} after spinning, {} woken, {} on the timeout, {} timeouts,          {} to the title's own wait ({} not our fence)",
+        d[0], d[1], d[2], d[3], d[4], d[5], d[6]
+    );
 }
 
 #[repr(C)]

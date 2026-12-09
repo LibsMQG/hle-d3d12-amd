@@ -3063,6 +3063,18 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 
 mod thin;
 
+/// Who translates the title's lists now ([`thin`]): `off`, `ours` or
+/// `title` (the submission stages' line).
+pub(crate) fn translated_by() -> &'static str {
+    if !thin::on() {
+        "off"
+    } else if thin::deferring() {
+        "ours"
+    } else {
+        "title"
+    }
+}
+
 /// Whether list calls are written down and translated by threads of ours
 /// (`HLE_DEFER_LISTS=1`).
 pub(crate) fn thin_on() -> bool {

@@ -957,6 +957,11 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+
+/// The blob writer's line with the submission stages' (`blobs::writer_line`).
+pub(crate) fn blobs_writer_line() {
+    blobs::writer_line();
+}
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod created;
 pub(crate) mod host;

@@ -53,7 +53,18 @@ pub(crate) enum Place {
     Snapshots,
     PiecesSend,
     TextureSend,
+    /// The open uses of buffer objects the lists made ([`open_uses`]).
+    OpenUses,
     SmallSend,
+    /// The fed heap's copies taken: its lock and the shards' locks, the
+    /// writers waited for (`heapfeed::take_all`).
+    FeedTake,
+    /// The fed heap's copies put in their numbered order
+    /// (`heapfeed::merge_in_seq`).
+    FeedOrder,
+    /// The copies recorded for the copy queue (`Host::copy_send_refs`) and
+    /// their buffers retired.
+    CopiesRecorded,
     CardBefore,
     /// The host's `ExecuteCommandLists` of the lists, its `Signal`, the
     /// card clock's signal.
@@ -104,7 +115,7 @@ thread_local! {
 }
 
 /// How many of [`Place`]'s first variants are stages of `Host::submit`.
-pub(crate) const STAGES: usize = 17;
+pub(crate) const STAGES: usize = 21;
 
 /// The stages' names in the report line, in [`Place`]'s order.
 const STAGE_NAMES: [&str; STAGES] = [
@@ -120,7 +131,11 @@ const STAGE_NAMES: [&str; STAGES] = [
     "snapshots",
     "pieces_send",
     "texture_send",
+    "open uses",
     "small_send",
+    "heap feed take",
+    "heap feed order",
+    "copies recorded",
     "card_before",
     "execute",
     "after the send",
@@ -202,7 +217,37 @@ pub(crate) fn report() {
         return;
     }
     let (per_frame, submissions) = take_per_frame(frames);
-    tracing::info!("{}", report_text(frames, &per_frame, submissions));
+    let open = OPEN_USES.swap(0, Ordering::Relaxed);
+    let most = OPEN_USES_MOST.swap(0, Ordering::Relaxed);
+    tracing::info!(
+        "{}; open uses {:.1} a frame (at most {most} in one submission); lists translated by {}",
+        report_text(frames, &per_frame, submissions),
+        open as f64 / frames as f64,
+        crate::list::translated_by(),
+    );
+    crate::pipeline::blobs_writer_line();
+    crate::record_stats::window_line(frames);
+}
+
+/// Open uses of buffer objects counted since the last [`report`], and the
+/// most in one submission.
+static OPEN_USES: AtomicU64 = AtomicU64::new(0);
+static OPEN_USES_MOST: AtomicU64 = AtomicU64::new(0);
+
+/// A submission's open uses of buffer objects, each object once
+/// (`Host::submit`'s `sent_objects`): counted when the stages are timed.
+pub(crate) fn open_uses(n: usize) {
+    if TIMED.get().is_none() {
+        return;
+    }
+    OPEN_USES.fetch_add(n as u64, Ordering::Relaxed);
+    OPEN_USES_MOST.fetch_max(n as u64, Ordering::Relaxed);
+}
+
+/// Whether the stages of `Host::submit` are timed, for the lines of other
+/// crates that go with them (`HLE_SUBMIT_STAGES`).
+pub fn stages_timed() -> bool {
+    stages_on()
 }
 
 fn of(place: Place) -> Zone {
@@ -223,7 +268,11 @@ fn of(place: Place) -> Zone {
         Place::Snapshots => at!("submit: snapshots"),
         Place::PiecesSend => at!("submit: pieces_send"),
         Place::TextureSend => at!("submit: texture_send"),
+        Place::OpenUses => at!("submit: open uses"),
         Place::SmallSend => at!("submit: small_send"),
+        Place::FeedTake => at!("submit: heap feed take"),
+        Place::FeedOrder => at!("submit: heap feed order"),
+        Place::CopiesRecorded => at!("submit: copies recorded"),
         Place::CardBefore => at!("submit: card_before"),
         Place::Execute => at!("submit: execute and signal"),
         Place::After => at!("submit: after the send"),
@@ -296,6 +345,17 @@ impl Drop for Opened {
     }
 }
 
+/// The next stage of a submission, timed only: no profiler zone, for the
+/// parts of a stage inside functions that are not only called from a
+/// submission (outside one it does nothing).
+pub(crate) fn part(place: Place) {
+    if let Some(stage) = stage_of(place)
+        && TIMED.get().is_some()
+    {
+        timed_to(Some(stage));
+    }
+}
+
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
     if let Some(stage) = stage_of(place)
@@ -349,6 +409,11 @@ mod tests {
         assert_eq!(STAGE_NAMES[stage_of(Place::TextureSend).unwrap()], "texture_send");
         assert_eq!(STAGE_NAMES[stage_of(Place::SmallSend).unwrap()], "small_send");
         assert_eq!(STAGE_NAMES[stage_of(Place::Sync).unwrap()], "waited-for submission");
+        assert_eq!(stage_of(Place::Sync), Some(STAGES - 1));
+        assert_eq!(STAGE_NAMES[stage_of(Place::OpenUses).unwrap()], "open uses");
+        assert_eq!(STAGE_NAMES[stage_of(Place::FeedTake).unwrap()], "heap feed take");
+        assert_eq!(STAGE_NAMES[stage_of(Place::FeedOrder).unwrap()], "heap feed order");
+        assert_eq!(STAGE_NAMES[stage_of(Place::CopiesRecorded).unwrap()], "copies recorded");
         assert_eq!(stage_of(Place::Queue), None);
         assert_eq!(stage_of(Place::Most), None);
     }
@@ -398,7 +463,12 @@ mod tests {
             Place::Snapshots,
             Place::PiecesSend,
             Place::TextureSend,
+            Place::OpenUses,
             Place::SmallSend,
+            Place::FeedTake,
+            Place::FeedOrder,
+            Place::FeedTake,
+            Place::CopiesRecorded,
             Place::CardBefore,
             Place::Execute,
             Place::After,
@@ -426,6 +496,44 @@ mod tests {
             per_submission * 100.0 / 1e6
         );
         assert!(per_stage < 1000.0, "{per_stage} ns a stage");
+    }
+
+    #[test]
+    fn a_part_times_like_a_stage_and_outside_a_submission_does_nothing() {
+        std::thread::spawn(|| {
+            let at = Place::FeedOrder as usize;
+            let before = SUMS[at].load(Ordering::Relaxed);
+            TIMED.set(None);
+            part(Place::FeedOrder);
+            assert!(TIMED.get().is_none(), "outside a submission nothing is timed");
+            open_uses(500);
+            timed_to(Some(Place::SmallSend as usize));
+            part(Place::FeedOrder);
+            assert_eq!(TIMED.get().map(|(s, _)| s), Some(at));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            timed_to(None);
+            assert!(SUMS[at].load(Ordering::Relaxed) - before >= 2_000_000);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn open_uses_count_only_inside_a_timed_submission_and_keep_the_most() {
+        std::thread::spawn(|| {
+            TIMED.set(None);
+            let before = OPEN_USES.load(Ordering::Relaxed);
+            open_uses(1_000_000);
+            assert_eq!(OPEN_USES.load(Ordering::Relaxed), before, "outside a submission: not counted");
+            timed_to(Some(Place::OpenUses as usize));
+            open_uses(7);
+            open_uses(3);
+            timed_to(None);
+            assert!(OPEN_USES.load(Ordering::Relaxed) >= before + 10);
+            assert!(OPEN_USES_MOST.load(Ordering::Relaxed) >= 7);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

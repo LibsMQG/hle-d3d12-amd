@@ -698,7 +698,9 @@ fn take_all(number: u64, feed_queued: &mut Vec<Queued>) -> usize {
         queues.push(q);
     }
     drop(held);
+    crate::submitzones::part(crate::submitzones::Place::FeedOrder);
     merge_in_seq(feed_queued, queues, |q| q.seq);
+    crate::submitzones::part(crate::submitzones::Place::FeedTake);
     generation
 }
 
@@ -2209,6 +2211,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
     if !QUEUED.load(Ordering::Acquire) {
         return None;
     }
+    crate::submitzones::part(crate::submitzones::Place::FeedTake);
     let generation;
     let (queued, buffer) = {
         let mut feed = feed();
@@ -2241,6 +2244,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     if !QUEUED.load(Ordering::Acquire) {
         return;
     }
+    crate::submitzones::part(crate::submitzones::Place::FeedTake);
     let generation;
     let (queued, buffer) = {
         let mut feed = feed();
@@ -2262,6 +2266,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     if crate::cardzones::times() {
         lie(&queued);
     }
+    crate::submitzones::part(crate::submitzones::Place::CopiesRecorded);
     // Borrow both destination (`&buffer`) and source (`&q.buffer`) via `CopyRef`
     // so `copy_send_refs` performs zero per-copy COM AddRef/Release traffic.
     let copies: Vec<CopyRef<'_>> = queued

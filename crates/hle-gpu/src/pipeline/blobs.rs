@@ -1204,6 +1204,30 @@ fn say(at: &str) {
     );
 }
 
+/// With the submission stages' line (`submitzones::report`, every build):
+/// while the writer thread has entries queued, and once more when its queue
+/// has emptied, the queue and what it wrote since the last line. Says when a
+/// cache made anew is on the disk, the stretch a run's first minutes in the
+/// world share with it.
+pub(crate) fn writer_line() {
+    static WAS_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static LAST: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    let queue = COUNTS.queue.load(Relaxed);
+    if !(WAS_QUEUED.swap(queue > 0, Relaxed) || queue > 0) {
+        return;
+    }
+    let written = COUNTS.written.load(Relaxed);
+    let bytes = COUNTS.written_bytes.load(Relaxed);
+    let new = written.saturating_sub(LAST[0].swap(written, Relaxed));
+    let new_bytes = bytes.saturating_sub(LAST[1].swap(bytes, Relaxed));
+    tracing::info!(
+        "pipeline blobs writer: queue {queue} (at most {}), {new} written since the last line ({:.1} MB), {written}          since the start{}",
+        COUNTS.queue_peak.load(Relaxed),
+        new_bytes as f64 / 1e6,
+        if queue == 0 { "; queue empty" } else { "" },
+    );
+}
+
 /// The diagnostics report's line (`copystat`).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
