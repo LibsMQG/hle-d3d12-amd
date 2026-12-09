@@ -1,6 +1,6 @@
 //! The settings menu, compact (the default): a solid panel at the right edge of the picture,
-//! halfway down, in two levels. First the five sections alone (Smoothness, Image, Controls,
-//! Screen, Game); A (Enter) opens one and shows only its rows; B (Esc) goes back, and from the
+//! halfway down, in two levels. First the six sections alone (Smoothness, Image, Shadows,
+//! Controls, Screen, Game); A (Enter) opens one and shows only its rows; B (Esc) goes back, and from the
 //! sections closes the menu. Under the row picked, a line says what it does and when a change
 //! shows ("You see it right away" / "Applies from the next start"); at the foot, the keys of the
 //! device in use.
@@ -33,6 +33,19 @@ const LAYOUT: &[(&str, &[&str])] = &[
     (
         "compact.tab.image",
         &["upscaler_sharpening", "exposure", "gamma", "motion_blur", "motion_blur_scale", "texture_detail", "taa", "scaling_mode"],
+    ),
+    // (Read by the title, their effect on this host not measured: the user tries them live.)
+    (
+        "compact.tab.shadows",
+        &[
+            "directional_shadow_quality",
+            "shadow_soft_shadows",
+            "rt_directional_shadows",
+            "directional_screen_space_shadow_quality",
+            "rt_local_shadows",
+            "shadow_alpha_shadow_quality",
+            "shadow_grass_shadows",
+        ],
     ),
     (
         "compact.tab.controls",
@@ -94,7 +107,8 @@ pub(super) fn tabs(s: &State) -> Vec<Tab> {
                             Some(key) => super::super::extra::start(key).map(Item::Start),
                             None => find(k)
                                 .filter(|&o| {
-                                    s.opts[o].def.page == Page::Picture && !unused(s, &s.opts[o]) && !idle(s, k)
+                                    matches!(s.opts[o].def.page, Page::Picture | Page::Untested)
+                                        && !unused(s, &s.opts[o]) && !idle(s, k)
                                 })
                                 .map(Item::Opt),
                         },
