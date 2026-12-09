@@ -3,6 +3,37 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-09 In game: compact F10, live button icons, native ultrawide
+
+- F10 menu: compact, and it lists only the options that work on this engine. A launcher choice for an option the
+  game takes while it runs (upscaler, frame generation, frame rate, sharpening, latency) is now the starting
+  value: F10 can change it during play. HLE_ENV_LOCKS=1 keeps the old fixed values.
+- Button icons follow what you used last: key caps for keyboard and mouse, the pad's own symbols for each pad
+  (HLE_PROMPTS_LIVE=0 keeps them fixed). The overlay is drawn off the render thread and the pipeline wait shows
+  plain words; HLE_UI=classic brings back the old overlay and menu.
+- Native ultrawide: 3440x1440 (21:9) and 5120x1440 (32:9) in Output, where the screen is that large: more of the
+  picture to the sides instead of black bars.
+- Pads: a PlayStation pad keeps its slot, rumble and triggers when another pad is unplugged. HDR reads the
+  display it is shown on, also when a CPU's built-in graphics is listed first.
+
+## 2026-12-09 Launcher: game report, log pack, Lab
+
+- Home shows a report of the last game: how it went, with the settings it used.
+- Game > Testing > Make the log pack: the last game's log, frame times and report in one zip on the Desktop,
+  cleaned of user, PC and folder names, for you to send by hand (the launcher sends nothing).
+- New Driving page, and a Lab page with the game's settings whose effect is not measured yet.
+- Saves: Restore last backup. More choices, the saves folder, Continue on Home, a backup before each start, the
+  launcher in Italian, and its own icon. Release exes no longer carry the builder's folders.
+
+## 2026-12-09 Engine: newer AMD base, steadier and lighter
+
+- A newer AMD base with a scoped shader cache and one compile per pipeline; AMD correctness fixes (memory
+  budget, tile mappings, buffer views, released slots, card waits).
+- Less CPU work on the submitting thread and for draws; compute pipelines made largest first; two compiler
+  workers in play; the F10 frame-rate cap takes effect at once.
+- Ray-traced lighting clamps its indirect dispatches, against GPU hangs; pipelines recheck the memory guard
+  when a guarded build finishes. The preload can size its threads to this PC's free memory at the menu.
+
 ## 2026-12-08 Install folder of your choice, and uninstall
 
 - The setup asks where to install: Change folder… picks any folder you can write in (the copy goes into
