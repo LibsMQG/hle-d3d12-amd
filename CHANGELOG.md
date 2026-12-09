@@ -3,6 +3,20 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-09 Night, launcher: drive it with a pad
+
+- The launcher can be driven with a controller: d-pad or left stick move between what can be pressed, A presses,
+  B goes back, LB and RB change tab, Start presses Start on Home, the right stick scrolls. The buttons' names
+  show at the bottom while a pad is in use; a mouse or a key takes the pad's look away.
+
+## 2026-12-09 Night, engine: light release log, steadier on driver and memory trouble
+
+- The release log keeps errors, warnings, the fps line and the frame times. Periodic and diagnostic lines are
+  off by default, each with its HLE_LOG_* switch; HLE_LOG_REPORTS=1 turns them all on.
+- A pipeline creation that finds the device lost stops at once instead of retrying in a burst
+  (HLE_PSO_LOST_STOP=0). After a video memory peak, heap creation comes back after 1 s instead of staying on
+  the slower path until exit (HLE_HEAP_RETRY=0).
+
 ## 2026-12-09 Evening, in game: clean foliage edges, audio, pad pointer
 
 - Foliage against the sky no longer shows thin stepped outlines (HLE_KILLS_GO_ON=0 brings the old form back).
