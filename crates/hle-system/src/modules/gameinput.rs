@@ -1841,10 +1841,19 @@ mod host {
                 self.packets.gone(slot);
             }
             // Fall back to native PlayStation HID pads (DualSense / DualShock 4) in empty slots.
-            let empty_before = (0..slot)
-                .filter(|&i| !CONNECTED[i].load(Ordering::Relaxed))
-                .count();
-            if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
+            // `HLE_PS_KEEP_SLOT=0`: the order of the empty slots, as before (a PlayStation pad
+            // could move to another slot, and its rumble with it, when a lower pad went away).
+            let found = if super::playstation::keep_slot() {
+                super::playstation::hid_for_slot(slot, &self.ps_cache, |i| {
+                    PS_SLOT_IDS[i].load(Ordering::Relaxed)
+                })
+            } else {
+                let empty_before = (0..slot)
+                    .filter(|&i| !CONNECTED[i].load(Ordering::Relaxed))
+                    .count();
+                self.ps_cache.get(empty_before).copied()
+            };
+            if let Some((ps_id, ps_pad)) = found {
                 ps_slot(slot, ps_id);
                 observe_host_pad(slot, &ps_pad);
                 return Some(ps_pad);

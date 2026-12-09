@@ -69,13 +69,75 @@ pub fn paper_white() -> f32 {
     })
 }
 
+fn output_name(desc: &DXGI_OUTPUT_DESC1) -> String {
+    let end = desc
+        .DeviceName
+        .iter()
+        .position(|c| *c == 0)
+        .unwrap_or(desc.DeviceName.len());
+    String::from_utf16_lossy(&desc.DeviceName[..end])
+}
+
+/// Host output HDR should follow. Adapter 0 is the integrated GPU on a
+/// Ryzen desktop, so the first output is often the 400-nit panel and the
+/// dedicated card's display is never read: every adapter's outputs are read,
+/// an HDR one first, then the brightest. `HLE_HDR_FIRST_OUTPUT=1` reads only
+/// the first output of adapter 0, as before.
 fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let output = adapter.EnumOutputs(0).ok()?;
-        let output6: IDXGIOutput6 = output.cast().ok()?;
-        output6.GetDesc1().ok()
+        if hle_core::switch::on("HLE_HDR_FIRST_OUTPUT") {
+            let adapter = factory.EnumAdapters1(0).ok()?;
+            let output = adapter.EnumOutputs(0).ok()?;
+            let output6: IDXGIOutput6 = output.cast().ok()?;
+            return output6.GetDesc1().ok();
+        }
+        let pq = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        let mut best: Option<DXGI_OUTPUT_DESC1> = None;
+        let mut adapter_index = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(adapter_index) {
+            let mut output_index = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(output_index) {
+                if let Ok(desc) = output.cast::<IDXGIOutput6>().and_then(|o| o.GetDesc1()) {
+                    let current = best
+                        .as_ref()
+                        .map(|cur| (cur.ColorSpace == pq, cur.MaxLuminance));
+                    if better_output((desc.ColorSpace == pq, desc.MaxLuminance), current) {
+                        best = Some(desc);
+                    }
+                }
+                output_index += 1;
+            }
+            adapter_index += 1;
+        }
+        best
+    }
+}
+
+/// Whether an output (in HDR, its peak nits) is a better one for HDR than the
+/// best so far: the first one; an HDR one over one that is not; between two
+/// alike, the brighter.
+fn better_output(output: (bool, f32), best: Option<(bool, f32)>) -> bool {
+    match best {
+        None => true,
+        Some((best_hdr, best_nits)) => {
+            (output.0 && !best_hdr) || (output.0 == best_hdr && output.1 > best_nits)
+        }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::better_output;
+
+    #[test]
+    fn an_hdr_output_wins_then_the_brightest() {
+        assert!(better_output((false, 300.0), None));
+        // The integrated GPU's SDR panel first, the card's HDR screen after it.
+        assert!(better_output((true, 400.0), Some((false, 600.0))));
+        assert!(!better_output((false, 1000.0), Some((true, 400.0))));
+        assert!(better_output((true, 1000.0), Some((true, 400.0))));
+        assert!(!better_output((true, 400.0), Some((true, 400.0))));
     }
 }
 
@@ -92,6 +154,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             return None;
         };
         tracing::info!(
+            device = %output_name(&d),
             color_space = d.ColorSpace.0,
             min_nits = d.MinLuminance,
             max_nits = d.MaxLuminance,
