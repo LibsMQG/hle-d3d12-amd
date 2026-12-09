@@ -293,6 +293,81 @@ fn legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory()
 }
 
 #[test]
+fn creation_failure_preserves_healthy_errors_and_recognizes_confirmed_removal() {
+    use windows::Win32::Foundation::E_FAIL;
+
+    let healthy = creation_failure(E_INVALIDARG.into(), || Ok(()));
+    assert_eq!(healthy.code(), E_INVALIDARG);
+    assert!(!device_lost(healthy.code()));
+
+    let hung = creation_failure(E_FAIL.into(), || Err(DXGI_ERROR_DEVICE_HUNG.into()));
+    assert_eq!(hung.code(), DXGI_ERROR_DEVICE_HUNG);
+
+    let generic = creation_failure(E_FAIL.into(), || Err(E_FAIL.into()));
+    assert_eq!(generic.code(), DXGI_ERROR_DEVICE_REMOVED);
+
+    let removed = creation_failure(DXGI_ERROR_DEVICE_REMOVED.into(), || {
+        panic!("explicit device removal needs no follow-up query")
+    });
+    assert_eq!(removed.code(), DXGI_ERROR_DEVICE_REMOVED);
+}
+
+#[test]
+fn device_loss_does_not_retry_a_cached_pso() {
+    let scratch = Scratch::new();
+    let store = disk(&scratch.0, A);
+    write(store.entries.as_deref().unwrap(), PSO, BLOB_A, false);
+    let bytes = fs::read(entry(&store)).unwrap();
+    for code in [
+        DXGI_ERROR_DEVICE_REMOVED,
+        DXGI_ERROR_DEVICE_RESET,
+        DXGI_ERROR_DEVICE_HUNG,
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    ] {
+        let calls = RefCell::new(Vec::new());
+        let result = pipeline_in(
+            Some(&store),
+            PSO,
+            "graphics",
+            |cached| -> windows::core::Result<()> {
+                calls.borrow_mut().push(cached.is_some());
+                Err(code.into())
+            },
+            |_| panic!("a failed PSO has no blob to persist"),
+        );
+        assert_eq!(result.unwrap_err().code(), code);
+        assert_eq!(fs::read(entry(&store)).unwrap(), bytes);
+        assert_eq!(calls.into_inner(), [true], "cached vs fresh attempts for {code:?}");
+    }
+}
+
+#[test]
+fn cached_oom_on_a_healthy_device_retries_without_the_blob() {
+    use windows::Win32::Foundation::E_OUTOFMEMORY;
+
+    let scratch = Scratch::new();
+    let store = disk(&scratch.0, A);
+    write(store.entries.as_deref().unwrap(), PSO, BLOB_A, false);
+    let calls = RefCell::new(Vec::new());
+    let result = pipeline_in(
+        Some(&store),
+        PSO,
+        "graphics",
+        |cached| {
+            calls.borrow_mut().push(cached.is_some());
+            if cached.is_some() {
+                return Err(creation_failure(E_OUTOFMEMORY.into(), || Ok(())));
+            }
+            Ok(7)
+        },
+        |_| Ok(Arc::from(BLOB_B)),
+    );
+    assert_eq!(calls.into_inner(), [true, false]);
+    assert_eq!(result.unwrap(), 7);
+    await_persistence(&store, BLOB_B);
+}
+
+#[test]
 fn corrupt_or_refused_blob_is_repaired_once_and_other_scope_stays_warm() {
     let scratch = Scratch::new();
     let driver = Driver::default();
@@ -518,4 +593,13 @@ fn in_play_splits_creations_from_their_blob_and_compiled() {
     driver.request(&store, BLOB_A, false);
     driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     assert_eq!(in_play_counts(), (from_blob, compiled));
+}
+
+#[test]
+fn only_zero_turns_the_lost_device_stop_off() {
+    assert!(lost_stop_from(None));
+    assert!(lost_stop_from(Some("1")));
+    assert!(lost_stop_from(Some("")));
+    assert!(!lost_stop_from(Some("0")));
+    assert!(!lost_stop_from(Some(" 0 ")));
 }

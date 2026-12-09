@@ -15327,12 +15327,20 @@ impl Meter {
                 let line = card_memory_line(groups);
                 // Kept for the summary a crashed run ends with.
                 hle_core::runinfo::set("card memory", line.trim_start());
-                tracing::info!("{line}");
+                static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if hle_core::logging::report_on(&ON, "HLE_LOG_CARD_MEMORY") {
+                    tracing::info!("{line}");
+                }
             }
             crate::reflex::line();
             crate::cardzones::report();
             crate::submitzones::report();
-            crate::shadow::memory_line();
+            {
+                static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if hle_core::logging::report_on(&ON, "HLE_LOG_MEMORY") {
+                    crate::shadow::memory_line();
+                }
+            }
             crate::descriptor::fill_line();
             let every = ON_EVERY_REPORT.lock().unwrap_or_else(|e| e.into_inner()).clone();
             for report in every {

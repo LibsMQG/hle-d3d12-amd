@@ -76,3 +76,31 @@ pub fn init() {
         )
         .try_init();
 }
+
+/// Turns every line behind [`report_on`] on at once.
+pub const ALL_REPORTS: &str = "HLE_LOG_REPORTS";
+
+/// Whether the periodic or diagnostic lines behind `switch` are logged: off
+/// by default, on with `switch=1` or `HLE_LOG_REPORTS=1` (for every such
+/// line). Read once into `cell`. Errors and warnings never go behind one.
+pub fn report_on(cell: &'static std::sync::OnceLock<bool>, switch: &str) -> bool {
+    *cell.get_or_init(|| {
+        let on = |name: &str| std::env::var(name).ok().as_deref().is_some_and(switch_on);
+        on(switch) || on(ALL_REPORTS)
+    })
+}
+
+/// A report switch's value: only `1` turns it on.
+fn switch_on(value: &str) -> bool {
+    value.trim() == "1"
+}
+
+#[cfg(test)]
+#[test]
+fn only_one_turns_a_report_on() {
+    assert!(switch_on("1"));
+    assert!(switch_on(" 1 "));
+    assert!(!switch_on("0"));
+    assert!(!switch_on(""));
+    assert!(!switch_on("on"));
+}

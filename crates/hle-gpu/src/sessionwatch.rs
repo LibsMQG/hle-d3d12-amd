@@ -448,7 +448,12 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     };
     for line in lines {
         match line {
-            Line::Info(l) => tracing::info!("{l}"),
+            Line::Info(l) => {
+                static ON: OnceLock<bool> = OnceLock::new();
+                if hle_core::logging::report_on(&ON, "HLE_LOG_SESSION_WATCH") {
+                    tracing::info!("{l}");
+                }
+            }
             Line::Warn(l) => tracing::warn!("{l}"),
         }
     }

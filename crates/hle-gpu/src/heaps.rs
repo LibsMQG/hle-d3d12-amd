@@ -51,6 +51,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -99,22 +100,123 @@ impl Heap {
     }
 }
 
-#[derive(Default)]
+/// Give memory pressure time to ease before another 128 MiB allocation.
+const HEAP_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+enum HeapCreation {
+    Ready(u64),
+    Cooling(u64, Instant),
+    Retrying(u64),
+    Refused,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CreationNotice {
+    OutOfMemory,
+    Refused,
+}
+
+impl HeapCreation {
+    /// Open one retry after the cooldown. The caller holds the pool lock.
+    fn begin(&mut self, now: impl FnOnce() -> Instant) -> Option<u64> {
+        match *self {
+            Self::Ready(epoch) => Some(epoch),
+            Self::Cooling(epoch, until) if now() >= until => {
+                *self = Self::Retrying(epoch);
+                Some(epoch)
+            }
+            _ => None,
+        }
+    }
+
+    fn failed(
+        &mut self,
+        attempt: u64,
+        error: Option<HRESULT>,
+        now: impl FnOnce() -> Instant,
+    ) -> Option<CreationNotice> {
+        if matches!(self, Self::Refused) {
+            return None;
+        }
+        if error != Some(HRESULT(crate::object::E_OUTOFMEMORY)) {
+            *self = Self::Refused;
+            return Some(CreationNotice::Refused);
+        }
+        let notice = match *self {
+            Self::Ready(epoch) if epoch == attempt => Some(CreationNotice::OutOfMemory),
+            Self::Retrying(epoch) if epoch == attempt => None,
+            _ => return None,
+        };
+        // A new epoch leaves outstanding allocations unable to move the
+        // deadline or reopen creation, whichever order they finish in.
+        *self = Self::Cooling(attempt.wrapping_add(1), now() + HEAP_RETRY_DELAY);
+        notice
+    }
+
+    /// With `HLE_HEAP_RETRY=0`: any failure refuses creation of the kind
+    /// for good, out of memory too (as before the retry).
+    fn refuse(&mut self) -> Option<CreationNotice> {
+        if matches!(self, Self::Refused) {
+            return None;
+        }
+        *self = Self::Refused;
+        Some(CreationNotice::Refused)
+    }
+
+    fn succeeded(&mut self, attempt: u64) -> bool {
+        if matches!(*self, Self::Retrying(epoch) if epoch == attempt) {
+            *self = Self::Ready(attempt);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Whether a heap creation out of memory pauses its kind and retries
+/// ([`HeapCreation`]): `HLE_HEAP_RETRY` unset or anything but `0` (read
+/// once; said once in the log with `HLE_LOG_PARTS=1`).
+fn heap_retry() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = heap_retry_from(std::env::var("HLE_HEAP_RETRY").ok().as_deref());
+        static SAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !hle_core::logging::report_on(&SAY, "HLE_LOG_PARTS") {
+        } else if on {
+            tracing::info!(
+                cooldown = ?HEAP_RETRY_DELAY,
+                "placed-buffer heaps: out of memory pauses heap creation of that kind and retries after the cooldown                  (HLE_HEAP_RETRY=0 turns it off)"
+            );
+        } else {
+            tracing::info!("placed-buffer heaps: HLE_HEAP_RETRY=0, out of memory refuses heap creation of that kind for good");
+        }
+        on
+    })
+}
+
+fn heap_retry_from(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// Heap creations paused by out of memory, and resumed, since the start.
+static RETRY_COUNT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// For the line of `crate::made`: pauses, resumes since the start.
+pub(crate) fn retry_counts() -> [u64; 2] {
+    [RETRY_COUNT[0].load(Ordering::Relaxed), RETRY_COUNT[1].load(Ordering::Relaxed)]
+}
+
 struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
-    /// Said once: no more heaps of this kind can be made.
-    refused: bool,
+    creation: HeapCreation,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-]);
+static POOLS: Mutex<[Pool; 4]> = Mutex::new(
+    [const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; 4],
+);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
@@ -135,11 +237,11 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
 /// heap is then installed under the lock, in a free number looked for again
 /// (one may have been released meanwhile), with its first piece cut from it.
 /// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
+/// releases it before. Two takes short of room at once can make a heap each.
+/// Out of memory pauses growth of that kind and admits one retry at a time.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
+    let attempt = {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         let fullest = pool
@@ -162,10 +264,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             h.free_bytes -= len;
             return Some((h.heap.clone(), i, at));
         }
-        if pool.refused {
-            return None;
-        }
-    }
+        pool.creation.begin(Instant::now)?
+    };
+    let retry = heap_retry();
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
         Properties: match kind {
@@ -185,12 +286,27 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let mut heap: Option<ID3D12Heap> = None;
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
-    let Some(heap) = made.ok().and(heap) else {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
-        if !pool.refused {
-            pool.refused = true;
-            tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+    let Some(heap) = made.as_ref().ok().and(heap) else {
+        let error = made.err().map(|err| err.code());
+        let notice = {
+            let creation = &mut pools()[kind as usize].creation;
+            if retry { creation.failed(attempt, error, Instant::now) } else { creation.refuse() }
+        };
+        match notice {
+            Some(CreationNotice::OutOfMemory) => {
+                RETRY_COUNT[0].fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                kind = kind as usize,
+                cooldown = ?HEAP_RETRY_DELAY,
+                "out of memory creating a heap for placed buffers; pausing heap creation of this kind"
+                )
+            }
+            Some(CreationNotice::Refused) => tracing::warn!(
+                kind = kind as usize,
+                ?error,
+                "no heap for placed buffers; disabling heap creation of this kind"
+            ),
+            None => (),
         }
         return None;
     };
@@ -219,6 +335,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             pool.heaps.len() - 1
         }
     };
+    let recovered = pool.creation.succeeded(attempt);
+    drop(pools);
+    if recovered {
+        RETRY_COUNT[1].fetch_add(1, Ordering::Relaxed);
+        tracing::info!(kind = kind as usize, "heap creation for placed buffers resumed");
+    }
     Some((heap, number, 0))
 }
 
@@ -463,4 +585,118 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[3].load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OOM: Option<HRESULT> = Some(HRESULT(crate::object::E_OUTOFMEMORY));
+
+    fn unexpected_clock() -> Instant {
+        panic!("this creation state should not need the clock");
+    }
+
+    #[test]
+    fn out_of_memory_allows_one_retry_per_cooldown_until_recovered() {
+        let start = Instant::now();
+        let mut creation = HeapCreation::Ready(0);
+        let attempt = creation.begin(unexpected_clock).unwrap();
+        assert_eq!(creation.begin(unexpected_clock), Some(attempt));
+        assert_eq!(
+            creation.failed(attempt, OOM, || start),
+            Some(CreationNotice::OutOfMemory)
+        );
+
+        let due = start + HEAP_RETRY_DELAY;
+        assert_eq!(creation.begin(|| due - Duration::from_millis(1)), None);
+        let retry = creation.begin(|| due).unwrap();
+        assert_eq!(creation.begin(unexpected_clock), None);
+
+        let failed_at = due + HEAP_RETRY_DELAY;
+        assert_eq!(creation.failed(retry, OOM, || failed_at), None);
+        let next_due = failed_at + HEAP_RETRY_DELAY;
+        assert_eq!(creation.begin(|| next_due - Duration::from_millis(1)), None);
+        let retry = creation.begin(|| next_due).unwrap();
+        assert_eq!(creation.begin(unexpected_clock), None);
+        assert!(creation.succeeded(retry));
+
+        let successful = creation.begin(unexpected_clock).unwrap();
+        let attempt = creation.begin(unexpected_clock).unwrap();
+        assert_eq!(successful, attempt);
+        assert!(!creation.succeeded(successful));
+        assert_eq!(
+            creation.failed(attempt, OOM, || next_due),
+            Some(CreationNotice::OutOfMemory)
+        );
+    }
+
+    #[test]
+    fn outstanding_creations_cannot_change_a_newer_retry_epoch() {
+        let start = Instant::now();
+        let mut creation = HeapCreation::Ready(0);
+        let attempt = creation.begin(unexpected_clock).unwrap();
+        let early_oom = creation.begin(unexpected_clock).unwrap();
+        let early_ok = creation.begin(unexpected_clock).unwrap();
+        let late_ok = creation.begin(unexpected_clock).unwrap();
+        let late_oom = creation.begin(unexpected_clock).unwrap();
+        let after_recovery_oom = creation.begin(unexpected_clock).unwrap();
+        assert_eq!(
+            creation.failed(attempt, OOM, || start),
+            Some(CreationNotice::OutOfMemory)
+        );
+        assert_eq!(creation.failed(early_oom, OOM, unexpected_clock), None);
+        assert!(!creation.succeeded(early_ok));
+
+        let retry = creation.begin(|| start + HEAP_RETRY_DELAY).unwrap();
+        assert!(!creation.succeeded(late_ok));
+        assert_eq!(creation.failed(late_oom, OOM, unexpected_clock), None);
+        assert_eq!(creation.begin(unexpected_clock), None);
+        assert!(creation.succeeded(retry));
+        assert_eq!(creation.failed(after_recovery_oom, OOM, unexpected_clock), None);
+        assert_eq!(creation.begin(unexpected_clock), Some(retry));
+    }
+
+    #[test]
+    fn only_zero_turns_the_heap_retry_off() {
+        assert!(heap_retry_from(None));
+        assert!(heap_retry_from(Some("1")));
+        assert!(heap_retry_from(Some("")));
+        assert!(!heap_retry_from(Some("0")));
+        assert!(!heap_retry_from(Some(" 0 ")));
+    }
+
+    #[test]
+    fn without_the_retry_out_of_memory_refuses_for_good() {
+        let mut creation = HeapCreation::Ready(0);
+        creation.begin(unexpected_clock).unwrap();
+        assert_eq!(creation.refuse(), Some(CreationNotice::Refused));
+        assert_eq!(creation.refuse(), None);
+        assert_eq!(creation.begin(unexpected_clock), None);
+    }
+
+    #[test]
+    fn a_permanent_failure_wins_over_an_outstanding_retry_for_its_kind() {
+        let start = Instant::now();
+        let invalid = Some(HRESULT(crate::object::E_INVALIDARG));
+        for failure in [invalid, None] {
+            let [mut creation, mut other_kind] = [HeapCreation::Ready(0), HeapCreation::Ready(0)];
+            let attempt = creation.begin(unexpected_clock).unwrap();
+            let will_refuse = creation.begin(unexpected_clock).unwrap();
+            let second_refusal = creation.begin(unexpected_clock).unwrap();
+            assert_eq!(
+                creation.failed(attempt, OOM, || start),
+                Some(CreationNotice::OutOfMemory)
+            );
+            let retry = creation.begin(|| start + HEAP_RETRY_DELAY).unwrap();
+            assert_eq!(
+                creation.failed(will_refuse, failure, unexpected_clock),
+                Some(CreationNotice::Refused)
+            );
+            assert!(!creation.succeeded(retry));
+            assert_eq!(creation.failed(second_refusal, failure, unexpected_clock), None);
+            assert_eq!(creation.begin(unexpected_clock), None);
+            assert_eq!(other_kind.begin(unexpected_clock), Some(0));
+        }
+    }
 }

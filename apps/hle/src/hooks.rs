@@ -136,7 +136,10 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
         if fence_reached(observed, expected) {
             let hit = if woken { &WAKE_HITS } else { &TIMEOUT_HITS };
             let hits = hit.fetch_add(1, Ordering::Relaxed) + 1;
-            if hits == 1 || (hits >= 64 && hits.is_power_of_two()) || hits.is_multiple_of(4096) {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if (hits == 1 || (hits >= 64 && hits.is_power_of_two()) || hits.is_multiple_of(4096))
+                && hle_core::logging::report_on(&ON, "HLE_LOG_FENCE_WAIT")
+            {
                 tracing::info!(
                     fast_hits = FAST_HITS.load(Ordering::Relaxed),
                     spin_hits = SPIN_HITS.load(Ordering::Relaxed),

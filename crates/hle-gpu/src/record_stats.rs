@@ -1,6 +1,6 @@
 //! Relate write-watch calls and copy input to the existing copy queue report.
 //! Active with HLE_CARD_TIMES (a line every second, as the copy report),
-//! and with the submission stages (`HLE_SUBMIT_STAGES`, on by default):
+//! and with the submission stages (`HLE_SUBMIT_STAGES=1`, off by default):
 //! then the same totals over the stages' report window, one line with it
 //! ([`window_line`]). Counters sample concurrent work, so a batch can start
 //! in one window and reach the queue in the next.

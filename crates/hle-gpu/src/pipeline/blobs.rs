@@ -48,6 +48,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+    DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+};
+use windows::core::{Error, HRESULT};
 
 #[cfg(test)]
 #[path = "blobs/hardware_test.rs"]
@@ -734,15 +739,90 @@ static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// a draw asked for meanwhile, and that is made after all, is not counted.
 pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
+/// Errors that make further creation attempts on the same device futile,
+/// and so end them (no blobless fallback, no geometry-less retry) unless
+/// `HLE_PSO_LOST_STOP=0` ([`lost_stop`]).
+pub(super) fn device_lost(code: HRESULT) -> bool {
+    lost_stop() && lost_code(code)
+}
+
+/// Whether a lost device ends a pipeline's creation attempts at once:
+/// `HLE_PSO_LOST_STOP` unset or anything but `0` (read once; said once
+/// with `HLE_LOG_PARTS=1`).
+/// With `0` the attempts go on as before, and the generic error D3D12 can
+/// give after a removal is reported as it came.
+fn lost_stop() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = lost_stop_from(std::env::var("HLE_PSO_LOST_STOP").ok().as_deref());
+        static SAY: OnceLock<bool> = OnceLock::new();
+        if !hle_core::logging::report_on(&SAY, "HLE_LOG_PARTS") {
+        } else if on {
+            tracing::info!(
+                "pipeline creation: a lost device (removed, hung, reset, driver internal error) ends the attempts                  at once (HLE_PSO_LOST_STOP=0 turns it off)"
+            );
+        } else {
+            tracing::info!("pipeline creation: HLE_PSO_LOST_STOP=0, attempts go on after a lost device, as before");
+        }
+        on
+    })
+}
+
+fn lost_stop_from(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+fn lost_code(code: HRESULT) -> bool {
+    matches!(
+        code,
+        DXGI_ERROR_DEVICE_HUNG
+            | DXGI_ERROR_DEVICE_REMOVED
+            | DXGI_ERROR_DEVICE_RESET
+            | DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    )
+}
+
+/// D3D12 can return a generic error from creation after removing its device.
+fn creation_failure(error: Error, removed_reason: impl FnOnce() -> windows::core::Result<()>) -> Error {
+    if lost_code(error.code()) {
+        return error;
+    }
+    match removed_reason() {
+        Ok(()) => error,
+        Err(reason) if lost_code(reason.code()) => reason,
+        Err(reason) => {
+            tracing::debug!(
+                creation_error = %error,
+                removal_reason = %reason,
+                "pipeline creation: reporting device removal as DXGI_ERROR_DEVICE_REMOVED"
+            );
+            DXGI_ERROR_DEVICE_REMOVED.into()
+        }
+    }
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
-/// if there is one, else (or if the host refuses it) by `create(None)`,
+/// if there is one, else (or if the host refuses the blob) by `create(None)`,
 /// its blob then queued for the writer. Returned at once in every case.
 pub(crate) fn pipeline(
+    device: &ID3D12Device,
     name: &str,
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    pipeline_in(store(), name, kind, create, cached_blob)
+    pipeline_in(
+        store(),
+        name,
+        kind,
+        |blob| {
+            if !lost_stop() {
+                return create(blob);
+            }
+            // SAFETY: this reads the status of the device that just rejected creation.
+            create(blob).map_err(|error| creation_failure(error, || unsafe { device.GetDeviceRemovedReason() }))
+        },
+        cached_blob,
+    )
 }
 
 /// The names of the pipelines being made now (`HLE_PIPELINE_ONCE`, on by
@@ -871,6 +951,7 @@ fn pipeline_in<T>(
                     });
                     return Ok(pso);
                 }
+                Err(e) if device_lost(e.code()) => return Err(e),
                 Err(e) => {
                     let first = {
                         let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1020,7 +1101,10 @@ fn send(job: Job) -> bool {
                     }
                     Job::Created => {
                         save_created();
-                        say("a save of the list");
+                        static SAVES: OnceLock<bool> = OnceLock::new();
+                        if hle_core::logging::report_on(&SAVES, "HLE_LOG_BLOBS") {
+                            say("a save of the list");
+                        }
                     }
                 }
             }

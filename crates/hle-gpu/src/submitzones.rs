@@ -13,7 +13,7 @@
 //! A reader of the trace finds the frames by "the title's present".
 //!
 //! Apart from the profiler, the stages of `Host::submit` are timed on the
-//! CPU in every build ([`stages_on`], `HLE_SUBMIT_STAGES=0` turns it off):
+//! CPU in every build with `HLE_SUBMIT_STAGES=1` ([`stages_on`], off by default):
 //! each [`to`] inside a [`submission`] adds the time since the last one to
 //! the stage it leaves, and the frame line is followed by their sums per
 //! frame ([`report`]). An `Instant::now` a stage, no card timestamps: unlike
@@ -146,22 +146,12 @@ const STAGE_NAMES: [&str; STAGES] = [
 /// submissions begun.
 static SUMS: [AtomicU64; STAGES + 1] = [const { AtomicU64::new(0) }; STAGES + 1];
 
-/// Whether the stages of `Host::submit` are timed (`HLE_SUBMIT_STAGES`
-/// unset or anything but `0`; read once).
+/// Whether the stages of `Host::submit` are timed and reported
+/// (`HLE_SUBMIT_STAGES=1`, or `HLE_LOG_REPORTS=1`; off by default; read
+/// once).
 pub(crate) fn stages_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = stages_allowed(std::env::var("HLE_SUBMIT_STAGES").ok().as_deref());
-        if !on {
-            tracing::info!("submission stages: HLE_SUBMIT_STAGES=0, not timed");
-        }
-        on
-    })
-}
-
-/// `HLE_SUBMIT_STAGES`'s value: only `0` turns the timing off.
-fn stages_allowed(value: Option<&str>) -> bool {
-    value.map(str::trim) != Some("0")
+    hle_core::logging::report_on(&ON, "HLE_SUBMIT_STAGES")
 }
 
 /// The stage index of a place, if it is one of `Host::submit`'s.
@@ -393,15 +383,6 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_zero_turns_the_stage_timing_off() {
-        assert!(stages_allowed(None));
-        assert!(stages_allowed(Some("1")));
-        assert!(stages_allowed(Some("")));
-        assert!(!stages_allowed(Some("0")));
-        assert!(!stages_allowed(Some(" 0 ")));
-    }
 
     #[test]
     fn the_stage_names_follow_the_places() {

@@ -319,7 +319,8 @@ pub(crate) fn log(frames: f64) {
         COUNTS[ALIVE].load(Relaxed),
         skipped as f64 / frames,
     );
-    if empty > 0.0 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if empty > 0.0 && hle_core::logging::report_on(&ON, "HLE_LOG_EMPTY_LISTS") {
         tracing::info!("host lists left out a frame as they held nothing for the card (HLE_SKIP_EMPTY_LISTS): {empty:.1}");
     }
 }

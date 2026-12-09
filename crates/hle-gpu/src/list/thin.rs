@@ -123,7 +123,10 @@ pub(crate) fn frame(now: std::time::Instant) {
     });
     let verdict = adapt.frame(now, crate::draw::drawn());
     DEFERRING.store(adapt.defer(), Relaxed);
-    if let Some(v) = verdict {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if let Some(v) = verdict
+        && hle_core::logging::report_on(&ON, "HLE_LOG_DEFER_LISTS")
+    {
         tracing::info!(
             ours = v.defer,
             pairs = v.pairs,

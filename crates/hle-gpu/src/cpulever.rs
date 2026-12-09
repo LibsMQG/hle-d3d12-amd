@@ -81,6 +81,10 @@ pub(crate) fn line(frames: f64) {
     } else {
         "off"
     };
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !hle_core::logging::report_on(&ON, "HLE_LOG_CPU_LEVER") {
+        return;
+    }
     tracing::info!(
         "cpu lever per frame: heap pass slots looked at {:.0}, left in place {:.0} ({:.0}%); heap feed shards: copies {:.1}, \
          merged {:.1}, {:.3} MB taken outside the lock, submissions waiting for writers {:.2} ({:.3} ms); lists translated by \
