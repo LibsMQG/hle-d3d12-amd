@@ -95,9 +95,6 @@ type Pending = Mutex<HashMap<String, Arc<[u8]>>>;
 
 struct Store {
     entries: Option<PathBuf>,
-    /// The entries' folder held nothing when this run opened it (or there is no folder): every
-    /// pipeline is made anew, a first start on this card and driver ([`was_empty_at_start`]).
-    empty_at_start: bool,
     /// Entries awaiting the writer, or retained for this process when the
     /// native device's identity could not be established.
     pending: Arc<Pending>,
@@ -177,9 +174,7 @@ impl Store {
             Scope::Wine { pix: false, vkd3d: Some(host) } => Some(root.join(format!("blobs-{host}"))),
             Scope::Wine { pix: false, vkd3d: None } => Some(root.join("blobs")),
         };
-        let empty_at_start =
-            entries.as_ref().is_none_or(|dir| std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none()));
-        Self { entries, empty_at_start, pending: Arc::default(), retained: Mutex::default(), retained_cap }
+        Self { entries, pending: Arc::default(), retained: Mutex::default(), retained_cap }
     }
 
     fn on_disk(&self, name: &str) -> bool {
@@ -543,13 +538,6 @@ pub(crate) fn take_last_name() -> Option<String> {
 /// ([`blobs_on`]), without a cache folder, or with blobs kept in process.
 pub(crate) fn entries_dir() -> Option<&'static Path> {
     store()?.entries.as_deref()
-}
-
-/// Whether this run began with no pipeline of its card and driver kept ([`Store::empty_at_start`]):
-/// a first start, every pipeline made anew. False with no store (blobs off or no cache folder:
-/// nothing is kept, so no start is a first one).
-pub(crate) fn was_empty_at_start() -> bool {
-    store().is_some_and(|s| s.entries.is_some() && s.empty_at_start)
 }
 
 /// Whether the blob named `name` is queued for the writer or on disk

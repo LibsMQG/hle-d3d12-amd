@@ -2135,9 +2135,10 @@ fn progress() {
             let rate = pace_of(pace.front().copied(), now, made);
             eta = wait_card::eta(eta, batch_began.elapsed(), made, of, rate);
             let left_s = eta.map(|(secs, _)| secs);
+            let per_s = shown_pace(&pace, now, made);
             // (Ours: keyed by the words shown; the classic panel by the count.)
             let key = if wait_card::on() {
-                let (words, _) = wait_card::words(made, of, loaded, compiled, left_s);
+                let (words, _) = wait_card::words(made, of, loaded, compiled, per_s, left_s);
                 let h = words.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
                 (h, 0, loading_cache)
             } else {
@@ -2149,7 +2150,7 @@ fn progress() {
                 }
                 shown = Some(key);
                 let panel = if wait_card::on() {
-                    wait_card::panel(made, of, loaded, compiled, left_s)
+                    wait_card::panel(made, of, loaded, compiled, per_s, left_s)
                 } else {
                     progress_panel(made, of, loading_cache, rate)
                 };
@@ -2166,6 +2167,17 @@ fn progress() {
 
 /// How far back the pace of the progress panel looks.
 const PACE_WINDOW: Duration = Duration::from_secs(12);
+
+/// How far back the pace the wait card shows ("52/s") looks: a few seconds,
+/// so it follows the work live rather than the average since the start.
+const SHOWN_PACE_WINDOW: Duration = Duration::from_secs(4);
+
+/// The pace the wait card shows: pipelines made a second over the last
+/// [`SHOWN_PACE_WINDOW`] of `pace` (when, made then; oldest first), once two
+/// seconds of it are there: none before, rather than a number that is not one.
+fn shown_pace(pace: &VecDeque<(Instant, u64)>, now: Instant, made: u64) -> Option<f64> {
+    pace_of(pace.iter().find(|(at, _)| now.duration_since(*at) <= SHOWN_PACE_WINDOW).copied(), now, made)
+}
 
 /// Pipelines made a second since `first` (when, made then), once it is two
 /// seconds back: none before.
@@ -2221,8 +2233,9 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) ->
     .fit(COLUMNS)
 }
 
-/// The wait for the pipelines in our look: what is being done in plain words ("Compiling shaders
-/// and pipelines", "· first start only" only on one), the part done, the count and the time left, a bar in our
+/// The wait for the pipelines in our look: what is being done in two words ("Compiling shaders",
+/// "Loading shaders"), then set apart by spaces only the part done, the count, the pace a second
+/// and the time left ("Compiling shaders   1%   1,425 / 89,529   52/s   ~19 min"), a bar in our
 /// accent (ice while loading what was prepared before). `HLE_UI=classic` shows the panel as before.
 mod wait_card {
     use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -2247,25 +2260,23 @@ mod wait_card {
         }
     }
 
-    /// The line on the right ("42 %  ·  25,120 / 60,619  ·  ~6 min") and the title: what is being
-    /// done (loading the shaders and pipelines kept, compiling them, or both), "first start only"
-    /// only when this run began with none kept for this card and driver.
-    pub(super) fn words(made: u64, of: u64, loaded: u64, compiled: u64, left_s: Option<f64>) -> (String, &'static str) {
-        let first = super::super::blobs::was_empty_at_start();
-        (count(made, of, left_s, hle_core::i18n::language()), hle_core::i18n::text(key(loaded, compiled, first)))
+    /// The line on the right ("41%   25,120 / 60,619   52/s   ~6 min") and the title: what is
+    /// being done, in two words.
+    pub(super) fn words(
+        made: u64,
+        of: u64,
+        loaded: u64,
+        compiled: u64,
+        per_s: Option<f64>,
+        left_s: Option<f64>,
+    ) -> (String, &'static str) {
+        (count(made, of, per_s, left_s, hle_core::i18n::language()), hle_core::i18n::text(key(loaded, compiled)))
     }
 
-    /// Loaded from the kept ones only, compiled only (all of them on a first start), or both.
-    pub(super) fn key(loaded: u64, compiled: u64, first_start: bool) -> &'static str {
-        if first_start {
-            "overlay.wait.first_start"
-        } else if compiled == 0 && loaded > 0 {
-            "overlay.wait.loading"
-        } else if loaded == 0 && compiled > 0 {
-            "overlay.wait.compiling"
-        } else {
-            "overlay.wait.mixed"
-        }
+    /// Loading the kept ones while they are most of the batch, compiling otherwise (a first start
+    /// compiles them all, a batch with both says what most of it is).
+    pub(super) fn key(loaded: u64, compiled: u64) -> &'static str {
+        if loaded > 0 && loaded >= compiled { "overlay.wait.loading" } else { "overlay.wait.compiling" }
     }
 
     /// The time left the card shows: from a batch's [`ETA_AFTER`] on, told again at each look and
@@ -2302,12 +2313,21 @@ mod wait_card {
 
     pub(super) const ETA_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
-    pub(super) fn count(made: u64, of: u64, left_s: Option<f64>, language: &str) -> String {
+    /// What sets the parts of the line apart: spaces only.
+    const GAP: &str = "   ";
+
+    /// The part done, the count, the pace a second (`per_s`, none in a batch's first seconds) and
+    /// the time left (`left_s`, "estimating..." until there is one), set apart by [`GAP`]; pace and
+    /// time left only while some are still to make.
+    pub(super) fn count(made: u64, of: u64, per_s: Option<f64>, left_s: Option<f64>, language: &str) -> String {
         let part = (made * 100).checked_div(of).unwrap_or(100);
-        let mut count = format!("{part} %  ·  {} / {}", grouped(made, language), grouped(of, language));
+        let mut count = format!("{part}%{GAP}{} / {}", grouped(made, language), grouped(of, language));
         if made < of {
+            if let Some(per_s) = per_s.filter(|r| r.is_finite() && *r >= 0.0) {
+                count.push_str(&format!("{GAP}{}/s", grouped(per_s.round() as u64, language)));
+            }
             let eta = left_s.map_or_else(|| hle_core::i18n::text("overlay.wait.estimating").to_owned(), super::say_seconds);
-            count.push_str(&format!("  ·  {eta}"));
+            count.push_str(&format!("{GAP}{eta}"));
         }
         count
     }
@@ -2330,8 +2350,15 @@ mod wait_card {
         out
     }
 
-    pub(super) fn panel(made: u64, of: u64, loaded: u64, compiled: u64, left_s: Option<f64>) -> Panel {
-        let (count, title) = words(made, of, loaded, compiled, left_s);
+    pub(super) fn panel(
+        made: u64,
+        of: u64,
+        loaded: u64,
+        compiled: u64,
+        per_s: Option<f64>,
+        left_s: Option<f64>,
+    ) -> Panel {
+        let (count, title) = words(made, of, loaded, compiled, per_s, left_s);
         let loading_cache = loaded > 0 && loaded >= compiled;
         let count_w = hle_core::i18n::display_width(&count) as u16;
         let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
@@ -3970,14 +3997,73 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 mod tests {
     #[test]
     fn the_wait_card_says_what_it_does() {
-        assert_eq!(wait_card::key(5, 0, false), "overlay.wait.loading");
-        assert_eq!(wait_card::key(0, 5, false), "overlay.wait.compiling");
-        assert_eq!(wait_card::key(0, 5, true), "overlay.wait.first_start");
-        assert_eq!(wait_card::key(53, 1, false), "overlay.wait.mixed");
-        assert_eq!(wait_card::key(0, 0, false), "overlay.wait.mixed");
-        for key in ["overlay.wait.loading", "overlay.wait.first_start", "overlay.wait.compiling", "overlay.wait.mixed", "overlay.wait.estimating"] {
+        assert_eq!(wait_card::key(5, 0), "overlay.wait.loading");
+        assert_eq!(wait_card::key(0, 5), "overlay.wait.compiling");
+        // A batch with both says what most of it is.
+        assert_eq!(wait_card::key(53, 1), "overlay.wait.loading");
+        assert_eq!(wait_card::key(1, 53), "overlay.wait.compiling");
+        assert_eq!(wait_card::key(0, 0), "overlay.wait.compiling");
+        for key in ["overlay.wait.loading", "overlay.wait.compiling", "overlay.wait.estimating"] {
             assert!(hle_core::i18n::lookup(key).is_some(), "{key} has no words");
         }
+    }
+
+    #[test]
+    fn the_wait_card_titles_are_two_words_short() {
+        // The user (2026-12-09): a short, essential title, no dividers. Read from the catalogs
+        // themselves, whatever language the machine running the tests is in.
+        let catalogs = [
+            ("en", include_str!("../../../../locales/en.json")),
+            ("it", include_str!("../../../../locales/it.json")),
+            ("de", include_str!("../../../../locales/de.json")),
+            ("es", include_str!("../../../../locales/es.json")),
+            ("fr", include_str!("../../../../locales/fr.json")),
+            ("pl", include_str!("../../../../locales/pl.json")),
+            ("pt-BR", include_str!("../../../../locales/pt-BR.json")),
+            ("ru", include_str!("../../../../locales/ru.json")),
+            ("tr", include_str!("../../../../locales/tr.json")),
+            ("zh-CN", include_str!("../../../../locales/zh-CN.json")),
+            ("zh-TW", include_str!("../../../../locales/zh-TW.json")),
+        ];
+        let words = |json: &'static str, key: &str| -> &'static str {
+            let at = json.find(&format!("\"{key}\": \"")).unwrap_or_else(|| panic!("{key} missing")) + key.len() + 5;
+            &json[at..at + json[at..].find('"').unwrap()]
+        };
+        assert_eq!(words(catalogs[0].1, "overlay.wait.compiling"), "Compiling shaders");
+        assert_eq!(words(catalogs[0].1, "overlay.wait.loading"), "Loading shaders");
+        for (language, json) in catalogs {
+            for key in ["overlay.wait.compiling", "overlay.wait.loading"] {
+                let words = words(json, key);
+                assert!(!words.contains('·') && !words.contains(','), "{language}: {key} = {words}");
+                assert!(hle_core::i18n::display_width(words) <= 26, "{language}: {key} = {words}");
+            }
+            for gone in ["overlay.wait.first_start", "overlay.wait.mixed"] {
+                assert!(!json.contains(gone), "{language} still has {gone}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wait_card_pace_is_recent_and_none_at_first() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut pace = VecDeque::new();
+        // Under two seconds in: no pace, not a made-up one.
+        pace.push_back((t0, 0));
+        pace.push_back((t0 + Duration::from_millis(1500), 30));
+        assert_eq!(shown_pace(&pace, t0 + Duration::from_millis(1500), 30), None);
+        // Two seconds in: what was made since the start of the window, a second.
+        pace.push_back((t0 + s(2), 100));
+        assert_eq!(shown_pace(&pace, t0 + s(2), 100), Some(50.0));
+        // Slow at first, fast lately: the last few seconds say it, not the average from the start.
+        for i in 3..=20u64 {
+            let made = if i <= 10 { 100 + (i - 2) } else { 108 + (i - 10) * 200 };
+            pace.push_back((t0 + s(i), made));
+        }
+        let shown = shown_pace(&pace, t0 + s(20), 2108).unwrap();
+        assert!((shown - 200.0).abs() < 0.01, "{shown}");
+        let average = pace_of(pace.front().copied(), t0 + s(20), 2108).unwrap();
+        assert!(average < 110.0, "{average}");
     }
 
     #[test]
@@ -3988,9 +4074,23 @@ mod tests {
         assert_eq!(wait_card::grouped(1234567, "it"), "1.234.567");
         assert_eq!(wait_card::grouped(60619, "pt-BR"), "60.619");
         assert_eq!(wait_card::grouped(60619, "fr"), "60 619");
-        assert_eq!(wait_card::count(25120, 60619, Some(355.0), "en"), "41 %  ·  25,120 / 60,619  ·  ~6 min");
-        assert!(wait_card::count(1, 100, None, "en").starts_with("1 %  ·  1 / 100  ·  "));
-        assert_eq!(wait_card::count(100, 100, None, "en"), "100 %  ·  100 / 100");
+        // Spaces only between the parts, the pace a second before the time left.
+        assert_eq!(wait_card::count(25120, 60619, Some(52.4), Some(355.0), "en"), "41%   25,120 / 60,619   52/s   ~6 min");
+        assert_eq!(
+            wait_card::count(1425, 89529, Some(1234.6), Some(11940.0), "it"),
+            "1%   1.425 / 89.529   1.235/s   ~199 min"
+        );
+        // A batch's first seconds: no pace shown, the time left still being reckoned.
+        assert_eq!(
+            wait_card::count(1, 100, None, None, "en"),
+            format!("1%   1 / 100   {}", hle_core::i18n::text("overlay.wait.estimating"))
+        );
+        assert_eq!(wait_card::count(1, 100, Some(f64::NAN), Some(9.0), "en"), "1%   1 / 100   ~9 s");
+        // Done: the part and the count only.
+        assert_eq!(wait_card::count(100, 100, Some(40.0), None, "en"), "100%   100 / 100");
+        for words in [wait_card::count(25120, 60619, Some(52.0), Some(355.0), "en"), wait_card::count(1, 2, None, None, "en")] {
+            assert!(!words.contains('·'), "{words}");
+        }
         let s = Duration::from_secs;
         // Nothing before 5 s; then told, even from the batch's average alone.
         assert_eq!(wait_card::eta(None, s(4), 10, 100, Some(1.0)), None);
