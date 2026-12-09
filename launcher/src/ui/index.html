@@ -1022,7 +1022,8 @@ function launchView(l) {
   return h('div', { id: 'launch', style: 'display:flex;flex-direction:column;gap:2px' },
     h('div', { style: 'display:flex;gap:10px' },
       h('span', { style: 'flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, step + ' · ' + tr(LAUNCH_WORDS[l.key] || l.key)),
-      h('span', { style: 'flex:none' }, (pct >= 0 ? pct + ' %  ·  ' : '') + seconds(l.elapsed || 0))),
+      h('span', { style: 'flex:none' }, (pct >= 0 ? pct + ' %  ·  ' : '') + seconds(l.elapsed || 0)),
+      l.left != null ? h('span', { style: 'flex:none' }, 'about ' + seconds(l.left) + ' left') : null),
     h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct, style: 'margin-top:3px' },
       h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
     more ? h('div', { style: 'font-size:11px' }, more) : null);

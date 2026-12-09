@@ -37,6 +37,8 @@ pub(crate) struct Progress {
     pub percent: Option<u32>,
     /// The phase running took longer than it did before.
     pub over: bool,
+    /// Seconds left by the measured shares (none without a measure, or with the phase over its time).
+    pub left: Option<u64>,
 }
 
 impl Phases {
@@ -81,14 +83,14 @@ impl Phases {
         let began = if phase == 0 { Duration::ZERO } else { self.ended[phase - 1].unwrap_or_default() };
         let so_far = now.saturating_sub(began);
         let Some(exp) = expected else {
-            return Progress { phase, percent: (phase == PHASES.len()).then_some(100), over: false };
+            return Progress { phase, percent: (phase == PHASES.len()).then_some(100), over: false, left: None };
         };
         if phase == PHASES.len() {
-            return Progress { phase, percent: Some(100), over: false };
+            return Progress { phase, percent: Some(100), over: false, left: None };
         }
         let total: f64 = exp.iter().map(Duration::as_secs_f64).sum();
         if total <= 0.0 {
-            return Progress { phase, percent: None, over: false };
+            return Progress { phase, percent: None, over: false, left: None };
         }
         let done: f64 = exp[..phase].iter().map(Duration::as_secs_f64).sum();
         let this = exp[phase].as_secs_f64();
@@ -96,7 +98,8 @@ impl Phases {
         let part = so_far.as_secs_f64().min(this);
         // 99 at most until the window is there.
         let percent = (((done + part) / total) * 100.0).floor().min(99.0) as u32;
-        Progress { phase, percent: Some(percent), over }
+        let left = (!over).then(|| (total - done - part).ceil().max(1.0) as u64);
+        Progress { phase, percent: Some(percent), over, left }
     }
 }
 
@@ -143,12 +146,13 @@ pub(crate) fn read_kept(file: &Path) -> String {
 pub(crate) fn json(p: &Progress, elapsed: Duration) -> String {
     let key = PHASES.get(p.phase).map_or("window", |(k, _)| k);
     format!(
-        r#"{{"kind":"launch","phase":{},"of":{},"key":"{key}","percent":{},"over":{},"elapsed":{}}}"#,
+        r#"{{"kind":"launch","phase":{},"of":{},"key":"{key}","percent":{},"over":{},"elapsed":{},"left":{}}}"#,
         p.phase,
         PHASES.len(),
         p.percent.map_or("null".to_owned(), |v| v.to_string()),
         p.over,
-        elapsed.as_secs()
+        elapsed.as_secs(),
+        p.left.map_or("null".to_owned(), |v| v.to_string())
     )
 }
 
@@ -195,7 +199,7 @@ mod tests {
     #[test]
     fn no_measure_no_percent() {
         let mut p = Phases::default();
-        assert_eq!(p.progress(s(5), None), Progress { phase: 0, percent: None, over: false });
+        assert_eq!(p.progress(s(5), None), Progress { phase: 0, percent: None, over: false, left: None });
         p.feed(LINES[0], s(1));
         assert_eq!(p.progress(s(5), None).percent, None);
         for l in &LINES {
@@ -216,7 +220,7 @@ mod tests {
         p.feed(LINES[1], s(6));
         p.feed(LINES[2], s(16));
         // 16 + 12 of 40.
-        assert_eq!(p.progress(s(28), Some(&exp)), Progress { phase: 3, percent: Some(70), over: false });
+        assert_eq!(p.progress(s(28), Some(&exp)), Progress { phase: 3, percent: Some(70), over: false, left: Some(12) });
     }
 
     #[test]
@@ -225,7 +229,7 @@ mod tests {
         let mut p = Phases::default();
         p.feed(LINES[0], s(1));
         // The engine's phase should end at 6 s (15 %): at 30 s it is still there, said as over.
-        assert_eq!(p.progress(s(30), Some(&exp)), Progress { phase: 1, percent: Some(15), over: true });
+        assert_eq!(p.progress(s(30), Some(&exp)), Progress { phase: 1, percent: Some(15), over: true, left: None });
         // The last phase never shows 100 before the window.
         for l in &LINES[1..3] {
             p.feed(l, s(31));
@@ -253,12 +257,12 @@ mod tests {
 
     #[test]
     fn the_page_message() {
-        let p = Progress { phase: 1, percent: Some(15), over: true };
+        let p = Progress { phase: 1, percent: Some(15), over: false, left: Some(34) };
         assert_eq!(
             json(&p, s(30)),
-            r#"{"kind":"launch","phase":1,"of":4,"key":"engine","percent":15,"over":true,"elapsed":30}"#
+            r#"{"kind":"launch","phase":1,"of":4,"key":"engine","percent":15,"over":false,"elapsed":30,"left":34}"#
         );
-        let p = Progress { phase: 4, percent: None, over: false };
+        let p = Progress { phase: 4, percent: None, over: false, left: None };
         assert!(json(&p, s(3)).contains(r#""key":"window","percent":null"#));
     }
 }

@@ -2031,8 +2031,10 @@ fn progress() {
     let spawned = std::thread::Builder::new().name("hle-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
-        // When the batch began: the wait card's time left waits for a steady pace ([`wait_card::steady`]).
+        // When the batch began: the wait card's time left is told from its fifth second ([`wait_card::eta`]).
         let mut batch_began = Instant::now();
+        // The wait card's time left as last shown (seconds, and the batch's age then).
+        let mut eta: Option<(f64, Duration)> = None;
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
@@ -2113,6 +2115,7 @@ fn progress() {
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
                     batch_began = Instant::now();
+                    eta = None;
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
                     if shown.take().is_some() {
@@ -2130,10 +2133,11 @@ fn progress() {
                 pace.pop_front();
             }
             let rate = pace_of(pace.front().copied(), now, made);
-            let card_rate = wait_card::steady(rate, batch_began.elapsed(), made, of);
+            eta = wait_card::eta(eta, batch_began.elapsed(), made, of, rate);
+            let left_s = eta.map(|(secs, _)| secs);
             // (Ours: keyed by the words shown; the classic panel by the count.)
             let key = if wait_card::on() {
-                let (words, _) = wait_card::words(made, of, loaded, compiled, card_rate);
+                let (words, _) = wait_card::words(made, of, loaded, compiled, left_s);
                 let h = words.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
                 (h, 0, loading_cache)
             } else {
@@ -2145,7 +2149,7 @@ fn progress() {
                 }
                 shown = Some(key);
                 let panel = if wait_card::on() {
-                    wait_card::panel(made, of, loaded, compiled, card_rate)
+                    wait_card::panel(made, of, loaded, compiled, left_s)
                 } else {
                     progress_panel(made, of, loading_cache, rate)
                 };
@@ -2173,7 +2177,11 @@ fn pace_of(first: Option<(Instant, u64)>, now: Instant, made: u64) -> Option<f64
 
 /// The time left at `rate` a second for `left` more, as the panel says it.
 fn time_left(left: u64, rate: f64) -> String {
-    let secs = left as f64 / rate;
+    say_seconds(left as f64 / rate)
+}
+
+/// A time left as the panels say it: "~40 s", "~6 min".
+fn say_seconds(secs: f64) -> String {
     if secs < 60.0 { format!("~{:.0} s", secs.max(1.0)) } else { format!("~{:.0} min", (secs / 60.0).ceil()) }
 }
 
@@ -2242,9 +2250,9 @@ mod wait_card {
     /// The line on the right ("42 %  ·  25,120 / 60,619  ·  ~6 min") and the title: what is being
     /// done (loading the shaders and pipelines kept, compiling them, or both), "first start only"
     /// only when this run began with none kept for this card and driver.
-    pub(super) fn words(made: u64, of: u64, loaded: u64, compiled: u64, rate: Option<f64>) -> (String, &'static str) {
+    pub(super) fn words(made: u64, of: u64, loaded: u64, compiled: u64, left_s: Option<f64>) -> (String, &'static str) {
         let first = super::super::blobs::was_empty_at_start();
-        (count(made, of, rate, hle_core::i18n::language()), hle_core::i18n::text(key(loaded, compiled, first)))
+        (count(made, of, left_s, hle_core::i18n::language()), hle_core::i18n::text(key(loaded, compiled, first)))
     }
 
     /// Loaded from the kept ones only, compiled only (all of them on a first start), or both.
@@ -2260,25 +2268,46 @@ mod wait_card {
         }
     }
 
-    /// The pace the time left is told from: none in a batch's first [`STEADY_AFTER`], nor before a
-    /// twentieth of a batch of 100 or more is made. The slowest pipelines are made first
-    /// (`HLE_SLOWEST_FIRST`): the first pace is the slowest of all, and its time left was hours
-    /// for a few minutes' work (2026-12-09: "1 % · ~907 min").
-    pub(super) fn steady(rate: Option<f64>, age: std::time::Duration, made: u64, of: u64) -> Option<f64> {
-        let enough = of < 100 || made.saturating_mul(20) >= of;
-        rate.filter(|r| *r > 0.0 && age >= STEADY_AFTER && enough)
+    /// The time left the card shows: from a batch's [`ETA_AFTER`] on, told again at each look and
+    /// damped. Told from the recent pace (`rate`, the last [`super::PACE_WINDOW`]) and never more
+    /// than the batch's own average so far would take: the slowest pipelines are made first
+    /// (`HLE_SLOWEST_FIRST`), so those left are on average no slower than those made, and the
+    /// first pace alone said hours for a few minutes' work (2026-12-09: "1 % · ~907 min"). Damped:
+    /// the time shown runs down with the clock and moves a third of the way to each new reckoning.
+    /// `prev` and the result: (seconds left, the batch's age then).
+    pub(super) fn eta(
+        prev: Option<(f64, std::time::Duration)>,
+        age: std::time::Duration,
+        made: u64,
+        of: u64,
+        rate: Option<f64>,
+    ) -> Option<(f64, std::time::Duration)> {
+        if age < ETA_AFTER || made >= of {
+            return None;
+        }
+        let left = of.saturating_sub(made) as f64;
+        let recent = rate.filter(|r| *r > 0.0).map(|r| left / r);
+        let average = (made > 0).then(|| age.as_secs_f64() / made as f64 * left);
+        let now = match (recent, average) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let ran_down = prev.map(|(secs, at)| (secs - age.saturating_sub(at).as_secs_f64()).max(0.0));
+        let secs = match (ran_down, now) {
+            (Some(p), Some(n)) => p + (n - p) / 3.0,
+            (p, n) => p.or(n)?,
+        };
+        Some((secs.max(1.0), age))
     }
 
-    pub(super) const STEADY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+    pub(super) const ETA_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
-    pub(super) fn count(made: u64, of: u64, rate: Option<f64>, language: &str) -> String {
+    pub(super) fn count(made: u64, of: u64, left_s: Option<f64>, language: &str) -> String {
         let part = (made * 100).checked_div(of).unwrap_or(100);
         let mut count = format!("{part} %  ·  {} / {}", grouped(made, language), grouped(of, language));
         if made < of {
-            match rate {
-                Some(rate) => count.push_str(&format!("  ·  {}", super::time_left(of.saturating_sub(made), rate))),
-                None => count.push_str(&format!("  ·  {}", hle_core::i18n::text("overlay.wait.estimating"))),
-            }
+            let eta = left_s.map_or_else(|| hle_core::i18n::text("overlay.wait.estimating").to_owned(), super::say_seconds);
+            count.push_str(&format!("  ·  {eta}"));
         }
         count
     }
@@ -2301,8 +2330,8 @@ mod wait_card {
         out
     }
 
-    pub(super) fn panel(made: u64, of: u64, loaded: u64, compiled: u64, rate: Option<f64>) -> Panel {
-        let (count, title) = words(made, of, loaded, compiled, rate);
+    pub(super) fn panel(made: u64, of: u64, loaded: u64, compiled: u64, left_s: Option<f64>) -> Panel {
+        let (count, title) = words(made, of, loaded, compiled, left_s);
         let loading_cache = loaded > 0 && loaded >= compiled;
         let count_w = hle_core::i18n::display_width(&count) as u16;
         let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
@@ -3952,23 +3981,34 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_card_counts_in_the_language_and_estimates_once_steady() {
+    fn the_wait_card_counts_in_the_language_and_tells_a_damped_time_left() {
         assert_eq!(wait_card::grouped(0, "en"), "0");
         assert_eq!(wait_card::grouped(999, "it"), "999");
         assert_eq!(wait_card::grouped(88883, "en"), "88,883");
         assert_eq!(wait_card::grouped(1234567, "it"), "1.234.567");
         assert_eq!(wait_card::grouped(60619, "pt-BR"), "60.619");
         assert_eq!(wait_card::grouped(60619, "fr"), "60 619");
-        assert_eq!(wait_card::count(25120, 60619, Some(100.0), "en"), "41 %  ·  25,120 / 60,619  ·  ~6 min");
+        assert_eq!(wait_card::count(25120, 60619, Some(355.0), "en"), "41 %  ·  25,120 / 60,619  ·  ~6 min");
         assert!(wait_card::count(1, 100, None, "en").starts_with("1 %  ·  1 / 100  ·  "));
         assert_eq!(wait_card::count(100, 100, None, "en"), "100 %  ·  100 / 100");
         let s = Duration::from_secs;
-        // The slowest first: 1 % made after a minute is no pace to tell the time left from.
-        assert_eq!(wait_card::steady(Some(0.1), s(60), 888, 88883), None);
-        assert_eq!(wait_card::steady(Some(50.0), s(5), 5000, 88883), None);
-        assert_eq!(wait_card::steady(Some(50.0), s(30), 5000, 88883), Some(50.0));
-        assert_eq!(wait_card::steady(Some(2.0), s(25), 3, 40), Some(2.0));
-        assert_eq!(wait_card::steady(None, s(90), 50000, 88883), None);
+        // Nothing before 5 s; then told, even from the batch's average alone.
+        assert_eq!(wait_card::eta(None, s(4), 10, 100, Some(1.0)), None);
+        assert_eq!(wait_card::eta(None, s(5), 10, 100, None), Some((45.0, s(5))));
+        // The slowest first (2026-12-09): 888 of 88,883 in 60 s, 0.1 a second lately. The recent
+        // pace alone said ~907 min; the average so far bounds it (~99 min), and it comes down from there.
+        let (first, _) = wait_card::eta(None, s(60), 888, 88883, Some(0.1)).unwrap();
+        assert!((first / 60.0 - 99.0).abs() < 1.0, "{first}");
+        // Faster later: each look moves a third of the way to the new reckoning, run down by the clock.
+        let next = wait_card::eta(Some((first, s(60))), s(70), 3000, 88883, Some(400.0)).unwrap();
+        let ran_down = first - 10.0;
+        let now = (88883.0 - 3000.0) / 400.0;
+        assert!((next.0 - (ran_down + (now - ran_down) / 3.0)).abs() < 0.01);
+        assert!(next.0 < first);
+        // No new reckoning: it runs down with the clock, never below a second; done: none.
+        assert_eq!(wait_card::eta(Some((30.0, s(10))), s(20), 0, 100, None), Some((20.0, s(20))));
+        assert_eq!(wait_card::eta(Some((3.0, s(10))), s(20), 0, 100, None), Some((1.0, s(20))));
+        assert_eq!(wait_card::eta(Some((30.0, s(10))), s(20), 100, 100, Some(5.0)), None);
     }
 
     use super::*;
