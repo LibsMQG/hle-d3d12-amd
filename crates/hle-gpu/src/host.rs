@@ -14913,6 +14913,7 @@ impl Meter {
         crate::copystat::presented();
         self.frames += 1;
         self.line_frames += 1;
+        crate::list::thin_frame(now);
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
@@ -15101,6 +15102,7 @@ impl Meter {
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
+            crate::cpulever::line(line_frames);
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]

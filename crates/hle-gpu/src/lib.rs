@@ -40,6 +40,7 @@ mod poolheap;
 mod ownedslab;
 mod copyheaps;
 pub mod heapfeed;
+pub mod cpulever;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
 mod passes;

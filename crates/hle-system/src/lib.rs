@@ -50,6 +50,7 @@ pub use hle_gpu::dlss;
 pub use hle_gpu::dlssfg;
 pub use hle_gpu::mfg;
 pub use hle_gpu::ffx;
+pub use hle_gpu::list::thin_drain;
 pub use hle_gpu::fsr;
 pub use hle_gpu::sharpen;
 pub use hle_gpu::slfg;
