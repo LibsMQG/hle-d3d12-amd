@@ -101,8 +101,8 @@ $options = [ordered]@{
     Preset          = @(@('auto', 'Automatic (reads this PC)'), @('off', "Off (the engine's defaults)"))
     Console         = @(@('auto', 'Automatic (by graphics memory)'), @('series-x', 'High (Series X)'), @('series-s', 'Lower (Series S)'))
     # (Made for this screen once its size is known: Get-OutputOptions.)
-    Output          = @(@('title', 'Game default (3840x2160)'), @('screen', 'Match this screen'), @('2560x1440', '2560x1440'),
-        @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
+    Output          = @(@('title', 'Game default (3840x2160)'), @('screen', 'Match this screen'), @('5120x1440', '5120x1440 (32:9 ultrawide)'),
+        @('3440x1440', '3440x1440 (21:9 ultrawide)'), @('2560x1440', '2560x1440'), @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
     Window          = @(@('pc', 'Automatic'), @('borderless', 'Borderless fullscreen'), @('window', 'Windowed'))
     FrameRate       = @(@('title', 'Game default (30 fps)'), @('40', '40 fps'), @('60', '60 fps'), @('120', '120 fps'), @('240', '240 fps'),
         @('unlimited', 'Unlimited'))
@@ -171,13 +171,13 @@ $help = @{
     Build           = "Which copy of the engine starts: target\release\hle.exe or target\diag\hle.exe (the same code, kept apart). Recommended: Automatic, which takes release when it is built."
     Preset          = "Lets the engine pick settings for this PC's graphics card, RAM and processor at each start (HLE_PRESET): the console model by graphics memory (High from 14 GB), and shader data kept in RAM from 60 GB of RAM. Recommended: Automatic; the log says what it saw and picked."
     Console         = "How detailed the game's world is: the game starts as one of two console models (--console). High is the full detail; Lower draws a smaller scene with smaller memory budgets, for graphics cards with 8 to 12 GB. Recommended: Automatic (High from 14 GB of graphics memory)."
-    Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160; all sizes are 16:9. Match this screen takes the largest one that fits your screen. A lower resolution means more frames per second and a softer picture."
+    Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160. 3440x1440 (21:9) and 5120x1440 (32:9) are native ultrawide: the game shows more to the sides, without black bars. Match this screen takes the native ultrawide size on a screen of exactly that size, else the largest 16:9 one that fits (other shapes get black bars). A lower resolution means more frames per second and a softer picture."
     Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN is 0, else borderless fullscreen."
-    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30; it wins over the F10 menu. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
+    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30, as the start's value: the F10 menu can change it in game. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
     Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
     Counter         = 'Shows the performance overlay (frame rate, frame time and the engine''s counters) from the first frame (HLE_PERF_OVERLAY). F9 shows and hides it in game at any time.'
-    Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Get AMD's DLLs, on the Graphics tab)."
-    FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more."
+    Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Get AMD's DLLs, on the Graphics tab). This is the start's value: the F10 menu can change it in game."
+    FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more. The F10 menu can change it in game."
     AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu."
     SkipMovies      = 'Skips the logo and intro videos at the start (HLE_SKIP_BINK). Skip all videos also stops the looping menu backgrounds, which then stay dark. Recommended: Skip the intro videos.'
     Controls        = "What you play with (HLE_CONTROLS). Controller: the gamepad only, the mouse is left free. Mouse and keyboard: the PC controls all the time (keys in controls.ini). Automatic: the F10 menu's choice, else mouse and keyboard until a gamepad is used. When set here, it wins over the F10 menu."
@@ -237,9 +237,11 @@ function Get-ShapeName([int]$W, [int]$H) {
     [string]::Format($en, '{0:0.00}:1', $r)
 }
 
-# The title's own sizes (crates\hle-loader\src\resolution.rs, MODES), all 16:9: the only ones it
-# takes as its output.
+# The title's own sizes (crates\hle-loader\src\resolution.rs, MODES), all 16:9.
 $wideSizes = @('3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720')
+# The native ultrawide outputs the engine makes on the retail build (apps\hle\src\run.rs, before
+# hooks::ultrawide_output): a wider picture, not a 16:9 one between black bars. With their labels.
+$nativeWide = [ordered]@{ '5120x1440' = '5120x1440 (32:9 ultrawide)'; '3440x1440' = '3440x1440 (21:9 ultrawide)' }
 
 # -Spec: the tables above as JSON for hle-launcher.exe, which carries them (launcher/src/ui/spec.json,
 # checked against this by its tests). The Output choices are the fixed ones (-Facts says this screen's).
@@ -279,6 +281,8 @@ function Get-Screen {
 function Get-ScreenMode {
     $screen = Get-Screen
     if (-not $screen) { return 'title' }
+    $exact = "$($screen.W)x$($screen.H)"
+    if ($nativeWide.Contains($exact)) { return $exact }
     foreach ($m in $wideSizes) {
         $size = $m -split 'x'
         if ([int]$size[0] -le $screen.W -and [int]$size[1] -le $screen.H) { return $m }
@@ -291,13 +295,15 @@ function Get-OutputOptions {
     $mode = Get-ScreenMode
     $list = @(@('title', 'Game default (3840x2160)'),
         @('screen', $(if ($mode -ne 'title') { "Match this screen ($mode)" } else { 'Match this screen' })))
-    foreach ($m in $wideSizes) { if ($m -ne '3840x2160') { $list += , @($m, $m) } }
+    # The native ultrawide sizes only where they fit: an ultrawide screen at least that large.
     $screen = Get-Screen
-    if ($screen) {
-        foreach ($u in @(@(3440, 1440, '3440x1440 (ultrawide 21:9)'), @(5120, 1440, '5120x1440 (super ultrawide 32:9)'))) {
-            if ($screen.W -ge $u[0] -and $screen.H -ge $u[1] -and $screen.W / $screen.H -ge 2.2) { $list += , @("$($u[0])x$($u[1])", $u[2]) }
+    foreach ($m in $nativeWide.Keys) {
+        $size = $m -split 'x'
+        if ($screen -and $screen.W -ge [int]$size[0] -and $screen.H -ge [int]$size[1] -and $screen.W / $screen.H -ge 2.2) {
+            $list += , @($m, $nativeWide[$m])
         }
     }
+    foreach ($m in $wideSizes) { if ($m -ne '3840x2160') { $list += , @($m, $m) } }
     $list
 }
 

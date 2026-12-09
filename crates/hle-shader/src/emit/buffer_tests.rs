@@ -1405,7 +1405,7 @@ mod gpu {
     }
 
     /// On an AMD host the skip is not taken wave-wide (AMD's shader compiler crashes on the
-    /// widened form): in a wave32 program and in a wave64 one on a host of
+    /// widened form, community report): in a wave32 program and in a wave64 one on a host of
     /// 64-lane waves, each lane keeps its own descriptor (non-uniform), and the program is
     /// still translated.
     #[test]

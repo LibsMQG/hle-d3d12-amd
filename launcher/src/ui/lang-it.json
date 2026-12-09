@@ -16,7 +16,7 @@
     "Exposure": "Quanto è luminoso il gioco alla partenza; il menu F10 lo cambia mentre giochi.",
     "FidelityFX": "La cartella con le DLL FidelityFX di AMD, che servono solo ad AMD FSR e alla generazione di fotogrammi.",
     "FrameGen": "Inserisce fotogrammi generati tra quelli del gioco: movimento più fluido a schermo, con un po' più di ritardo dei comandi.",
-    "FrameRate": "Il massimo di fotogrammi al secondo del gioco, al posto dei suoi 30; vale più del menu F10.",
+    "FrameRate": "Il massimo di fotogrammi al secondo del gioco, al posto dei suoi 30, come valore di partenza: il menu F10 lo cambia in gioco.",
     "FrameTimes": "Scrive il tempo tra i fotogrammi, una riga per fotogramma, in un file accanto al log della partenza: per misurare l'1 % più basso e la regolarità.",
     "Fsr": "AMD FSR disegna il gioco a una risoluzione più bassa e la porta a quella di uscita: più fotogrammi al secondo per un po' di nitidezza.",
     "GameLanguage": "La lingua di testi, menu e sottotitoli del gioco.",

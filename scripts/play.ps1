@@ -8,7 +8,7 @@
 #               series-x or series-s (--console)
 # -Window       window (the default) or borderless; HLE_DISPLAY_MODE. Alt+Enter switches it in game.
 # -Resolution   title (the title's own 3840x2160, the default), screen, or 2560x1440, 1920x1080,
-#               1664x936, 1280x720; HLE_RESOLUTION
+#               1664x936, 1280x720, or the native ultrawide 3440x1440, 5120x1440; HLE_RESOLUTION
 # -Upscaler     auto (the default: the engine's pick, FSR where AMD's loader is found, else the
 #               title's own), fsr, or off (the title's own); HLE_UPSCALER
 # -Scale        with an upscaler: native, ultra quality, quality, balanced, performance (the

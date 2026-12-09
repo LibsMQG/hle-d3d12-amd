@@ -238,6 +238,24 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+/// `HLE_ENV_LOCKS=1`: every variable fixes its option for the whole run (the
+/// menu cannot change it). Unset or anything else: see [`env_start`].
+fn env_locks() -> bool {
+    std::env::var("HLE_ENV_LOCKS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// The choice an environment value `e` of `def` starts at when the variable
+/// does not fix the option: not with `locks`, not for an option the title
+/// takes only at its start (the output size among them: its window and back
+/// buffers are made once), and not for a value that is none of the option's
+/// choices (the menu could not show it).
+fn env_start(def: &Setting, e: &(String, f64), locks: bool) -> Option<usize> {
+    if locks || matches!(def.when, When::Start(_)) || matches!(def.target, Target::OutputSize { .. }) {
+        return None;
+    }
+    def.choices.iter().position(|c| (c.value - e.1).abs() < 1e-4)
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -841,6 +859,26 @@ pub fn load(path: PathBuf) {
                 file::values(o.def)
             ),
         }
+    }
+    // A variable on an option the title takes while it runs gives only its
+    // starting value: the F10 menu may change it (and saves that change as
+    // any other). `HLE_ENV_LOCKS=1` keeps every variable fixed, as before.
+    let locks = env_locks();
+    let mut seeded = Vec::new();
+    for o in &mut opts {
+        if let Some(e) = &o.env
+            && let Some(i) = env_start(o.def, e, locks)
+        {
+            seeded.push(format!("{}={} ({})", o.def.key, e.0, o.def.env.unwrap_or_default()));
+            o.wanted = Some(i);
+            o.env = None;
+        }
+    }
+    if !seeded.is_empty() {
+        println!(
+            "settings       starting values from the environment, the menu can change them: {} (HLE_ENV_LOCKS=1 fixes them)",
+            seeded.join(", ")
+        );
     }
     for o in &mut opts {
         o.running = o.wanted;
@@ -1584,6 +1622,35 @@ mod tests {
         assert_eq!(parsed_dims("2160p"), Some((3840, 2160)));
         assert_eq!(parse(res, "default"), Some(None));
         assert_eq!(parse(res, "800x600"), None);
+    }
+
+    /// A launcher's variable is the starting value of an option the title
+    /// takes while it runs, unless `HLE_ENV_LOCKS=1`; the output size, an
+    /// option taken at the start and a value outside the choices stay fixed.
+    #[test]
+    fn env_values_start_an_option_unless_locked_taken_at_start_or_unlisted() {
+        let def = |key: &str| SETTINGS.iter().find(|s| s.key == key).expect(key);
+        let at = |key: &str, text: &str| {
+            let d = def(key);
+            let i = d.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text)).expect(text);
+            (i, (text.to_owned(), d.choices[i].value))
+        };
+        for (key, text) in [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_rate", "unlimited"), ("antilag2", "on")] {
+            let (i, e) = at(key, text);
+            assert_eq!(super::env_start(def(key), &e, false), Some(i), "{key}");
+            assert_eq!(super::env_start(def(key), &e, true), None, "{key} locked");
+        }
+        let scale = def("upscaler_mode");
+        let quality = scale.choices.iter().find(|c| c.text.eq_ignore_ascii_case("quality")).expect("quality");
+        assert!(super::env_start(scale, &("quality".to_owned(), quality.value), false).is_some());
+        // Not one of the choices: 144 frames a second, a scale of 0.75.
+        assert_eq!(super::env_start(def("frame_rate"), &("144".to_owned(), 144.0), false), None);
+        assert_eq!(super::env_start(scale, &("0.75".to_owned(), 0.75), false), None);
+        // Taken at the start: the output size and the host upload buffers.
+        let (_, e) = at("resolution", "3440x1440");
+        assert_eq!(super::env_start(def("resolution"), &e, false), None);
+        let cvv = def("nvapi_cvv");
+        assert_eq!(super::env_start(cvv, &("1".to_owned(), cvv.choices[0].value), false), None);
     }
 
     #[test]

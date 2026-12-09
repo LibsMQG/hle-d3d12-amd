@@ -81,13 +81,18 @@ static REQUESTED_US: AtomicU64 = AtomicU64::new(0);
 /// menu's or `settings.ini`'s `frame_rate`), 0 before any.
 static SETTING_RATE: AtomicU32 = AtomicU32::new(0);
 
-/// A cap above 60 frames a second, if one is asked for: `HLE_FRAME_RATE`
-/// when set (it fixes the setting), else the settings' `frame_rate`.
+/// A cap above 60 frames a second, if one is asked for: the settings'
+/// `frame_rate` once applied (which `HLE_FRAME_RATE` starts, or fixes with
+/// `HLE_ENV_LOCKS=1`), before that `HLE_FRAME_RATE`.
 fn rate_above_sixty() -> Option<u32> {
-    std::env::var("HLE_FRAME_RATE")
-        .ok()
-        .and_then(|rate| rate.trim().parse::<u32>().ok())
-        .or_else(|| Some(SETTING_RATE.load(Ordering::Relaxed)))
+    rate_from(SETTING_RATE.load(Ordering::Relaxed), std::env::var("HLE_FRAME_RATE").ok().as_deref())
+}
+
+/// [`rate_above_sixty`] for the applied setting (`0`: none yet) and the variable.
+fn rate_from(setting: u32, var: Option<&str>) -> Option<u32> {
+    (setting != 0)
+        .then_some(setting)
+        .or_else(|| var.and_then(|rate| rate.trim().parse::<u32>().ok()))
         .filter(|rate| (61..=1000).contains(rate))
 }
 
@@ -282,4 +287,23 @@ pub(crate) extern "system" fn statistics(
         unsafe { count.write(0) };
     }
     S_OK
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::rate_from;
+
+    /// The applied setting wins once there is one (the menu may have changed
+    /// what `HLE_FRAME_RATE` started); before it, the variable.
+    #[test]
+    fn the_applied_setting_wins_over_the_variable_once_there_is_one() {
+        assert_eq!(rate_from(0, Some("1000")), Some(1000));
+        assert_eq!(rate_from(0, Some(" 120 ")), Some(120));
+        assert_eq!(rate_from(60, Some("1000")), None);
+        assert_eq!(rate_from(240, Some("1000")), Some(240));
+        assert_eq!(rate_from(0, Some("60")), None);
+        assert_eq!(rate_from(0, Some("junk")), None);
+        assert_eq!(rate_from(0, None), None);
+        assert_eq!(rate_from(1000, None), Some(1000));
+    }
 }
