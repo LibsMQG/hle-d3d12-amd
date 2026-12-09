@@ -6,6 +6,22 @@ GPU command streams are translated to host Direct3D 12, and their precompiled RD
 recompiled to DXIL. Tuned for **AMD setups**: an AMD Radeon card with an AMD Ryzen CPU, on Windows 11.
 You need your own copy of the title it runs; its program files are not in this repository.
 
+## Highlights
+
+| Area | Details |
+|---|---|
+| Upscaling | FSR 3.1 / 4, FSR Frame Generation 3.1 (2x) |
+| Avg FPS (world, 1440p FSR Quality) | ~31 |
+| FPS with FG | ~60 *(estimate: 2x frames shown)* |
+| CPU bottleneck (dense city) | 22.7 → 26.8 fps (+18%) |
+| Stability | 0 errors, 0 crashes in a 6-hour session |
+| Process RAM | 10.6 GB peak · 16 GB PC preset |
+| Graphics profile | Series X included |
+| Shaders | precompiled at menu and cached · from 2nd launch: 1.5 min (was 16) · no compile stutter |
+| Install | lightweight setup · no Git / Rust / admin · SHA-256 verified |
+| Launcher | auto-detects game folder · 1-click dependencies (Agility SDK, VC++, FSR) with signatures/hashes checked · save manager + backups |
+| Updates | 1-click in-app update, hash-checked · uninstall via Windows Apps |
+
 Maintained by **libs**.
 
 ## Origins
