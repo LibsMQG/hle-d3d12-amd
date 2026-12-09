@@ -5,6 +5,8 @@
 //! `HLE_DRIVER_CACHE=off`: asks the device to turn its driver's own shader cache off
 //! (`ShaderCacheControl`, which only a machine in developer mode grants); otherwise each
 //! program is made twice and both times are shown (the second from the driver's cache).
+//! `HLE_DRIVER_ORDER=bytes`: made largest container first. A `DRIVER` line: round, program,
+//! milliseconds, bytes of DXIL, bytes of the container.
 //! `HLE_DRIVER_FRESH=<n>`: each program carries a private part (`PRIV`, which the runtime
 //! leaves alone) holding `n`, so a new `n` is a program the driver has not made before.
 //! Local measuring tool, ignored by default:
@@ -290,6 +292,17 @@ fn md5_block(state: &mut [u32; 4], block: &[u8; 64]) {
 fn driver_times() {
     let Some(all) = containers() else { return };
     let threads: usize = std::env::var("HLE_DRIVER_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
+    // `HLE_DRIVER_AS_GAME=1`: translated as the game translates on an AMD card of 64 lanes a
+    // wave with the portable view heap (1,000,000 views: null slot 999,999, the title's slots
+    // end at 606,782), the settings `hle-gpu` gives the translator at its device's start.
+    // Without them the translation is another one, with its own driver time.
+    if std::env::var("HLE_DRIVER_AS_GAME").is_ok_and(|v| v == "1") {
+        hle_shader::emit::set_host_amd(true);
+        hle_shader::emit::set_host_max_wave(64);
+        hle_shader::emit::set_view_heap_limit(999_999);
+        hle_shader::emit::set_view_title_limit(606_782);
+        eprintln!("translated as the game: AMD, 64 lanes, portable view heap");
+    }
     // Translated on every processor first.
     let next = AtomicUsize::new(0);
     let shaders: Mutex<Vec<Option<hle_shader::emit::HostShader>>> = Mutex::new(vec![None; all.len()]);
@@ -299,7 +312,8 @@ fn driver_times() {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(c) = all.get(i) else { break };
-                let r = hle_shader::emit::translate(c).ok();
+                // Only compute programs are made into compute pipelines.
+                let r = hle_shader::emit::translate(c).ok().filter(|s| matches!(s.stage, hle_shader::native::HwStage::Cs));
                 shaders.lock().unwrap()[i] = r;
             });
         }
@@ -337,6 +351,14 @@ fn driver_times() {
         if std::env::var_os("HLE_DRIVER_DUMP_ONLY").is_some() {
             return;
         }
+    }
+    // `HLE_DRIVER_ORDER=bytes`: the programs made largest container first (as the menu's
+    // compute lane with `HLE_SLOWEST_FIRST`), those of one size in file order; otherwise in
+    // file order.
+    let mut order: Vec<usize> = (0..shaders.len()).collect();
+    if std::env::var("HLE_DRIVER_ORDER").is_ok_and(|v| v == "bytes") {
+        order.sort_by_key(|&i| std::cmp::Reverse(all[i].len()));
+        eprintln!("order: largest container first");
     }
     let rounds = if cache_off { 1 } else { 2 };
     for round in 0..rounds {
@@ -386,10 +408,8 @@ fn driver_times() {
                     handles.lock().unwrap().push(h.0 as usize);
                 }
                 loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= shaders.len() {
-                        break;
-                    }
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&i) = order.get(k) else { break };
                     let Some(cs) = &shaders[i] else { continue };
                     let root = host.root_signature_for(&[(cs, windows::Win32::Graphics::Direct3D12::D3D12_SHADER_VISIBILITY_ALL)]).unwrap();
                     let t = Instant::now();
@@ -415,7 +435,7 @@ fn driver_times() {
         times.sort_by_key(|x| x.0);
         let sum: f64 = times.iter().map(|x| x.1).sum();
         for (i, ms, bytes) in &times {
-            eprintln!("DRIVER\tround{round}\t#{i}\t{ms:.0}\t{bytes}");
+            eprintln!("DRIVER\tround{round}\t#{i}\t{ms:.0}\t{bytes}\t{}", all[*i].len());
         }
         let cpu = cpu_seconds() - cpu0;
         eprintln!("ROUND {round}: {} pipelines, {threads} at once: {wall:.1} s wall, {:.1} s summed, {cpu:.1} s of processor time", times.len(), sum / 1e3);

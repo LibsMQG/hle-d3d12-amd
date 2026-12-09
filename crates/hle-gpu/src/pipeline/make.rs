@@ -343,6 +343,16 @@ impl Pending {
         !keep_resident && self.asked.load(Ordering::Relaxed) == u64::MAX
     }
 
+    /// What its making is expected to cost the driver, for the order of the
+    /// compute lane (`HLE_SLOWEST_FIRST`): the bytes of the title's programs
+    /// it is made of. Known when it is queued, before any translation, and
+    /// the same across a change to the translator; the driver's time follows
+    /// the host code's size (rank correlation 0.71 and 0.82 over the compute
+    /// sets of two cold runs, `HLE_PIPELINE_TIMES`), and that the title's.
+    fn cost(&self) -> u64 {
+        self.shaders.iter().map(|s| s.container.len() as u64).sum()
+    }
+
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
@@ -2006,6 +2016,8 @@ fn progress() {
                         shader_cache_hits,
                         shader_cache_misses,
                         worker_priority_boosts = BOOSTS.load(Ordering::Relaxed),
+                        slowest_first = slowest_first(),
+                        compute_put_ahead = SLOWEST_FIRST_AHEAD.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
                     if quad_prewarm() {
@@ -2191,7 +2203,20 @@ struct Queue {
     /// to make start with every worker free, not as the last few. (Each
     /// lane in the order queued: largest shaders first took a quarter
     /// longer, 2,164 s against 1,731 s for the whole set made anew.)
+    ///
+    /// `HLE_SLOWEST_FIRST` (on unless `0`, [`slowest_first`]): this lane is
+    /// kept in the order of [`Pending::cost`], the largest first, so the
+    /// driver's longest compiles do not start as the last few while the
+    /// other workers stand idle. (The note above comes from community work, for both
+    /// lanes sorted, before the hold had a worker a processor: in the cold
+    /// run of 12-09 the compute set already began all at once, 23 workers on
+    /// the largest for its first 20 s, and the last 7 s of 185 had 6 or fewer
+    /// at work; laid out again largest first, its own times end ~8 s
+    /// sooner.)
     compute_queued: VecDeque<Arc<Pending>>,
+    /// Compute pipelines put back ([`Queue::put_back`]) while
+    /// [`slowest_first`] orders the lane above: at its end, as before.
+    compute_last: VecDeque<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
 }
@@ -2200,9 +2225,26 @@ impl Queue {
     const fn new() -> Self {
         Self {
             compute_queued: VecDeque::new(),
+            compute_last: VecDeque::new(),
             queued: VecDeque::new(),
             requested: VecDeque::new(),
         }
+    }
+
+    /// Queues a compute pipeline in its lane: last ([`slowest_first`] off),
+    /// or after those of its [`Pending::cost`] or more, counting one put
+    /// ahead of some queued before it ([`SLOWEST_FIRST_AHEAD`]).
+    fn push_compute(&mut self, p: &Arc<Pending>, by_cost: bool) {
+        if !by_cost {
+            self.compute_queued.push_back(p.clone());
+            return;
+        }
+        let cost = p.cost();
+        let at = self.compute_queued.partition_point(|q| q.cost() >= cost);
+        if at < self.compute_queued.len() {
+            SLOWEST_FIRST_AHEAD.fetch_add(1, Ordering::Relaxed);
+        }
+        self.compute_queued.insert(at, p.clone());
     }
 
     /// Queues a pipeline, or puts a queued one among those asked for.
@@ -2216,7 +2258,7 @@ impl Queue {
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
         } else if p.computes() {
-            self.compute_queued.push_back(p.clone());
+            self.push_compute(p, slowest_first());
         } else {
             self.queued.push_back(p.clone());
         }
@@ -2234,6 +2276,10 @@ impl Queue {
         let p = requested
             .or_else(|| {
                 std::iter::from_fn(|| self.compute_queued.pop_front())
+                    .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
+            })
+            .or_else(|| {
+                std::iter::from_fn(|| self.compute_last.pop_front())
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })
             .or_else(|| {
@@ -2259,12 +2305,43 @@ impl Queue {
         }
         p.queue_state.store(QUEUED, Ordering::Relaxed);
         if p.computes() {
-            self.compute_queued.push_back(p.clone());
+            // Ordered by cost, a large one put back would be the next taken
+            // again, by a worker that then waits for the other's making.
+            if slowest_first() {
+                self.compute_last.push_back(p.clone());
+            } else {
+                self.compute_queued.push_back(p.clone());
+            }
         } else {
             self.queued.push_back(p.clone());
         }
     }
 }
+
+/// `HLE_SLOWEST_FIRST`: on unless `0`. The compute lane of the queue is
+/// kept largest [`Pending::cost`] first ([`Queue::push_compute`]); `0` is
+/// the order queued, as before. Only the order changes: every listed
+/// pipeline is still made at the menu, and the translation is the same.
+fn slowest_first() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_slowest_first(std::env::var("HLE_SLOWEST_FIRST").ok().as_deref());
+        tracing::info!(
+            on,
+            "pipelines: compute pipelines queued largest program first, the driver's longest compiles not left for last (HLE_SLOWEST_FIRST=0 for the order queued)"
+        );
+        on
+    })
+}
+
+/// The value of `HLE_SLOWEST_FIRST`: off only for `0`.
+fn parse_slowest_first(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
+/// Compute pipelines [`Queue::push_compute`] put ahead of some queued
+/// before them (`HLE_SLOWEST_FIRST`), for the hold's last line.
+static SLOWEST_FIRST_AHEAD: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     /// Whether the pipeline this worker last took ([`Queue::pop`]) was one
@@ -3765,6 +3842,64 @@ mod tests {
         taken.asked.store(7, Ordering::Relaxed);
         queue.put_back(&taken);
         assert_eq!(drained(&mut queue), ["c2", "c3", "c1"]);
+    }
+
+    fn sized(name: &str, bytes: usize) -> Arc<Pending> {
+        let shader = Arc::new(Shader {
+            stage: "compute",
+            hash: name.to_owned(),
+            container: vec![0u8; bytes].into(),
+            translated: OnceLock::new(),
+            quad: OnceLock::new(),
+        });
+        Arc::new(Pending::new(vec![shader], None))
+    }
+
+    #[test]
+    fn slowest_first_reads_on_unless_zero() {
+        assert!(parse_slowest_first(None));
+        assert!(parse_slowest_first(Some("1")));
+        assert!(parse_slowest_first(Some("")));
+        assert!(!parse_slowest_first(Some("0")));
+        assert!(!parse_slowest_first(Some(" 0 ")));
+    }
+
+    /// By cost, the largest first and those of one cost in the order queued;
+    /// off, the order queued. Asked for still goes ahead of all, graphics
+    /// after compute, and every one queued is made either way.
+    #[test]
+    fn compute_lane_by_cost_largest_first_and_off_keeps_the_order_queued() {
+        for by_cost in [true, false] {
+            let mut queue = Queue::new();
+            let ps = [sized("s", 10), sized("l", 500), sized("m", 100), sized("m2", 100), sized("g", 900)];
+            for p in &ps {
+                p.queue_state.store(QUEUED, Ordering::Relaxed);
+                queue.push_compute(p, by_cost);
+            }
+            let v = pending("vertex", "v");
+            queue.push(&v, QUEUED);
+            let want: &[&str] =
+                if by_cost { &["g", "l", "m", "m2", "s", "v"] } else { &["s", "l", "m", "m2", "g", "v"] };
+            assert_eq!(drained(&mut queue), want);
+        }
+    }
+
+    /// One put back goes after every queued compute pipeline even when it
+    /// is the largest: taken again at once, its worker would wait for the
+    /// other's making.
+    #[test]
+    fn a_large_one_put_back_waits_behind_the_queued_compute() {
+        let mut queue = Queue::new();
+        let [big, small] = [sized("big", 900), sized("small", 10)];
+        for p in [&big, &small] {
+            assert_eq!(queue.push(p, QUEUED), Some(true));
+        }
+        let taken = queue.pop(0).unwrap();
+        assert_eq!(taken.shaders[0].hash, "big");
+        queue.put_back(&taken);
+        let v = pending("vertex", "v");
+        queue.push(&v, QUEUED);
+        assert_eq!(drained(&mut queue), ["small", "big", "v"]);
     }
 
     #[test]
