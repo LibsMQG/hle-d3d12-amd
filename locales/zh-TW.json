@@ -248,6 +248,8 @@
         "overlay.loading_pipelines": "正在載入管線快取",
         "overlay.wait.first_start": "正在編譯著色器與管線 · 僅首次啟動",
         "overlay.wait.compiling": "正在編譯新的著色器與管線",
+        "overlay.wait.mixed": "正在載入已儲存的著色器與管線，編譯新的",
+        "overlay.wait.estimating": "正在估算...",
         "overlay.wait.loading": "正在載入已儲存的著色器與管線",
         "perf.01pct_low": "0.1% 低幀",
         "perf.1pct_low": "1% 低幀",

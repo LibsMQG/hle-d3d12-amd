@@ -2031,6 +2031,8 @@ fn progress() {
     let spawned = std::thread::Builder::new().name("hle-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
+        // When the batch began: the wait card's time left waits for a steady pace ([`wait_card::steady`]).
+        let mut batch_began = Instant::now();
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
@@ -2110,6 +2112,7 @@ fn progress() {
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
+                    batch_began = Instant::now();
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
                     if shown.take().is_some() {
@@ -2127,9 +2130,10 @@ fn progress() {
                 pace.pop_front();
             }
             let rate = pace_of(pace.front().copied(), now, made);
+            let card_rate = wait_card::steady(rate, batch_began.elapsed(), made, of);
             // (Ours: keyed by the words shown; the classic panel by the count.)
             let key = if wait_card::on() {
-                let (words, _) = wait_card::words(made, of, loading_cache, rate);
+                let (words, _) = wait_card::words(made, of, loaded, compiled, card_rate);
                 let h = words.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
                 (h, 0, loading_cache)
             } else {
@@ -2141,7 +2145,7 @@ fn progress() {
                 }
                 shown = Some(key);
                 let panel = if wait_card::on() {
-                    wait_card::panel(made, of, loading_cache, rate)
+                    wait_card::panel(made, of, loaded, compiled, card_rate)
                 } else {
                     progress_panel(made, of, loading_cache, rate)
                 };
@@ -2235,34 +2239,71 @@ mod wait_card {
         }
     }
 
-    /// The line on the right ("42 %  ·  25120/60619  ·  ~6 min") and the title: what is being done
-    /// (loading the shaders and pipelines kept, or compiling them), "first start only" only when
-    /// this run began with none kept for this card and driver.
-    pub(super) fn words(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) -> (String, &'static str) {
-        (count(made, of, rate), hle_core::i18n::text(key(loading_cache, super::super::blobs::was_empty_at_start())))
+    /// The line on the right ("42 %  ·  25,120 / 60,619  ·  ~6 min") and the title: what is being
+    /// done (loading the shaders and pipelines kept, compiling them, or both), "first start only"
+    /// only when this run began with none kept for this card and driver.
+    pub(super) fn words(made: u64, of: u64, loaded: u64, compiled: u64, rate: Option<f64>) -> (String, &'static str) {
+        let first = super::super::blobs::was_empty_at_start();
+        (count(made, of, rate, hle_core::i18n::language()), hle_core::i18n::text(key(loaded, compiled, first)))
     }
 
-    pub(super) fn key(loading_cache: bool, first_start: bool) -> &'static str {
-        if loading_cache {
-            "overlay.wait.loading"
-        } else if first_start {
+    /// Loaded from the kept ones only, compiled only (all of them on a first start), or both.
+    pub(super) fn key(loaded: u64, compiled: u64, first_start: bool) -> &'static str {
+        if first_start {
             "overlay.wait.first_start"
-        } else {
+        } else if compiled == 0 && loaded > 0 {
+            "overlay.wait.loading"
+        } else if loaded == 0 && compiled > 0 {
             "overlay.wait.compiling"
+        } else {
+            "overlay.wait.mixed"
         }
     }
 
-    pub(super) fn count(made: u64, of: u64, rate: Option<f64>) -> String {
+    /// The pace the time left is told from: none in a batch's first [`STEADY_AFTER`], nor before a
+    /// twentieth of a batch of 100 or more is made. The slowest pipelines are made first
+    /// (`HLE_SLOWEST_FIRST`): the first pace is the slowest of all, and its time left was hours
+    /// for a few minutes' work (2026-12-09: "1 % · ~907 min").
+    pub(super) fn steady(rate: Option<f64>, age: std::time::Duration, made: u64, of: u64) -> Option<f64> {
+        let enough = of < 100 || made.saturating_mul(20) >= of;
+        rate.filter(|r| *r > 0.0 && age >= STEADY_AFTER && enough)
+    }
+
+    pub(super) const STEADY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+
+    pub(super) fn count(made: u64, of: u64, rate: Option<f64>, language: &str) -> String {
         let part = (made * 100).checked_div(of).unwrap_or(100);
-        let mut count = format!("{part} %  ·  {made}/{of}");
-        if let Some(rate) = rate.filter(|r| *r >= 0.5) {
-            count.push_str(&format!("  ·  {}", super::time_left(of.saturating_sub(made), rate)));
+        let mut count = format!("{part} %  ·  {} / {}", grouped(made, language), grouped(of, language));
+        if made < of {
+            match rate {
+                Some(rate) => count.push_str(&format!("  ·  {}", super::time_left(of.saturating_sub(made), rate))),
+                None => count.push_str(&format!("  ·  {}", hle_core::i18n::text("overlay.wait.estimating"))),
+            }
         }
         count
     }
 
-    pub(super) fn panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) -> Panel {
-        let (count, title) = words(made, of, loading_cache, rate);
+    /// A count with its thousands set apart as the language writes them (25,120 · 25.120 · 25 120).
+    pub(super) fn grouped(n: u64, language: &str) -> String {
+        let sep = match language.split('-').next().unwrap_or("") {
+            "it" | "de" | "es" | "pt" | "tr" => '.',
+            "fr" | "pl" | "ru" => ' ',
+            _ => ',',
+        };
+        let digits = n.to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(sep);
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    pub(super) fn panel(made: u64, of: u64, loaded: u64, compiled: u64, rate: Option<f64>) -> Panel {
+        let (count, title) = words(made, of, loaded, compiled, rate);
+        let loading_cache = loaded > 0 && loaded >= compiled;
         let count_w = hle_core::i18n::display_width(&count) as u16;
         let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
         let colour = if loading_cache { GHIACCIO } else { BRACE };
@@ -3900,15 +3941,34 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 mod tests {
     #[test]
     fn the_wait_card_says_what_it_does() {
-        assert_eq!(wait_card::key(true, true), "overlay.wait.loading");
-        assert_eq!(wait_card::key(false, true), "overlay.wait.first_start");
-        assert_eq!(wait_card::key(false, false), "overlay.wait.compiling");
-        assert_eq!(wait_card::count(25, 100, None), "25 %  ·  25/100");
-        assert_eq!(wait_card::count(0, 0, None), "100 %  ·  0/0");
-        assert!(wait_card::count(10, 100, Some(1.0)).ends_with("·  ~2 min"));
-        for key in ["overlay.wait.loading", "overlay.wait.first_start", "overlay.wait.compiling"] {
+        assert_eq!(wait_card::key(5, 0, false), "overlay.wait.loading");
+        assert_eq!(wait_card::key(0, 5, false), "overlay.wait.compiling");
+        assert_eq!(wait_card::key(0, 5, true), "overlay.wait.first_start");
+        assert_eq!(wait_card::key(53, 1, false), "overlay.wait.mixed");
+        assert_eq!(wait_card::key(0, 0, false), "overlay.wait.mixed");
+        for key in ["overlay.wait.loading", "overlay.wait.first_start", "overlay.wait.compiling", "overlay.wait.mixed", "overlay.wait.estimating"] {
             assert!(hle_core::i18n::lookup(key).is_some(), "{key} has no words");
         }
+    }
+
+    #[test]
+    fn the_wait_card_counts_in_the_language_and_estimates_once_steady() {
+        assert_eq!(wait_card::grouped(0, "en"), "0");
+        assert_eq!(wait_card::grouped(999, "it"), "999");
+        assert_eq!(wait_card::grouped(88883, "en"), "88,883");
+        assert_eq!(wait_card::grouped(1234567, "it"), "1.234.567");
+        assert_eq!(wait_card::grouped(60619, "pt-BR"), "60.619");
+        assert_eq!(wait_card::grouped(60619, "fr"), "60 619");
+        assert_eq!(wait_card::count(25120, 60619, Some(100.0), "en"), "41 %  ·  25,120 / 60,619  ·  ~6 min");
+        assert!(wait_card::count(1, 100, None, "en").starts_with("1 %  ·  1 / 100  ·  "));
+        assert_eq!(wait_card::count(100, 100, None, "en"), "100 %  ·  100 / 100");
+        let s = Duration::from_secs;
+        // The slowest first: 1 % made after a minute is no pace to tell the time left from.
+        assert_eq!(wait_card::steady(Some(0.1), s(60), 888, 88883), None);
+        assert_eq!(wait_card::steady(Some(50.0), s(5), 5000, 88883), None);
+        assert_eq!(wait_card::steady(Some(50.0), s(30), 5000, 88883), Some(50.0));
+        assert_eq!(wait_card::steady(Some(2.0), s(25), 3, 40), Some(2.0));
+        assert_eq!(wait_card::steady(None, s(90), 50000, 88883), None);
     }
 
     use super::*;

@@ -246,6 +246,8 @@
         "overlay.loading_pipelines": "Önbellekteki ardışık düzenler yükleniyor",
         "overlay.wait.first_start": "Gölgelendiriciler ve pipeline'lar derleniyor · yalnızca ilk açılışta",
         "overlay.wait.compiling": "Yeni gölgelendiriciler ve pipeline'lar derleniyor",
+        "overlay.wait.mixed": "Kayıtlı gölgelendiriciler yükleniyor, yeniler derleniyor",
+        "overlay.wait.estimating": "tahmin ediliyor...",
         "overlay.wait.loading": "Kayıtlı gölgelendiriciler ve pipeline'lar yükleniyor",
         "perf.01pct_low": "%0,1 düşük",
         "perf.1pct_low": "%1 düşük",

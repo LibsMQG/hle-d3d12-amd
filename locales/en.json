@@ -246,6 +246,8 @@
         "overlay.loading_pipelines": "Loading cached pipelines",
         "overlay.wait.first_start": "Compiling shaders and pipelines · first start only",
         "overlay.wait.compiling": "Compiling new shaders and pipelines",
+        "overlay.wait.mixed": "Loading saved and compiling new shaders and pipelines",
+        "overlay.wait.estimating": "estimating...",
         "overlay.wait.loading": "Loading saved shaders and pipelines",
         "perf.01pct_low": "0.1% low",
         "perf.1pct_low": "1% low",
