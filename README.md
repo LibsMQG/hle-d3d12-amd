@@ -17,7 +17,7 @@ You need your own copy of the title it runs; its program files are not in this r
 | Stability | 0 errors, 0 crashes in a 6-hour session |
 | Process RAM | 10.6 GB peak · 16 GB PC preset |
 | Graphics profile | Series X included |
-| Shaders | precompiled at menu and cached · from 2nd launch: 1.5 min (was 16) · no compile stutter |
+| Shaders | every pipeline built once at the menu on first launch (~14-16 min), then cached: later launches reach the menu in ~1.5 min · no compile stutter in play |
 | Install | lightweight setup · no Git / Rust / admin · SHA-256 verified |
 | Launcher | auto-detects game folder · 1-click dependencies (Agility SDK, VC++, FSR) with signatures/hashes checked · save manager + backups |
 | Updates | 1-click in-app update, hash-checked · uninstall via Windows Apps |
@@ -55,11 +55,11 @@ This project's own changes were made with [Claude Code](https://claude.com/claud
 ## Install (no Git, no Rust)
 
 1. Download **[hle-d3d12-amd-setup.exe](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest/download/hle-d3d12-amd-setup.exe)**
-   from the [latest release](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest) (under 1 MB).
+   from the [latest release](https://github.com/LibsMQG/hle-d3d12-amd/releases/latest) (about 2 MB).
 2. Run it. It shows the newest release, its size and SHA-256, and its own SHA-256. Press **Install**.
-3. It downloads the release's zip, checks its size and SHA-256, unpacks it into
-   `%LOCALAPPDATA%\Programs\hle-d3d12-amd` (no administrator rights), makes the desktop shortcut and opens the
-   start window.
+3. It downloads the release's zip, checks its size and SHA-256, unpacks it into the folder you pick (by default
+   `%LOCALAPPDATA%\Programs\hle-d3d12-amd`, no administrator rights), adds it to Windows' installed apps, makes
+   the desktop shortcut and opens the start window.
 4. In the start window, point it at the folder of your copy of the title if it does not find it by itself.
    Anything else a start needs comes with one click: **Get it** for the Agility SDK and the Visual C++ runtime,
    **Get them** for AMD's FSR files.
@@ -80,17 +80,22 @@ is not signed with a paid certificate. The checks below are how you can tell it 
   The setup shows its own SHA-256 too, before it does anything. It is the same program as
   `target\release\hle-launcher.exe` in the zip (same bytes, same hash).
 - **Antivirus scan.** Each release's notes give the result of a Windows Security scan of the files and a
-  [VirusTotal](https://www.virustotal.com) link for each SHA-256, so you can see what many antivirus engines say.
+  VirusTotal report link for each SHA-256, so you can see what many antivirus engines say (latest release:
+  [setup](https://www.virustotal.com/gui/file/eeb0e67ad0dacb0ce7a5d5e494352e409ea6acec5879c07e2912b26e846a6d33),
+  [zip](https://www.virustotal.com/gui/file/4cdb7159b7d8a680d985e81c657fda8d810784a6bb33f929357257577ca62020);
+  every release in [SECURITY.md](SECURITY.md)).
   You can also upload the file there yourself. [SECURITY.md](SECURITY.md) keeps every release's SHA-256 and scan
   results in one table, and says how to report a security problem.
 - **What it downloads, and from where.** The copy: only this repository's releases, checked by size and SHA-256
   against `hle-release.json` (a zip that differs is thrown away, and nothing is installed). The Agility SDK: its
   package from nuget.org, checked by size, SHA-512 and the maker's digital signature. The Visual C++ runtime: the
   maker's installer from aka.ms, checked by its digital signature (Windows asks before it installs). AMD's FSR
-  files: AMD's FidelityFX SDK on GitHub (GPUOpen).
-- **What it changes.** Its own folder (`%LOCALAPPDATA%\Programs\hle-d3d12-amd`), its settings, caches and logs
-  (`%LOCALAPPDATA%\hle`), the desktop shortcut. No administrator rights, no service, nothing that starts with
-  Windows. To remove it: delete those two folders and the shortcut.
+  files: AMD's FidelityFX SDK on GitHub (GPUOpen), checked by SHA-256 and AMD's digital signature.
+- **What it changes.** Its own folder (by default `%LOCALAPPDATA%\Programs\hle-d3d12-amd`), its settings, caches,
+  logs and save backups (`%LOCALAPPDATA%\hle`), the desktop shortcut, and its entry in Windows' installed apps
+  (per user, `HKEY_CURRENT_USER`). No administrator rights, no service, nothing that starts with Windows. To
+  remove it: uninstall from Windows' installed apps or the Updates page; that keeps `%LOCALAPPDATA%\hle`
+  (saves, settings, caches, logs), which you can delete by hand.
 - **The source.** Everything in the release is built from this repository by `scripts/make-release.ps1`
   (`cargo build --locked --release` here and in `launcher`, with the builder's folders taken out of the exes;
   see Build). One thing is not in it: the launcher's icon, an `.ico` the builder keeps on their own PC
@@ -126,12 +131,14 @@ itself (the games folder of each drive that the console app's .GamingRoot names,
 Desktop, Documents, Downloads, fixed and USB drives); where it looked is in `%LOCALAPPDATA%\hle\logs\game-search.log`, and **Browse…** on Home picks
 it by hand.
 
-**Updates**: when the window opens it compares the commit it was built from with the newest one of this
-repository (git over https, no account). If there is something new, Home says so and the **Updates** tab
-lists the changes; **Update now**, after you confirm it, moves this folder forward (`git merge --ff-only`),
-builds the engine and the window (`cargo build --locked --release`, with a progress bar) and restarts the
-window. If a step fails, the version you had stays. It needs what a first build needs (Git, Rust, the Build
-Tools for Visual Studio with C++), and a folder made with `git clone`.
+**Updates**: when the window opens it looks for something newer, and Home says so; the **Updates** tab lists
+it, and **Update now**, after you confirm it, applies it. If a step fails, the version you had stays.
+- A copy installed by the setup takes the newest release: its zip is checked by size and SHA-256 against
+  `hle-release.json` before it replaces the copy. No Git, no Rust.
+- A folder made with `git clone` compares the commit it was built from with this repository's newest one (git
+  over https, no account), moves forward (`git merge --ff-only`), builds the engine and the window (`cargo build
+  --locked --release`, with a progress bar) and restarts the window. It needs what a first build needs (Git,
+  Rust, the Build Tools for Visual Studio with C++).
 
 The first start makes every pipeline the title will ask for while the title waits at its menu (the panel at
 the top of the picture counts them; on an RX 7900 XTX with a Ryzen 9 5900X about 14 minutes for 60,619
