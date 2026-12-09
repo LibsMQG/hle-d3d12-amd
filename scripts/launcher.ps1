@@ -46,6 +46,9 @@
 #                            back when a step fails (the window's Update now, after the user said yes)
 #   -Update -EngineOnly ...  only builds target\release\hle.exe from the files here, no download (the window
 #                            does it by itself when hle.exe is missing); a ready-made copy is put back whole
+#   -ScreenCheck [-Screens <json>]  the screen the title opens on and what Match this screen picks, as JSON;
+#                            -Screens gives made-up screens in place of this PC's (the launcher's tests):
+#                            [{"W":2560,"H":1440,"X":0,"Y":0,"Primary":true}, ...]
 # Every choice is a switch of scripts\play.ps1, one of the engine's settings (docs/environment-variables.md):
 # the window only keeps them and starts play.ps1 with them. What is not chosen here is the engine's own,
 # or the in-game menu's (F10), which keeps its choices in the saves folder. Nothing is downloaded but AMD's
@@ -81,7 +84,9 @@ param(
     [switch]$UpdateCheck,
     [switch]$Update,
     [switch]$EngineOnly,
-    [string]$Built = ''
+    [string]$Built = '',
+    [switch]$ScreenCheck,
+    [string]$Screens = ''
 )
 $ErrorActionPreference = 'Stop'
 # Numbers and times in English, whatever the PC's language.
@@ -182,7 +187,7 @@ $help = @{
     Build           = "Which copy of the engine starts: target\release\hle.exe or target\diag\hle.exe (the same code, kept apart). Recommended: Automatic, which takes release when it is built."
     Preset          = "Lets the engine pick settings for this PC's graphics card, RAM and processor at each start (HLE_PRESET): the console model by graphics memory (High from 14 GB), and shader data kept in RAM from 60 GB of RAM. Recommended: Automatic; the log says what it saw and picked."
     Console         = "How detailed the game's world is: the game starts as one of two console models (--console). High is the full detail; Lower draws a smaller scene with smaller memory budgets, for graphics cards with 8 to 12 GB. Recommended: Automatic (High from 14 GB of graphics memory)."
-    Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160. 3440x1440 (21:9) and 5120x1440 (32:9) are native ultrawide: the game shows more to the sides, without black bars. Match this screen takes the native ultrawide size on a screen of exactly that size, else the largest 16:9 one that fits (other shapes get black bars). A lower resolution means more frames per second and a softer picture."
+    Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160. 3440x1440 (21:9) and 5120x1440 (32:9) are native ultrawide: the game shows more to the sides, without black bars. Match this screen reads Windows' main screen, the one the game opens on, in its real pixels (whatever the text size, 125 % or 150 %), and takes the native ultrawide size on a screen of exactly that size, else the largest 16:9 one that fits (other shapes get black bars). A lower resolution means more frames per second and a softer picture."
     Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN is 0, else borderless fullscreen."
     FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30, as the start's value: the F10 menu can change it in game. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
     Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
@@ -224,16 +229,88 @@ $help = @{
 # The time of this start, for the files it names (frame times).
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
+# Every screen on the desktop as Windows has it now: @{ W; H; X; Y; Primary }, in real pixels (a display
+# mode is never scaled by the PC's text size, 125 % or 150 %, as the sizes told to a program that is not
+# DPI-aware are). -Screens (JSON) gives made-up ones in place of this PC's. None when they cannot be read.
+function Get-Screens {
+    if ($Screens) {
+        # A variable first: Windows PowerShell's ConvertFrom-Json passes an array on as one object.
+        $given = ConvertFrom-Json $Screens
+        return @(foreach ($s in $given) { @{ W = [int]$s.W; H = [int]$s.H; X = [int]$s.X; Y = [int]$s.Y; Primary = [bool]$s.Primary } })
+    }
+    try {
+        if (-not ('HleScreens.Displays' -as [type])) {
+            Add-Type -Namespace HleScreens -Name Displays -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct Device {
+    public int cb;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Text;
+    public int Flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Id;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Key;
+}
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct Mode {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+    public short SpecVersion, DriverVersion, Size, DriverExtra;
+    public int Fields, X, Y, Orientation, FixedOutput;
+    public short Color, Duplex, YResolution, TTOption, Collate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+    public short LogPixels;
+    public int BitsPerPel, Width, Height, DisplayFlags, Frequency, IcmMethod, IcmIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+}
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+static extern bool EnumDisplayDevicesW(string device, int index, ref Device dd, int flags);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+static extern bool EnumDisplaySettingsW(string device, int mode, ref Mode dm);
+// Each screen on the desktop: width, height, x, y, 1 if it is the main one.
+public static System.Collections.Generic.List<int[]> All() {
+    var list = new System.Collections.Generic.List<int[]>();
+    for (int i = 0; i < 64; i++) {
+        var d = new Device(); d.cb = Marshal.SizeOf(typeof(Device));
+        if (!EnumDisplayDevicesW(null, i, ref d, 0)) break;
+        if ((d.Flags & 1) == 0) continue; // DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+        var m = new Mode(); m.Size = (short)Marshal.SizeOf(typeof(Mode));
+        if (!EnumDisplaySettingsW(d.Name, -1, ref m)) continue; // ENUM_CURRENT_SETTINGS
+        list.Add(new int[] { m.Width, m.Height, m.X, m.Y, (d.Flags & 4) != 0 ? 1 : 0 }); // DISPLAY_DEVICE_PRIMARY_DEVICE
+    }
+    return list;
+}
+'@
+        }
+        @([HleScreens.Displays]::All() | ForEach-Object { @{ W = $_[0]; H = $_[1]; X = $_[2]; Y = $_[3]; Primary = ($_[4] -eq 1) } })
+    } catch { @() }
+}
+
+# The screen the title opens on, of these: Windows' main one, as the engine places its window on the
+# main screen's work area (crates\hle-system\src\modules\lifecycle.rs, fit). Windows puts the main one at
+# 0,0, the next way to know it; else the first. $null when there are none.
+function Select-GameScreen($List) {
+    $all = @($List | Where-Object { $_ -and $_.W -gt 0 -and $_.H -gt 0 })
+    if (-not $all.Count) { return $null }
+    $main = @($all | Where-Object { $_.Primary })
+    if ($main.Count) { return $main[0] }
+    $origin = @($all | Where-Object { $_.X -eq 0 -and $_.Y -eq 0 })
+    if ($origin.Count) { return $origin[0] }
+    $all[0]
+}
+
 # What this PC is, asked once: the cards, the processor, the RAM and the screen's size (the preset is the
 # engine's generic one, which reads them itself at each start).
 function Get-PcInfo {
     if ($script:pcInfo) { return $script:pcInfo }
-    $info = @{ Cards = @(); Cpu = ''; Threads = [Environment]::ProcessorCount; RamGB = 0; Screen = ''; Preset = 'auto' }
+    $info = @{ Cards = @(); Cpu = ''; Threads = [Environment]::ProcessorCount; RamGB = 0; Screen = ''; Screens = 0; Preset = 'auto' }
+    # The screen the title opens on: Windows' main one (below). The card's own size is the fallback only:
+    # a card with two screens says one of them, not always the main one.
+    $all = @(Get-Screens)
+    $main = Select-GameScreen $all
+    if ($main) { $info.Screen = '{0}x{1}' -f $main.W, $main.H; $info.Screens = $all.Count }
     try {
         $video = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)
         $info.Cards = @($video | ForEach-Object { $_.Name } | Where-Object { $_ })
         $shown = @($video | Where-Object { $_.CurrentHorizontalResolution -gt 0 })
-        if ($shown.Count) { $info.Screen = '{0}x{1}' -f $shown[0].CurrentHorizontalResolution, $shown[0].CurrentVerticalResolution }
+        if ($shown.Count -and -not $info.Screen -and -not $Screens) { $info.Screen = '{0}x{1}' -f $shown[0].CurrentHorizontalResolution, $shown[0].CurrentVerticalResolution }
         $info.Cpu = ((Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name -replace '\s+', ' ').Trim()
         $info.RamGB = [int][math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB)
     } catch { }
@@ -318,6 +395,16 @@ function Get-OutputOptions {
     }
     foreach ($m in $wideSizes) { if ($m -ne '3840x2160') { $list += , @($m, $m) } }
     $list
+}
+
+# -ScreenCheck: the screen picked and what Match this screen makes of it (-Screens for made-up ones).
+if ($ScreenCheck) {
+    $pc = Get-PcInfo
+    $json = [ordered]@{ screen = $pc.Screen; screens = $pc.Screens; mode = (Get-ScreenMode)
+        outputs = @(Get-OutputOptions | ForEach-Object { $_[0] })
+    } | ConvertTo-Json -Compress
+    if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
+    exit 0
 }
 
 # hle.toml as the program would read it: the one picked, HLE_CONFIG, or this folder's ('' if none).

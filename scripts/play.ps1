@@ -81,8 +81,13 @@ function Get-ConfigPaths {
     $paths
 }
 
-# The screen's size, as Windows has it now (for -Resolution screen).
+# The screen's size, as Windows has it now (for -Resolution screen): the main screen, the one the title
+# opens on, as launcher.ps1 -ScreenCheck reads it (in real pixels); the card's own size if that fails.
 function Get-ScreenSize {
+    try {
+        $check = & (Join-Path $PSScriptRoot 'launcher.ps1') -ScreenCheck | ConvertFrom-Json
+        if ($check.screen -match '^\d+x\d+$') { return $check.screen }
+    } catch { }
     try {
         $v = Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.CurrentHorizontalResolution -gt 0 } | Select-Object -First 1
         if ($v) { return '{0}x{1}' -f $v.CurrentHorizontalResolution, $v.CurrentVerticalResolution }

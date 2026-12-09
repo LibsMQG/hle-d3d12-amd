@@ -34,7 +34,7 @@
     "MouseInvertY": "Muovendo il mouse in su si guarda in giù.",
     "MouseSens": "Quanto velocemente gira la telecamera col mouse.",
     "NoTearing": "Toglie il tearing: nessuna banda strappata nell'immagine, un po' più di latenza.",
-    "Output": "La risoluzione a cui il gioco disegna immagine e menu, al posto dei suoi 3840x2160.",
+    "Output": "La risoluzione a cui il gioco disegna immagine e menu, al posto dei suoi 3840x2160. Come questo schermo legge lo schermo principale di Windows, quello su cui si apre il gioco, nei suoi pixel veri (con qualunque scala del testo).",
     "PipelineThreads": "Quanti thread del processore preparano gli shader del gioco mentre aspetta al suo menu.",
     "Preset": "Lascia che il motore scelga le impostazioni per scheda video, RAM e processore di questo PC a ogni partenza.",
     "Prompts": "Quali icone dei tasti mostra il gioco. Automatico: seguono quello che usi (tastiera e mouse, pad PlayStation, pad Xbox o altro pad = Xbox).",

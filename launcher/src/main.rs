@@ -491,4 +491,54 @@ mod tests {
              powershell -NoProfile -File scripts\\launcher.ps1 -Spec -Log launcher\\src\\ui\\spec.json"
         );
     }
+
+    /// Match this screen takes the screen the game opens on, Windows' main one, whichever side it is on
+    /// and whatever the others are (`launcher.ps1 -ScreenCheck -Screens`, made-up screens). Sizes are a
+    /// display mode's real pixels, so a 150 % text size changes nothing here.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::type_complexity)] // one table of cases
+    fn match_this_screen_takes_the_main_screen() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let script = repo.join("scripts").join("launcher.ps1");
+        // (screens, the screen picked, Match this screen's size, an output that must be offered or not)
+        let cases: [(&str, &str, &str, Option<(&str, bool)>); 8] = [
+            // This PC: a 1440p main screen, a 1080p one beside it (the card names the 1080p one first).
+            (r#"[{"W":1920,"H":1080,"X":2560,"Y":0},{"W":2560,"H":1440,"X":0,"Y":0,"Primary":true}]"#, "2560x1440", "2560x1440", None),
+            // The main screen on the right: the other one is at negative x.
+            (r#"[{"W":1920,"H":1080,"X":-1920,"Y":0},{"W":2560,"H":1440,"X":0,"Y":0,"Primary":true}]"#, "2560x1440", "2560x1440", None),
+            // A smaller main screen beside a 4K one: still the main one.
+            (r#"[{"W":3840,"H":2160,"X":1920,"Y":0},{"W":1920,"H":1080,"X":0,"Y":0,"Primary":true}]"#, "1920x1080", "1920x1080", None),
+            // One screen, 4K.
+            (r#"[{"W":3840,"H":2160,"X":0,"Y":0,"Primary":true}]"#, "3840x2160", "3840x2160", None),
+            // A 21:9 main screen: its own ultrawide size, offered.
+            (r#"[{"W":1920,"H":1080,"X":-1920,"Y":0},{"W":3440,"H":1440,"X":0,"Y":0,"Primary":true}]"#, "3440x1440", "3440x1440", Some(("3440x1440", true))),
+            // A 21:9 second screen does not make the ultrawide sizes offered for a 16:9 main one.
+            (r#"[{"W":3440,"H":1440,"X":2560,"Y":0},{"W":2560,"H":1440,"X":0,"Y":0,"Primary":true}]"#, "2560x1440", "2560x1440", Some(("3440x1440", false))),
+            // No screen said to be the main one: the one at 0,0 (where Windows puts it).
+            (r#"[{"W":1920,"H":1080,"X":-1920,"Y":0},{"W":2560,"H":1600,"X":0,"Y":0}]"#, "2560x1600", "2560x1440", None),
+            // None known: the game's own size.
+            ("[]", "", "title", None),
+        ];
+        for (screens, screen, mode, output) in cases {
+            let out = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script)
+                .args(["-ScreenCheck", "-Screens", screens])
+                .output();
+            let Ok(out) = out else {
+                eprintln!("no powershell.exe here: not checked");
+                return;
+            };
+            assert!(out.status.success(), "launcher.ps1 -ScreenCheck failed for {screens}: {}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8_lossy(&out.stdout);
+            let said = json_object(&text).expect("-ScreenCheck says a JSON object");
+            assert_eq!(json_string_field(said, "screen").as_deref(), Some(screen), "screen for {screens}: {said}");
+            assert_eq!(json_string_field(said, "mode").as_deref(), Some(mode), "Match this screen for {screens}: {said}");
+            if let Some((size, offered)) = output {
+                let outputs = said.split("\"outputs\":[").nth(1).and_then(|o| o.split(']').next()).expect("outputs");
+                assert_eq!(outputs.contains(&json_str(size)), offered, "{size} offered for {screens}: {said}");
+            }
+        }
+    }
 }
