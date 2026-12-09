@@ -179,6 +179,37 @@ struct Runtime {
     library: ffx::Library,
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    /// The title's contexts alive on it ([`Context`]): one at most, a kept one ([`KEPT`]) is taken
+    /// again only at none.
+    users: AtomicU64,
+}
+
+/// What a context is made with: the runtime, the flags asked, the largest render and output sizes,
+/// the headers' version and a version asked for (`HLE_FSR_VERSION`).
+type Made = (usize, u32, [u32; 2], [u32; 2], Option<u32>, Option<u64>);
+
+/// The last context made, kept when the title lets it go (`HLE_FSR_KEEP`, on unless `0`): the
+/// title makes its upscaler again at each change of a setting that makes its renderer again (run
+/// 5: six times alike, half a second each, with the picture standing still); one made with the
+/// same is handed back instead of made again. One only: another replaces it.
+static KEPT: Mutex<Option<(Made, Arc<Runtime>)>> = Mutex::new(None);
+
+fn keep_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| keep_from(std::env::var("HLE_FSR_KEEP").ok().as_deref()))
+}
+
+fn keep_from(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// The kept runtime made with `made`, if no title context uses it: taken, its user counted.
+fn take_kept(kept: &Option<(Made, Arc<Runtime>)>, made: &Made) -> Option<Arc<Runtime>> {
+    let (with, runtime) = kept.as_ref()?;
+    (with == made && runtime.users.load(Relaxed) == 0).then(|| {
+        runtime.users.fetch_add(1, Relaxed);
+        runtime.clone()
+    })
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -202,6 +233,14 @@ impl Drop for Runtime {
 /// The FSR side of a context the title made: the runtime's, if it made one.
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.users.fetch_sub(1, Relaxed);
+        }
+    }
 }
 
 /// Since the start: contexts made and destroyed, and refused.
@@ -310,6 +349,20 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
         max_upscale: title.max_upscale,
         message: Some(message as Message),
     };
+    let made: Made = (
+        library as usize,
+        create.flags,
+        title.max_render,
+        title.max_upscale,
+        version,
+        override_desc.as_ref().map(|ov| ov.version_id),
+    );
+    if keep_on() {
+        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(runtime) = take_kept(&kept, &made) {
+            return (Context { runtime: Some(runtime) }, ffx::OK);
+        }
+    }
     let mut context: ffx::Context = std::ptr::null_mut();
     // (What the context takes of the card is in no pool of the account:
     // the system's figures around its making say it.)
@@ -344,7 +397,11 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
         "{name}: the title's upscaler context made"
     );
     *RUNNING[library as usize].lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { library, context: Mutex::new(context) })) }, ffx::OK)
+    let runtime = Arc::new(Runtime { library, context: Mutex::new(context), users: AtomicU64::new(1) });
+    if keep_on() {
+        *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((made, runtime.clone()));
+    }
+    (Context { runtime: Some(runtime) }, ffx::OK)
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -547,7 +604,42 @@ pub(crate) fn report(frames: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_pre_exposure, parse_without_auto_exposure};
+    use super::{Made, Runtime, ffx, keep_from, parse_pre_exposure, parse_without_auto_exposure, take_kept};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_context_made_alike_is_handed_back_only_when_unused() {
+        assert!(keep_from(None));
+        assert!(!keep_from(Some("0")));
+        assert!(keep_from(Some("1")));
+        let made: Made = (0, 0x29, [1712, 960], [2560, 1440], Some(0x0040_1001), None);
+        let runtime = Arc::new(Runtime {
+            library: ffx::Library::Amd,
+            context: Mutex::new(std::ptr::null_mut()),
+            users: AtomicU64::new(1),
+        });
+        let kept = Some((made, runtime.clone()));
+        // The title's context is alive: none handed back.
+        assert!(take_kept(&kept, &made).is_none());
+        runtime.users.store(0, Relaxed);
+        // Another size or flags: none.
+        let mut other = made;
+        other.3 = [3840, 2160];
+        assert!(take_kept(&kept, &other).is_none());
+        other = made;
+        other.1 = 0x28;
+        assert!(take_kept(&kept, &other).is_none());
+        // Made alike and let go: handed back, counted as used again.
+        let again = take_kept(&kept, &made).expect("handed back");
+        assert!(Arc::ptr_eq(&again, &runtime));
+        assert_eq!(runtime.users.load(Relaxed), 1);
+        assert!(take_kept(&kept, &made).is_none());
+        // (The test's runtime has no context: it is not destroyed through a runtime.)
+        std::mem::forget(again);
+        std::mem::forget(kept);
+        std::mem::forget(runtime);
+    }
 
     #[test]
     fn auto_exposure_override_only_disables_explicitly() {

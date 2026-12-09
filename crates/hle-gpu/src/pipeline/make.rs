@@ -2025,9 +2025,6 @@ fn finished() {
 /// the batch since the queue was last empty (while the title is held, and
 /// later for a batch of [`SHOWN_FROM`] or more), and that ends the hold.
 fn progress() {
-    /// A batch smaller than this after the hold is not shown: a handful
-    /// made in play would flash the bar.
-    const SHOWN_FROM: u64 = 10;
     let spawned = std::thread::Builder::new().name("hle-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
@@ -2046,8 +2043,14 @@ fn progress() {
         let mut pace: VecDeque<(Instant, u64)> = VecDeque::new();
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
+        // Pipelines made in play ([`crate::host::still_bar`]): looked at more often while some
+        // are, and since when a shown batch is all made while the title still shows no picture.
+        let mut in_play_making = false;
+        let mut in_play_rebuild = false;
+        let mut done_still_since: Option<Instant> = None;
         loop {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(if in_play_making || in_play_rebuild { PLAY_LOOK } else { Duration::from_millis(250) });
+            still_workers_end(Instant::now());
             if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
                 && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
             {
@@ -2113,6 +2116,20 @@ fn progress() {
                     }
                 }
                 if !HOLD.load(Ordering::Relaxed) {
+                    // A rebuild in play all made while the title still shows no picture (it makes
+                    // its upscaler after its pipelines): the panel stays, at 100 %, over the
+                    // picture shown again, until the title shows one or [`DONE_KEPT`] has passed.
+                    let now = Instant::now();
+                    let since = *done_still_since.get_or_insert(now);
+                    if keep_done_panel(shown.is_some(), crate::host::still_bar(), crate::host::title_still(now), now - since) {
+                        if let Some(host) = crate::host::host() {
+                            host.present_again();
+                        }
+                        continue;
+                    }
+                    done_still_since = None;
+                    in_play_rebuild = false;
+                    in_play_making = false;
                     batch_from = FINISHED.load(Ordering::Relaxed);
                     batch_began = Instant::now();
                     eta = None;
@@ -2126,35 +2143,51 @@ fn progress() {
                 }
             } else {
                 empty_since = None;
+                done_still_since = None;
             }
+            let in_play = !hold && crate::host::still_bar();
             let now = Instant::now();
+            in_play_making = in_play;
+            // Shown once the title stands still while they are made (a draw waits for one, or the
+            // title makes its renderer again), whatever their number: the picture froze for them.
+            // A larger batch is shown even while the title goes on. Once shown, until all are made.
+            in_play_rebuild = in_play_shown(in_play, in_play_rebuild, of, crate::host::title_still(now));
             pace.push_back((now, made));
             while pace.front().is_some_and(|(at, _)| now.duration_since(*at) > PACE_WINDOW) {
                 pace.pop_front();
             }
-            let rate = pace_of(pace.front().copied(), now, made);
-            eta = wait_card::eta(eta, batch_began.elapsed(), made, of, rate);
+            // A rebuild in play lasts seconds: its pace and time left are told sooner.
+            let after = if in_play { PLAY_PACE_AFTER } else { PACE_AFTER };
+            let rate = pace_after(pace.front().copied(), now, made, after);
+            eta = wait_card::eta_after(eta, batch_began.elapsed(), made, of, rate, if in_play { after } else { wait_card::ETA_AFTER });
             let left_s = eta.map(|(secs, _)| secs);
-            let per_s = shown_pace(&pace, now, made);
+            let per_s = pace_after(pace.iter().find(|(at, _)| now.duration_since(*at) <= SHOWN_PACE_WINDOW).copied(), now, made, after);
             // (Ours: keyed by the words shown; the classic panel by the count.)
             let key = if wait_card::on() {
-                let (words, _) = wait_card::words(made, of, loaded, compiled, per_s, left_s);
+                let (words, _) = wait_card::words(made, of, loaded, compiled, per_s, left_s, in_play);
                 let h = words.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
                 (h, 0, loading_cache)
             } else {
                 (made, of, loading_cache)
             };
-            if (hold || of >= SHOWN_FROM) && shown != Some(key) {
+            if (hold || in_play_rebuild) && shown != Some(key) {
                 if shown.is_none() {
                     tracing::info!(made, of, hold, "pipelines: the progress panel shown at the top of the picture");
                 }
                 shown = Some(key);
                 let panel = if wait_card::on() {
-                    wait_card::panel(made, of, loaded, compiled, per_s, left_s)
+                    wait_card::panel(made, of, loaded, compiled, per_s, left_s, in_play)
                 } else {
                     progress_panel(made, of, loading_cache, rate)
                 };
                 crate::overlay::show_at_top(panel);
+            }
+            // The title shows no picture while it waits for them: its last one again, under the panel.
+            if in_play_rebuild && shown.is_some() && crate::host::title_still(now) {
+                if let Some(host) = crate::host::host() {
+                    host.present_again();
+                }
+                still_workers();
             }
         }
     });
@@ -2168,6 +2201,34 @@ fn progress() {
 /// How far back the pace of the progress panel looks.
 const PACE_WINDOW: Duration = Duration::from_secs(12);
 
+/// A batch smaller than this after the hold is not shown: a handful made in play would flash the bar.
+const SHOWN_FROM: u64 = 10;
+
+/// How often the progress is looked at during a rebuild in play: the picture shown again under the
+/// panel ([`crate::host::Host::present_again`]) moves this often.
+const PLAY_LOOK: Duration = Duration::from_millis(100);
+
+/// Whether pipelines made in play show the panel: the bar is on and not at the hold (`in_play`),
+/// and it shows already, or the title stands still while they are made (any number), or the batch
+/// is [`SHOWN_FROM`] or more.
+fn in_play_shown(in_play: bool, shown: bool, of: u64, title_still: bool) -> bool {
+    in_play && (shown || title_still || of >= SHOWN_FROM)
+}
+
+/// How long the panel of a rebuild in play, all made, stays while the title still shows no picture.
+const DONE_KEPT: Duration = Duration::from_secs(3);
+
+/// Whether the panel of a rebuild in play, all made `done_for` ago, stays: it was shown, the bar is
+/// on, the title still shows no picture, and not for longer than [`DONE_KEPT`].
+fn keep_done_panel(shown: bool, bar_on: bool, title_still: bool, done_for: Duration) -> bool {
+    shown && bar_on && title_still && done_for < DONE_KEPT
+}
+
+/// From when the pace is told: at the hold, two seconds of it; in play, where a rebuild lasts a
+/// few seconds, one.
+const PACE_AFTER: Duration = Duration::from_secs(2);
+const PLAY_PACE_AFTER: Duration = Duration::from_secs(1);
+
 /// How far back the pace the wait card shows ("52/s") looks: a few seconds,
 /// so it follows the work live rather than the average since the start.
 const SHOWN_PACE_WINDOW: Duration = Duration::from_secs(4);
@@ -2175,16 +2236,23 @@ const SHOWN_PACE_WINDOW: Duration = Duration::from_secs(4);
 /// The pace the wait card shows: pipelines made a second over the last
 /// [`SHOWN_PACE_WINDOW`] of `pace` (when, made then; oldest first), once two
 /// seconds of it are there: none before, rather than a number that is not one.
+#[cfg(test)]
 fn shown_pace(pace: &VecDeque<(Instant, u64)>, now: Instant, made: u64) -> Option<f64> {
     pace_of(pace.iter().find(|(at, _)| now.duration_since(*at) <= SHOWN_PACE_WINDOW).copied(), now, made)
 }
 
 /// Pipelines made a second since `first` (when, made then), once it is two
 /// seconds back: none before.
+#[cfg(test)]
 fn pace_of(first: Option<(Instant, u64)>, now: Instant, made: u64) -> Option<f64> {
+    pace_after(first, now, made, PACE_AFTER)
+}
+
+/// [`pace_of`], once `first` is `after` back.
+fn pace_after(first: Option<(Instant, u64)>, now: Instant, made: u64, after: Duration) -> Option<f64> {
     let (at, then) = first?;
     let secs = now.duration_since(at).as_secs_f64();
-    (secs >= 2.0).then(|| made.saturating_sub(then) as f64 / secs)
+    (secs >= after.as_secs_f64() && secs > 0.0).then(|| made.saturating_sub(then) as f64 / secs)
 }
 
 /// The time left at `rate` a second for `left` more, as the panel says it.
@@ -2269,8 +2337,10 @@ mod wait_card {
         compiled: u64,
         per_s: Option<f64>,
         left_s: Option<f64>,
+        in_play: bool,
     ) -> (String, &'static str) {
-        (count(made, of, per_s, left_s, hle_core::i18n::language()), hle_core::i18n::text(key(loaded, compiled)))
+        let key = if in_play { "overlay.wait.rebuilding" } else { key(loaded, compiled) };
+        (count(made, of, per_s, left_s, hle_core::i18n::language()), hle_core::i18n::text(key))
     }
 
     /// Loading the kept ones while they are most of the batch, compiling otherwise (a first start
@@ -2286,6 +2356,7 @@ mod wait_card {
     /// first pace alone said hours for a few minutes' work (2026-12-09: "1 % · ~907 min"). Damped:
     /// the time shown runs down with the clock and moves a third of the way to each new reckoning.
     /// `prev` and the result: (seconds left, the batch's age then).
+    #[cfg(test)]
     pub(super) fn eta(
         prev: Option<(f64, std::time::Duration)>,
         age: std::time::Duration,
@@ -2293,7 +2364,19 @@ mod wait_card {
         of: u64,
         rate: Option<f64>,
     ) -> Option<(f64, std::time::Duration)> {
-        if age < ETA_AFTER || made >= of {
+        eta_after(prev, age, made, of, rate, ETA_AFTER)
+    }
+
+    /// [`eta`] told from a batch's `after` on (a rebuild in play: sooner).
+    pub(super) fn eta_after(
+        prev: Option<(f64, std::time::Duration)>,
+        age: std::time::Duration,
+        made: u64,
+        of: u64,
+        rate: Option<f64>,
+        after: std::time::Duration,
+    ) -> Option<(f64, std::time::Duration)> {
+        if age < after || made >= of {
             return None;
         }
         let left = of.saturating_sub(made) as f64;
@@ -2357,8 +2440,9 @@ mod wait_card {
         compiled: u64,
         per_s: Option<f64>,
         left_s: Option<f64>,
+        in_play: bool,
     ) -> Panel {
-        let (count, title) = words(made, of, loaded, compiled, per_s, left_s);
+        let (count, title) = words(made, of, loaded, compiled, per_s, left_s, in_play);
         let loading_cache = loaded > 0 && loaded >= compiled;
         let count_w = hle_core::i18n::display_width(&count) as u16;
         let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
@@ -2988,6 +3072,7 @@ fn workers() -> bool {
         let mut running = false;
         guard_start();
         let (steady, while_held) = worker_count();
+        let _ = ALL_WORKERS.set(while_held);
         let in_play = in_play_workers_for(steady, play_workers());
         tracing::info!(
             steady,
@@ -2996,7 +3081,7 @@ fn workers() -> bool {
             "host pipeline workers: in play, once the world is loaded (HLE_PLAY_WORKERS; 0 = the steady count)"
         );
         for i in 0..while_held {
-            running |= spawn_worker_slot(Some((i, steady, in_play)));
+            running |= spawn_worker_slot(Some((i, steady, in_play)), false);
         }
         running
     })
@@ -3029,7 +3114,58 @@ fn raised_now(holding: bool, raise_in_hold: bool) -> bool {
 /// never returns (see [`guard_start`]): `lost` replaces it with one of
 /// these.
 fn spawn_worker() -> bool {
-    spawn_worker_slot(None)
+    spawn_worker_slot(None, false)
+}
+
+/// The workers of the hold ([`hold_workers_for`]): as many make pipelines while the title stands
+/// still for them in play ([`still_workers`]).
+static ALL_WORKERS: OnceLock<usize> = OnceLock::new();
+
+/// Whether every worker makes pipelines while the title stands still for them in play
+/// (`HLE_STILL_WORKERS`, on unless `0`): the title draws nothing then, so the workers past those
+/// of play ([`play_workers`], 2) take nothing from it. They leave once it shows a picture again.
+fn still_workers_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| still_workers_from(std::env::var("HLE_STILL_WORKERS").ok().as_deref()))
+}
+
+fn still_workers_from(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// How many workers to start for a title standing still: up to `all` alive, none past it.
+fn still_workers_wanted(all: usize, alive: u64) -> usize {
+    all.saturating_sub(usize::try_from(alive).unwrap_or(usize::MAX))
+}
+
+/// While the title stands still for pipelines in play: as many workers as at the hold, the ones
+/// started here leaving once the title shows a picture again ([`spawn_worker_slot`] `still`).
+fn still_workers() {
+    if !still_workers_on() || !PHASES_DONE.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(&all) = ALL_WORKERS.get() else { return };
+    for _ in 0..still_workers_wanted(all, WORKERS.load(Ordering::Relaxed)) {
+        if !spawn_worker_slot(None, true) {
+            break;
+        }
+        STILL_STARTED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether workers were started for a title standing still ([`still_workers`]) and not yet told
+/// that it shows a picture again ([`still_workers_end`]).
+static STILL_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Once the title shows a picture again: every worker is woken, under the queue's lock as a phase
+/// change is ([`publish_phase_flag`]), so those started for the stand-still leave now instead of
+/// sleeping on until a later wake, which one of them would then take from a worker that stays.
+fn still_workers_end(now: Instant) {
+    if STILL_STARTED.load(Ordering::Relaxed) && !crate::host::title_still(now) {
+        STILL_STARTED.store(false, Ordering::Relaxed);
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        AVAILABLE.notify_all();
+    }
 }
 
 /// Starts a worker in its own slot ([`NEXT_SLOT`]): the slot names it to
@@ -3041,7 +3177,9 @@ fn spawn_worker() -> bool {
 /// `hold_role`: its index, the steady count and the in-play count, for one
 /// that leaves when the hold ends or in play ([`leaves_for_phase`]); none
 /// for a replacement.
-fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>) -> bool {
+/// `still`: one started while the title stands still in play ([`still_workers`]), that leaves at
+/// its next look once the title shows a picture again.
+fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> bool {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let mut builder = std::thread::Builder::new().name(format!("hle-pipelines-{slot}"));
     if let Some(stack) = worker_stack() {
@@ -3061,6 +3199,9 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>) -> bool {
         loop {
             let asked = Instant::now();
             let retire = || {
+                if still {
+                    return !crate::host::title_still(Instant::now());
+                }
                 hold_role.is_some_and(|(i, steady, in_play)| {
                     leaves_for_phase(i, steady, in_play, holding_input(), PHASES_DONE.load(Ordering::Acquire))
                 })
@@ -3068,8 +3209,14 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>) -> bool {
             let Some(p) = next(slot, retire) else {
                 // Its first compiles of shaders end with it ([`Queue::done`]).
                 QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
+                // One started for a stand-still may leave on a wake meant for a pipeline queued:
+                // the wake goes on to another worker (a no-op with none waiting; a busy one takes
+                // it at its next look).
+                if still {
+                    AVAILABLE.notify_one();
+                }
                 let left = WORKERS.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
-                if PHASES_DONE.load(Ordering::Acquire) && !holding_input() {
+                if !still && PHASES_DONE.load(Ordering::Acquire) && !holding_input() {
                     let retired = PLAY_RETIRED.fetch_add(1, Ordering::Relaxed) + 1;
                     tracing::info!(
                         retired_in_play = retired,
@@ -4003,7 +4150,7 @@ mod tests {
         assert_eq!(wait_card::key(53, 1), "overlay.wait.loading");
         assert_eq!(wait_card::key(1, 53), "overlay.wait.compiling");
         assert_eq!(wait_card::key(0, 0), "overlay.wait.compiling");
-        for key in ["overlay.wait.loading", "overlay.wait.compiling", "overlay.wait.estimating"] {
+        for key in ["overlay.wait.loading", "overlay.wait.compiling", "overlay.wait.estimating", "overlay.wait.rebuilding"] {
             assert!(hle_core::i18n::lookup(key).is_some(), "{key} has no words");
         }
     }
@@ -4031,8 +4178,9 @@ mod tests {
         };
         assert_eq!(words(catalogs[0].1, "overlay.wait.compiling"), "Compiling shaders");
         assert_eq!(words(catalogs[0].1, "overlay.wait.loading"), "Loading shaders");
+        assert_eq!(words(catalogs[0].1, "overlay.wait.rebuilding"), "Rebuilding shaders");
         for (language, json) in catalogs {
-            for key in ["overlay.wait.compiling", "overlay.wait.loading"] {
+            for key in ["overlay.wait.compiling", "overlay.wait.loading", "overlay.wait.rebuilding"] {
                 let words = words(json, key);
                 assert!(!words.contains('·') && !words.contains(','), "{language}: {key} = {words}");
                 assert!(hle_core::i18n::display_width(words) <= 26, "{language}: {key} = {words}");
@@ -4041,6 +4189,64 @@ mod tests {
                 assert!(!json.contains(gone), "{language} still has {gone}");
             }
         }
+    }
+
+    #[test]
+    fn a_rebuild_in_play_says_so_and_counts_sooner() {
+        let s = Duration::from_secs;
+        // In play the title is "Rebuilding shaders", whatever the batch holds; at the hold as before.
+        let (count, title) = wait_card::words(26, 335, 0, 26, None, None, true);
+        assert_eq!(title, hle_core::i18n::text("overlay.wait.rebuilding"));
+        assert!(count.starts_with("7%   26 / 335"), "{count}");
+        let (_, title) = wait_card::words(26, 335, 0, 26, None, None, false);
+        assert_eq!(title, hle_core::i18n::text("overlay.wait.compiling"));
+        // The pace from the first second in play, from the second at the hold.
+        let t0 = Instant::now();
+        assert_eq!(pace_after(Some((t0, 0)), t0 + s(1), 150, PLAY_PACE_AFTER), Some(150.0));
+        assert_eq!(pace_after(Some((t0, 0)), t0 + s(1), 150, PACE_AFTER), None);
+        assert_eq!(pace_after(Some((t0, 0)), t0 + Duration::from_millis(500), 75, PLAY_PACE_AFTER), None);
+        // The time left from the first second in play.
+        assert_eq!(wait_card::eta_after(None, s(1), 100, 300, Some(100.0), PLAY_PACE_AFTER), Some((2.0, s(1))));
+        assert_eq!(wait_card::eta_after(None, s(1), 100, 300, Some(100.0), wait_card::ETA_AFTER), None);
+        // The format is the same essential line: spaces only, x / y, N/s, the time left.
+        assert_eq!(wait_card::count(204, 222, Some(150.0), Some(1.0), "en"), "91%   204 / 222   150/s   ~1 s");
+    }
+
+    #[test]
+    fn a_rebuild_in_play_panel_comes_and_goes() {
+        let s = Duration::from_secs;
+        // All made while the title still shows no picture: the panel stays, up to three seconds.
+        assert!(keep_done_panel(true, true, true, Duration::ZERO));
+        assert!(keep_done_panel(true, true, true, Duration::from_millis(2900)));
+        assert!(!keep_done_panel(true, true, true, s(3)));
+        // The title shows a picture again: it goes at once.
+        assert!(!keep_done_panel(true, true, false, Duration::ZERO));
+        // Never shown, or the bar off (HLE_REBUILD_BAR=0): nothing stays.
+        assert!(!keep_done_panel(false, true, true, Duration::ZERO));
+        assert!(!keep_done_panel(true, false, true, Duration::ZERO));
+        // A handful made in play while the title goes on is not shown; one the title stands
+        // still for is, whatever their number (the user, 2026-12-09: whenever the game freezes
+        // for them); once shown, until all are made; never at the hold or with the bar off.
+        assert!(SHOWN_FROM > 1 && SHOWN_FROM <= 27, "run 5's smallest rebuild was 27");
+        assert!(!in_play_shown(true, false, 3, false));
+        assert!(in_play_shown(true, false, 1, true));
+        assert!(in_play_shown(true, false, SHOWN_FROM, false));
+        assert!(in_play_shown(true, true, 1, false));
+        assert!(!in_play_shown(false, true, 500, true));
+        assert!(PLAY_LOOK < Duration::from_millis(250));
+    }
+
+    #[test]
+    fn every_worker_while_the_title_stands_still_for_pipelines() {
+        assert!(still_workers_from(None));
+        assert!(!still_workers_from(Some("0")));
+        assert!(!still_workers_from(Some(" off ")));
+        assert!(still_workers_from(Some("1")));
+        // As many as at the hold (24 on this PC), the 2 of play among them; none past it.
+        assert_eq!(still_workers_wanted(24, 2), 22);
+        assert_eq!(still_workers_wanted(24, 24), 0);
+        assert_eq!(still_workers_wanted(24, 30), 0);
+        assert_eq!(still_workers_wanted(8, u64::MAX), 0);
     }
 
     #[test]

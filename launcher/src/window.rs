@@ -790,6 +790,11 @@ fn on_message(text: &str) {
         "stop" => stop(),
         "open" => open(rest.trim()),
         "labGet" => send(lab_state(None)),
+        "picGet" => send(picture_state(None)),
+        "picSet" => {
+            let (key, value) = rest.split_once('\n').unwrap_or((rest, ""));
+            send(picture_state(Some(picture_set(key.trim(), value.trim()))));
+        }
         "labSet" => {
             let (key, value) = rest.split_once('\n').unwrap_or((rest, ""));
             send(lab_state(Some(lab_set(key.trim(), value.trim()))));
@@ -906,6 +911,57 @@ fn lab_set(key: &str, value: &str) -> std::result::Result<String, String> {
     let file = game_settings_file()?;
     let text = fs::read_to_string(&file).unwrap_or_default();
     write_whole(&file, &crate::lab::set(&text, key, value)).map_err(|e| format!("{} not written: {e}", file.display()))?;
+    Ok(if value == "default" { format!("{key}: back to the game's own") } else { format!("{key} = {value}: from the next start") })
+}
+
+/// The game's settings that rebuild its shaders in game (lab.rs `PICTURE`), as they stand in its
+/// settings file, for the Graphics tab: rows, values, whether the game runs, the last change.
+fn picture_state(said: Option<std::result::Result<String, String>>) -> String {
+    let running = lock(&RUN).pid != 0;
+    let (file, values, why) = match game_settings_file() {
+        Ok(f) => {
+            let text = fs::read_to_string(&f).unwrap_or_default();
+            let v = crate::lab::values_in(&text, crate::lab::PICTURE_SECTION)
+                .into_iter()
+                .filter(|(k, _)| crate::lab::PICTURE.iter().any(|(p, ..)| p == k))
+                .map(|(k, v)| format!("{}:{}", json_str(&k), json_str(&v)))
+                .collect::<Vec<_>>()
+                .join(",");
+            (json_path(&f), v, "null".to_owned())
+        }
+        Err(e) => ("null".to_owned(), String::new(), json_str(&e)),
+    };
+    let said = match said {
+        Some(Ok(t)) => format!(r#"{{"text":{},"level":"ok"}}"#, json_str(&t)),
+        Some(Err(t)) => format!(r#"{{"text":{},"level":"bad"}}"#, json_str(&t)),
+        None => "null".to_owned(),
+    };
+    let rows = crate::lab::PICTURE
+        .iter()
+        .map(|(key, label, about, vs)| {
+            let vs = vs.iter().map(|v| json_str(v)).collect::<Vec<_>>().join(",");
+            format!(r#"{{"key":{},"label":{},"about":{},"values":[{vs}]}}"#, json_str(key), json_str(label), json_str(about))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"kind":"pic","rows":[{rows}],"file":{file},"values":{{{values}}},"why":{why},"running":{running},"said":{said}}}"#
+    )
+}
+
+/// Sets one of those in the game's settings file, with the game closed: the F10 menu writes the
+/// same line in game, the last change counts.
+fn picture_set(key: &str, value: &str) -> std::result::Result<String, String> {
+    if lock(&RUN).pid != 0 {
+        return Err("The game is running: change it in the F10 menu, or close the game first.".to_owned());
+    }
+    if !crate::lab::picture_allowed(key, value) {
+        return Err(format!("{key} does not take {value}."));
+    }
+    let file = game_settings_file()?;
+    let text = fs::read_to_string(&file).unwrap_or_default();
+    write_whole(&file, &crate::lab::set_in(&text, crate::lab::PICTURE_SECTION, key, value))
+        .map_err(|e| format!("{} not written: {e}", file.display()))?;
     Ok(if value == "default" { format!("{key}: back to the game's own") } else { format!("{key} = {value}: from the next start") })
 }
 

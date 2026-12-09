@@ -888,7 +888,7 @@ fn view(s: &State) -> View {
             if s.manager.is_none() && opt.def.target.in_block() {
                 notes.push(t("menu.status.no_hooks").to_owned());
             }
-            (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
+            (menu::setting_label(opt.def).to_owned(), about_with_pause(menu::setting_about(opt.def), opt.when(s.live)), options, notes)
         }
         None => (String::new(), String::new(), Vec::new(), Vec::new()),
     };
@@ -1784,6 +1784,19 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     Some((w, h, c.finish()))
 }
 
+/// A setting's help, and for one the title takes at once by making its renderer's resources again
+/// ([`When::Reset`]: anti-aliasing, motion blur, texture detail...) the pause that comes with it:
+/// the title makes its upscaler and its new shaders and pipelines again, and the picture stands
+/// still for a second or a few (2026-12-09: 1.5-4.7 s at each change of the anti-aliasing).
+fn about_with_pause(about: &str, when: When) -> String {
+    if matches!(when, When::Reset) {
+        let pause = t("look.reset.pause");
+        if about.is_empty() { pause.to_owned() } else { format!("{about} {pause}") }
+    } else {
+        about.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1874,3 +1887,39 @@ mod tests {
         std::fs::write(path, ppm).unwrap();
     }
 }
+
+#[cfg(test)]
+mod pause_tests {
+    use super::{When, about_with_pause};
+
+    #[test]
+    fn a_setting_that_makes_the_renderer_again_says_the_picture_pauses() {
+        let pause = hle_core::i18n::text("look.reset.pause");
+        assert!(!pause.is_empty() && pause != "look.reset.pause");
+        assert_eq!(about_with_pause("Anti-aliasing.", When::Reset), format!("Anti-aliasing. {pause}"));
+        assert_eq!(about_with_pause("", When::Reset), pause);
+        assert_eq!(about_with_pause("Anti-aliasing.", When::Now), "Anti-aliasing.");
+    }
+
+    #[test]
+    fn the_pause_is_said_in_every_language() {
+        for json in [
+            include_str!("../../../../locales/en.json"),
+            include_str!("../../../../locales/it.json"),
+            include_str!("../../../../locales/de.json"),
+            include_str!("../../../../locales/es.json"),
+            include_str!("../../../../locales/fr.json"),
+            include_str!("../../../../locales/pl.json"),
+            include_str!("../../../../locales/pt-BR.json"),
+            include_str!("../../../../locales/ru.json"),
+            include_str!("../../../../locales/tr.json"),
+            include_str!("../../../../locales/zh-CN.json"),
+            include_str!("../../../../locales/zh-TW.json"),
+        ] {
+            assert!(json.contains("\"look.reset.pause\": \""));
+        }
+        assert!(include_str!("../../../../locales/en.json")
+            .contains("\"look.reset.pause\": \"Changing this rebuilds shaders: the picture pauses a few seconds.\""));
+    }
+}
+

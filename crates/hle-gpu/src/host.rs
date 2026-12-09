@@ -17345,6 +17345,37 @@ impl Host {
         over: &[std::sync::Arc<crate::resource::HostTexture>],
         frame: u64,
     ) -> Option<bool> {
+        self.present_as(shown, over, frame, false)
+    }
+
+    /// The title's last picture shown again, with the panels of the moment over it, while the
+    /// title shows none and pipelines are made in play ([`still_bar`]): the progress of a rebuild
+    /// is seen instead of a picture that stands still with nothing said (2026-12-09, run 5: 1.5 to
+    /// 4.7 s without a present at each change of the anti-aliasing). Not with frame generation
+    /// (its own presents and pacing), nor before the title has stood still [`STILL_AFTER`]. Not
+    /// counted as a frame: the frame times, the meters and the performance panel see none of these.
+    /// Whether one was shown.
+    pub(crate) fn present_again(&self) -> bool {
+        // With presents sent ahead ([`late`], the default) the list is one whose last flight has
+        // finished; with GPU timing on, none is shown again.
+        if !late() || crate::slfg::live() || crate::dlssfg::generating() {
+            return false;
+        }
+        let Some((shown, over, frame)) = still_picture(std::time::Instant::now()) else {
+            return false;
+        };
+        self.present_as(&shown, &over, frame, true).is_some()
+    }
+
+    /// [`Host::present`]; `again` for [`Host::present_again`]: with no capture, no frame
+    /// generation and not counted as a frame.
+    fn present_as(
+        &self,
+        shown: &crate::resource::HostTexture,
+        over: &[std::sync::Arc<crate::resource::HostTexture>],
+        frame: u64,
+        again: bool,
+    ) -> Option<bool> {
         let _zone = hle_tracy::zone!("present: copy and Present");
         let texture = &shown.texture;
         // SAFETY: a live resource.
@@ -17460,12 +17491,13 @@ impl Host {
         }
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
-        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let read_now = !again && (crate::capture::wanted(frame) || crate::capture::listed(frame));
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; hle's own stays out.
         let streamline = crate::slfg::live();
-        if !streamline
+        if !again
+            && !streamline
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -17531,7 +17563,7 @@ impl Host {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                 }
             }
-            let capture = crate::capture::wanted(frame)
+            let capture = (!again && crate::capture::wanted(frame))
                 .then(|| {
                     if drawn {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -17554,7 +17586,7 @@ impl Host {
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
-            let rows = crate::passrec::rows(list, texture, frame);
+            let rows = !again && crate::passrec::rows(list, texture, frame);
             crate::barriers::record_textures(list, &unread);
             if let Some((before, after)) = to_present {
                 list.ResourceBarrier(&[transition(&back, before, after)]);
@@ -17589,15 +17621,22 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
-                presented(p.swap_chain.Present(0, present_flags()));
+                let result = p.swap_chain.Present(0, present_flags());
+                if again {
+                    present_failed(result);
+                } else {
+                    presented(result);
+                }
                 if streamline {
                     crate::slfg::after_present();
                 }
-                if flown != 0 {
+                if flown != 0 && !again {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
-            p.meter.frame(p.hwnd);
+            if !again {
+                p.meter.frame(p.hwnd);
+            }
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -17865,6 +17904,11 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT) {
     crate::overlay::perf::presented();
+    present_failed(result);
+}
+
+/// Says once per result a present that did not plainly succeed.
+fn present_failed(result: windows::core::HRESULT) {
     if result.0 == 0 {
         return;
     }
@@ -17878,6 +17922,70 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
             "swap chain: Present did not plainly succeed (said once per result)"
         );
     }
+}
+
+/// The bar of a rebuild in play (`HLE_REBUILD_BAR`, on unless `0`): while the title makes
+/// pipelines in play (a change of anti-aliasing, of the upscaler...) the progress panel shows at the
+/// top of the picture, and if the title shows no picture meanwhile its last one is shown again
+/// under the panel ([`Host::present_again`]). Off: no panel in play, nothing shown again.
+pub(crate) fn still_bar() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = still_bar_from(std::env::var("HLE_REBUILD_BAR").ok().as_deref());
+        if !on {
+            tracing::info!("pipelines: no progress panel in play (HLE_REBUILD_BAR=0)");
+        }
+        on
+    })
+}
+
+/// [`still_bar`] from the variable's value: on unless an off word.
+fn still_bar_from(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// How long the title shows no picture before its last one is shown again, and before a wait for
+/// pipelines in play shows the panel: a hitch shorter than this does not flash it.
+pub(crate) const STILL_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The title's last picture: its texture and planes (held, so a title that lets them go while it
+/// stands still leaves them to us until its next present), the frame, and when.
+type Still = (
+    std::sync::Arc<crate::resource::HostTexture>,
+    Vec<std::sync::Arc<crate::resource::HostTexture>>,
+    u64,
+    std::time::Instant,
+);
+
+static STILL: Mutex<Option<Still>> = Mutex::new(None);
+
+/// Notes the picture the title presents ([`still_bar`]): a count taken on its texture, no copy.
+pub(crate) fn note_title_present(
+    shown: &std::sync::Arc<crate::resource::HostTexture>,
+    over: &[std::sync::Arc<crate::resource::HostTexture>],
+    frame: u64,
+) {
+    let mut still = STILL.lock().unwrap_or_else(|e| e.into_inner());
+    *still = Some((shown.clone(), over.to_vec(), frame, std::time::Instant::now()));
+}
+
+/// Whether the title has shown no picture for [`STILL_AFTER`] or more (none known: no).
+pub(crate) fn title_still(now: std::time::Instant) -> bool {
+    let still = STILL.lock().unwrap_or_else(|e| e.into_inner());
+    still.as_ref().is_some_and(|(_, _, _, at)| stood_still(*at, now))
+}
+
+fn stood_still(at: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(at) >= STILL_AFTER
+}
+
+/// The title's last picture, once it has stood still [`STILL_AFTER`].
+fn still_picture(
+    now: std::time::Instant,
+) -> Option<(std::sync::Arc<crate::resource::HostTexture>, Vec<std::sync::Arc<crate::resource::HostTexture>>, u64)> {
+    let still = STILL.lock().unwrap_or_else(|e| e.into_inner());
+    let (shown, over, frame, at) = still.as_ref()?;
+    stood_still(*at, now).then(|| (shown.clone(), over.clone(), *frame))
 }
 
 /// What a list notes as its last use of a texture for every use that
@@ -20048,5 +20156,33 @@ mod copy_enhanced_barrier_tests {
             assert!(!copy_enhanced_barrier_for_vendor(AMD_VENDOR_ID, Some(raw)), "failed for {raw:?}");
             assert!(copy_enhanced_barrier_for_vendor(NVIDIA_VENDOR_ID, Some(raw)), "failed for {raw:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod still_bar_tests {
+    use super::{STILL_AFTER, still_bar_from, stood_still};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_rebuild_bar_is_on_unless_turned_off() {
+        assert!(still_bar_from(None));
+        assert!(still_bar_from(Some("1")));
+        assert!(still_bar_from(Some("on")));
+        for off in ["0", " 0 ", "off", "OFF", "false", "no"] {
+            assert!(!still_bar_from(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_picture_is_shown_again_only_once_the_title_stands_still() {
+        let t0 = Instant::now();
+        // A frame at 120 fps, or a slow one at 30, is not standing still.
+        assert!(!stood_still(t0, t0 + Duration::from_millis(9)));
+        assert!(!stood_still(t0, t0 + Duration::from_millis(100)));
+        assert!(stood_still(t0, t0 + STILL_AFTER));
+        assert!(stood_still(t0, t0 + Duration::from_millis(4723)));
+        // A clock read before the present: not still.
+        assert!(!stood_still(t0 + Duration::from_secs(1), t0));
     }
 }

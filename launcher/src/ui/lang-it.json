@@ -46,6 +46,19 @@
     "Window": "Se il gioco riempie lo schermo senza bordi o si apre in una finestra; Alt+Invio cambia in gioco."
   },
   "exact": {
+    "Reading the game’s settings file…": "Lettura del file delle impostazioni del gioco…",
+    "Game's own": "Del gioco",
+    "Rebuilds shaders when changed in game": "Ricompilano gli shader se cambiate in gioco",
+    "Temporal anti-aliasing": "Anti-aliasing temporale",
+    "Motion blur": "Motion blur",
+    "Render scale (game's own)": "Scala di rendering (del gioco)",
+    "Sync interval": "Intervallo di sincronia",
+    "The game's own temporal anti-aliasing: 0 turns it off, 1 or 2 on (1 is the game's default). Under AMD FSR the game uses FSR's anti-aliasing instead.": "L'anti-aliasing temporale del gioco: 0 lo spegne, 1 o 2 lo accendono (1 è il valore del gioco). Con AMD FSR il gioco usa invece l'anti-aliasing di FSR.",
+    "The game's motion blur.": "Il motion blur del gioco.",
+    "The game's own render size as a part of the output size; while AMD FSR upscales, its size is used instead.": "La dimensione di rendering del gioco come parte di quella d'uscita; mentre AMD FSR scala l'immagine si usa invece la sua.",
+    "Screen refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.": "Aggiornamenti dello schermo per frame; decide il frame rate solo quando il limite del frame rate è 0.",
+    "Changing it in game rebuilds shaders: the picture pauses a few seconds. Set here, it is ready at Start; the F10 menu has it too, and the last change counts.": "Cambiarla in gioco ricompila gli shader: l'immagine si ferma per qualche secondo. Scelta qui è pronta allo Start; c'è anche nel menu F10 e vale l'ultima modifica.",
+    "The game is running: change it in the F10 menu, or close the game first.": "Il gioco è aperto: cambiala nel menu F10, oppure chiudi prima il gioco.",
     "Select": "Scegli",
     "Back": "Indietro",
     "Tabs": "Schede",
@@ -155,6 +168,8 @@
     "Testing": "Test", "Make the log pack": "Prepara il pacchetto log", "The last game's run log, frame times and report in one zip on the Desktop, to send to the developers yourself. Cleaned first: no user or PC name, no folders of yours, no addresses; never your saves.": "Il log dell'ultima partita, i tempi dei frame e il resoconto in un solo zip sul Desktop, da mandare tu agli sviluppatori. Prima vengono puliti: niente nome utente o del PC, niente tue cartelle, niente indirizzi; mai i salvataggi.", "Packing…": "Preparo il pacchetto…", "No start of the game to pack yet.": "Ancora nessuna partita da mettere nel pacchetto."
   },
   "patterns": [
+    ["^([a-z_]+) = (.*): from the next start$", "$1 = $2: dalla prossima partenza"],
+    ["^([a-z_]+): back to the game's own$", "$1: di nuovo il valore del gioco"],
     ["^Match this screen \\((.*)\\)$", "Come questo schermo ($1)"],
     ["^Start waits for the engine to be built \\((.*)\\)\\.$", "Start aspetta che il motore sia compilato ($1)."],
     ["^The game opens in its own window\\. (.*)$", "Il gioco si apre nella sua finestra. La prima volta aspetta al suo menu mentre prepara gli shader. In gioco: F10 menu, F9 contatore, Alt+Invio schermo intero o finestra."],

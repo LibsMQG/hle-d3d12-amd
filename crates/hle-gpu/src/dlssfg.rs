@@ -373,6 +373,12 @@ pub fn generated_each() -> u32 {
     GENERATED_EACH.load(Relaxed)
 }
 
+/// Whether frame generation presents, or is asked to (a generator able to): then its presents
+/// and pacing are its own, and nothing else presents (`Host::present_again`).
+pub(crate) fn generating() -> bool {
+    generated_each() != 0 || wanted().1 != 0
+}
+
 /// The generator that generates now.
 pub fn running() -> Option<Generator> {
     Generator::ALL.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))

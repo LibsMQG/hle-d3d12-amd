@@ -1,7 +1,17 @@
 # Changelog
 
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
-updates has not got yet. Each version is a `## 2026-12-09 Night, launcher: PlayStation pads
+updates has not got yet. Each version is a `## 2026-12-09 Night, in game: a bar while shaders rebuild, faster rebuilds
+
+- Whenever the game stands still for 200 ms or more while pipelines are made, a "Rebuilding shaders" bar shows
+  over the last picture (HLE_REBUILD_BAR=0 turns it off). The F10 menu says which settings bring that pause.
+- While the game stands still for pipelines every worker makes them, as at the menu, and goes back as soon as
+  a picture shows (HLE_STILL_WORKERS=0). The AMD FSR context is kept and handed back when the game asks for one
+  alike (HLE_FSR_KEEP=0).
+- Launcher, Graphics tab: temporal anti-aliasing, motion blur, the game's render scale and the sync interval,
+  written in the same game settings as the F10 menu, so the last change counts, made in game or here.
+
+## 2026-12-09 Night, launcher: PlayStation pads
 
 - The launcher also reads DualShock 4, DualSense and DualSense Edge pads, over USB and Bluetooth, while its
   window is in front: the same moves as with the other pads.

@@ -353,6 +353,13 @@ let logPack = null;       // Make the log pack: { busy } or the exe's `logPack` 
 // The Output tab: the start's output from its file, as far as it was read (`to`).
 const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idle: false, running: false, got: false };
 
+// The game's settings that rebuild its shaders when changed in game (launcher/src/lab.rs PICTURE), in
+// its own settings.ini like the F10 menu's: chosen here before Start, the last change counts.
+const PIC_KEYS = ['taa', 'motion_blur', 'scaling_mode', 'sync_interval'];
+let pic = null;           // as the exe read them: { rows[], file, values{}, why, running, said }
+let picAsked = false;
+let picLast = null;       // the one changed last: how it went is said under it
+
 // ---------------------------------------------------------------------------------------------
 // The tabs: which choices, in which groups. The Advanced ones show with the Advanced switch.
 const TABS = {
@@ -360,7 +367,9 @@ const TABS = {
   graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'The screen, the picture and its smoothness: resolution, AMD FSR, frame rate, frame generation, Anti-Lag 2, HDR and the overlay.',
     groups: [['Screen', ['Output', 'Window', 'Stretch', 'Hdr', 'HdrMaxNits', 'HdrPaperWhite']],
       ['Picture', ['Console', 'TextureDetail', 'Fsr', 'Sharpening', '#render', '#ffx', 'Exposure']],
-      ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag', 'NoTearing']], ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
+      ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag', 'NoTearing']],
+      ['Rebuilds shaders when changed in game', PIC_KEYS.map(k => '#pic:' + k)],
+      ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
   game: { title: 'Game', icon: 'game', reset: true, desc: 'Controller or mouse and keyboard, button icons, the languages and the intro videos.',
     groups: [['Controls', ['Controls', 'Prompts']], ['Mouse', ['MouseSens', 'MouseInvertY']], ['Driving', ['VehicleCamera', 'KeyboardDriving']], ['PlayStation controller', ['DsTriggers', 'DsHaptics']],
       ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies']], ['Testing', ['#logpack']]] },
@@ -1495,6 +1504,10 @@ function matches(k, q) {
   if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
   if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
   if (k === '#pc') text = 'this pc cards threads ram screen preset';
+  if (k.startsWith('#pic:')) {
+    const r = picRow(k.slice(5));
+    text = k.slice(5).replace('_', ' ') + ' ' + (r ? r.label + ' ' + r.about : '') + ' rebuilds shaders anti-aliasing taa motion blur render scale sync';
+  }
   return text.toLowerCase().includes(q);
 }
 
@@ -1601,7 +1614,28 @@ function logPackRow() {
       onclick: () => { logPack = { busy: true }; render(); post('logPack'); } }, 'Make the log pack'));
 }
 
+function picRow(key) { return pic && pic.rows ? pic.rows.find(r => r.key === key) : null; }
+function picSet(k, v) { picLast = k; post('picSet\n' + k + '\n' + v); }
+// One of those: its name and words, the pause it brings in game, and its value in the game's file.
+function picFactRow(key) {
+  if (!picAsked) { picAsked = true; post('picGet'); }
+  const r = picRow(key);
+  if (!pic || !r) return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'note' }, pic && pic.why ? pic.why : 'Reading the game’s settings file…')));
+  const now = (pic.values && pic.values[key]) || 'default';
+  const ctl = h('select', { id: 'pic-' + key, 'aria-label': r.label, disabled: !!pic.running, onchange: e => picSet(key, e.target.value) },
+    h('option', { value: 'default', selected: now === 'default' }, "Game's own"),
+    r.values.map(v => h('option', { value: v, selected: now === v }, v)));
+  return h('div', { class: 'row' },
+    h('div', { class: 'what' }, h('div', { class: 'name' }, r.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
+      h('div', { class: 'note' }, r.about),
+      h('div', { class: 'note' }, 'Changing it in game rebuilds shaders: the picture pauses a few seconds. Set here, it is ready at Start; the F10 menu has it too, and the last change counts.'),
+      pic.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change it in the F10 menu, or close the game first.') : null,
+      key === picLast && pic.said ? h('div', { class: 'say', style: 'margin-top:5px;color:' + (pic.said.level === 'bad' ? 'var(--bad)' : 'var(--ok)') }, pic.said.text) : null),
+    h('div', { class: 'ctl' }, ctl));
+}
+
 function factRow(k) {
+  if (k.startsWith('#pic:')) return picFactRow(k.slice(5));
   if (k === '#logpack') return logPackRow();
   const say = s => (s && s.text ? h('div', { class: 'say selectable', style: 'margin-top:5px;color:' + (LEVEL[s.level] || 'var(--soft)') }, s.text) : null);
   if (k === '#render') {
@@ -2517,10 +2551,15 @@ function onMessage(m) {
       lab = m;
       render();
       break;
+    case 'pic':
+      pic = m;
+      render();
+      break;
     case 'ended':
       run = null;
       // The game is closed: the Lab can be changed again (and the game may have written its file).
       if (labAsked) post('labGet');
+      if (picAsked) post('picGet');
       stopArmed = false;
       last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null };
       out.idle = false;

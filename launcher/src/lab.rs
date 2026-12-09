@@ -33,15 +33,51 @@ pub(crate) fn settings() -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// The game's settings that make its renderer again when changed in game (the `When::Reset` rows of
+/// the `[picture]` section of crates/hle-game/src/settings.rs, but the upscaler's, which the
+/// Graphics tab sets already): key, label, about, values. The F10 menu has them too, with a word
+/// on the pause they bring; here they are chosen before Start, in the same file, so the last
+/// change counts, made here or in game.
+pub(crate) const PICTURE: &[(&str, &str, &str, &[&str])] = &[
+    (
+        "taa",
+        "Temporal anti-aliasing",
+        "The game's own temporal anti-aliasing: 0 turns it off, 1 or 2 on (1 is the game's default). Under AMD FSR the game uses FSR's anti-aliasing instead.",
+        &["0", "1", "2"],
+    ),
+    ("motion_blur", "Motion blur", "The game's motion blur.", &["off", "on"]),
+    (
+        "scaling_mode",
+        "Render scale (game's own)",
+        "The game's own render size as a part of the output size; while AMD FSR upscales, its size is used instead.",
+        &["1/1", "1/2", "2/3", "3/4", "4/5", "5/6", "7/8", "9/10", "11/12", "14/15", "29/30"],
+    ),
+    (
+        "sync_interval",
+        "Sync interval",
+        "Screen refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+        &["1", "2", "3", "4"],
+    ),
+];
+
+/// The section [`PICTURE`]'s settings are in.
+pub(crate) const PICTURE_SECTION: &str = "picture";
+
 /// The `[untested]` section's values in a settings file's text: key → value, as written (the last
 /// line of a key counts, as the engine reads it).
 pub(crate) fn values(text: &str) -> BTreeMap<String, String> {
+    values_in(text, "untested")
+}
+
+/// [`values`] of section `section`.
+pub(crate) fn values_in(text: &str, section: &str) -> BTreeMap<String, String> {
+    let header = format!("[{section}]");
     let mut out = BTreeMap::new();
     let mut inside = false;
     for line in text.lines() {
         let t = line.trim();
         if t.starts_with('[') {
-            inside = t.eq_ignore_ascii_case("[untested]");
+            inside = t.eq_ignore_ascii_case(&header);
             continue;
         }
         if !inside || t.starts_with(';') || t.starts_with('#') {
@@ -68,6 +104,12 @@ pub(crate) fn changed(text: &str) -> Vec<String> {
 /// `text` with `key` set to `value` in its `[untested]` section: the key's line changed in place
 /// (its comment kept), else a line added at the section's end, else the section added at the end.
 pub(crate) fn set(text: &str, key: &str, value: &str) -> String {
+    set_in(text, "untested", key, value)
+}
+
+/// [`set`] in section `section`.
+pub(crate) fn set_in(text: &str, section: &str, key: &str, value: &str) -> String {
+    let header = format!("[{section}]");
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let mut inside = false;
@@ -79,7 +121,7 @@ pub(crate) fn set(text: &str, key: &str, value: &str) -> String {
             if inside {
                 section_end = Some(i);
             }
-            inside = t.eq_ignore_ascii_case("[untested]");
+            inside = t.eq_ignore_ascii_case(&header);
             continue;
         }
         if inside
@@ -95,7 +137,7 @@ pub(crate) fn set(text: &str, key: &str, value: &str) -> String {
         // Keep a comment after the value.
         let comment = lines[i].find([';', '#']).map(|c| format!(" {}", &lines[i][c..])).unwrap_or_default();
         lines[i] = format!("{line}{comment}");
-    } else if let Some(start) = lines.iter().position(|l| l.trim().eq_ignore_ascii_case("[untested]")) {
+    } else if let Some(start) = lines.iter().position(|l| l.trim().eq_ignore_ascii_case(&header)) {
         let end = section_end.filter(|&e| e > start).unwrap_or(lines.len());
         // After the section's last line with something on it.
         let mut at = end;
@@ -105,7 +147,7 @@ pub(crate) fn set(text: &str, key: &str, value: &str) -> String {
         lines.insert(at, line);
     } else {
         lines.push(String::new());
-        lines.push("[untested]".to_owned());
+        lines.push(header);
         lines.push(line);
     }
     let mut out = lines.join(nl);
@@ -116,6 +158,11 @@ pub(crate) fn set(text: &str, key: &str, value: &str) -> String {
 /// Whether `value` is one `key` takes (or `default`).
 pub(crate) fn allowed(key: &str, value: &str) -> bool {
     value == "default" || settings().iter().any(|(k, vs)| k == key && vs.iter().any(|v| v == value))
+}
+
+/// Whether `value` is one [`PICTURE`]'s `key` takes (or `default`).
+pub(crate) fn picture_allowed(key: &str, value: &str) -> bool {
+    PICTURE.iter().any(|(k, _, _, vs)| *k == key && (value == "default" || vs.contains(&value)))
 }
 
 #[cfg(test)]
@@ -134,6 +181,65 @@ mod tests {
             assert!(code.contains(&format!("untested(\"{key}\"")), "{key} is not an untested setting");
             assert!(!values.is_empty(), "{key} has no values");
         }
+    }
+
+    /// Every [`PICTURE`] row is a setting of the `[picture]` page the title takes by making its
+    /// renderer again, with the same values, and every such one but the upscaler's is a row.
+    #[test]
+    fn the_picture_rows_are_what_the_settings_say() {
+        let code = include_str!("../../crates/hle-game/src/settings.rs");
+        let block = |key: &str| -> &str {
+            let at = code.find(&format!("key: \"{key}\"")).unwrap_or_else(|| panic!("{key} is not a setting"));
+            let rest = &code[at..];
+            &rest[..rest.find("    },").unwrap()]
+        };
+        // A setting's choices: written in its block, or the on/off ones it names (`choices: SWITCH`).
+        let switch = code.lines().find(|l| l.starts_with("const SWITCH:")).expect("the on/off choices");
+        for (key, label, about, values) in PICTURE {
+            let b = block(key);
+            assert!(b.contains("page: Page::Picture") && b.contains("when: When::Reset"), "{key} is not a [picture] reset");
+            assert!(!label.is_empty() && !about.is_empty());
+            let choices = if b.contains("choices: SWITCH") { switch } else { b };
+            for v in *values {
+                assert!(choices.contains(&format!("c(\"{v}\"")), "{key}: {v} is not one of its values");
+            }
+            assert_eq!(choices.matches("c(\"").count(), values.len(), "{key}: values differ from the setting's");
+        }
+        let mut resets = 0;
+        for part in code.split("Setting {").skip(1) {
+            let part = &part[..part.find("    },").unwrap_or(part.len())];
+            if part.contains("page: Page::Picture") && part.contains("when: When::Reset") && !part.contains("Target::Upscaler") {
+                resets += 1;
+            }
+        }
+        assert_eq!(resets, PICTURE.len(), "a [picture] reset setting is missing from PICTURE");
+    }
+
+    /// The page lists the same rows, in the same order (its `PIC_KEYS`, ui/index.html).
+    #[test]
+    fn the_page_lists_the_picture_rows() {
+        let page = include_str!("ui/index.html");
+        let keys = PICTURE.iter().map(|(k, ..)| format!("'{k}'")).collect::<Vec<_>>().join(", ");
+        assert!(page.contains(&format!("const PIC_KEYS = [{keys}];")), "PIC_KEYS in ui/index.html differs from PICTURE");
+    }
+
+    #[test]
+    fn sets_a_picture_line_and_keeps_the_rest() {
+        let text = "; head\r\n[picture]\r\n\r\n; Temporal anti-aliasing.\r\ntaa = default\r\nmotion_blur = on ; mine\r\n\r\n[untested]\r\nlighting_quality = high\r\n";
+        let once = set_in(text, PICTURE_SECTION, "taa", "0");
+        assert!(once.contains("taa = 0\r\n") && once.contains("; Temporal anti-aliasing."));
+        assert_eq!(values_in(&once, PICTURE_SECTION).get("motion_blur").map(String::as_str), Some("on"));
+        let twice = set_in(&once, PICTURE_SECTION, "motion_blur", "off");
+        assert!(twice.contains("motion_blur = off ; mine"));
+        // The Lab's section is left as it was.
+        assert_eq!(values(&twice).get("lighting_quality").map(String::as_str), Some("high"));
+        let added = set_in(&twice, PICTURE_SECTION, "sync_interval", "2");
+        assert_eq!(values_in(&added, PICTURE_SECTION).get("sync_interval").map(String::as_str), Some("2"));
+        assert!(!values(&added).contains_key("sync_interval"));
+        let fresh = set_in("", PICTURE_SECTION, "taa", "1");
+        assert_eq!(values_in(&fresh, PICTURE_SECTION).get("taa").map(String::as_str), Some("1"));
+        assert!(picture_allowed("taa", "2") && picture_allowed("taa", "default") && !picture_allowed("taa", "3"));
+        assert!(!picture_allowed("lighting_quality", "high"));
     }
 
     #[test]
