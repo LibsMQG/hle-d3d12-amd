@@ -49,27 +49,38 @@ fn over_client(hwnd: HWND, p: POINT) -> bool {
     }
 }
 
-pub(super) fn queue(target: usize) {
-    let hwnd = target as HWND;
-    if !is_foreground(hwnd) {
-        return;
+fn auto_target() -> Option<HWND> {
+    if super::controls_mode() != super::ControlsMode::Auto || !super::mnk_enabled() {
+        return None;
     }
-    if let Some(p) = position() {
+    let hwnd = super::raw_input_hwnd() as HWND;
+    is_foreground(hwnd).then_some(hwnd)
+}
+
+pub(crate) fn on_controller_gesture() {
+    if !crate::settings::is_open()
+        && let Some(hwnd) = auto_target()
+        && let Some(p) = position()
+    {
+        // The window thread checks this position again before hiding.
         // SAFETY: asynchronous value-only notification to the foreground input window.
         unsafe { wm::PostMessageW(hwnd, REFRESH, p.x as usize, p.y as isize) };
     }
 }
 
-pub(super) fn queue_settings_opened(target: usize) {
-    let hwnd = target as HWND;
-    if is_foreground(hwnd) {
+pub(crate) fn on_settings_opened() {
+    if let Some(hwnd) = auto_target() {
         unsafe { wm::PostMessageW(hwnd, SETTINGS_OPENED, 0, 0) };
     }
 }
 
+fn owns_cursor(hwnd: HWND) -> bool {
+    HIDDEN_AT.get().is_some_and(|(owner, ..)| owner == hwnd as usize)
+}
+
 /// The open transition may arrive with no mouse movement or cursor message.
 pub(super) fn restore_for_settings(hwnd: HWND) {
-    if HIDDEN_AT.get().is_some_and(|(owner, ..)| owner == hwnd as usize) {
+    if owns_cursor(hwnd) {
         HIDDEN_AT.set(None);
     }
     #[cfg(test)]
@@ -91,31 +102,38 @@ pub(super) fn restore_for_settings(hwnd: HWND) {
 }
 
 fn still_at(anchor: &Cell<Option<Anchor>>, current: Option<Anchor>) -> bool {
-    if anchor.get().is_some() && anchor.get() == current {
-        true
-    } else {
+    if anchor.get() != current {
         anchor.set(None);
-        false
     }
+    anchor.get().is_some()
+}
+
+fn apply_gesture(hwnd: HWND, x: i32, y: i32) {
+    // Discard a stale request if focus, input mode or the pointer changed in transit.
+    if is_foreground(hwnd)
+        && !crate::settings::is_open()
+        && super::mnk_enabled()
+        && let Some(p) = position()
+        && (p.x, p.y) == (x, y)
+        && over_client(hwnd, p)
+    {
+        HIDDEN_AT.set(Some((hwnd as usize, x, y)));
+        unsafe { wm::SetCursor(std::ptr::null_mut()) };
+    }
+}
+
+pub(super) fn hide_client_cursor(hwnd: HWND, message: u32, lparam: isize) -> bool {
+    if !super::should_hide_pad_cursor(message, lparam, is_foreground(hwnd)) {
+        return false;
+    }
+    unsafe { wm::SetCursor(std::ptr::null_mut()) };
+    true
 }
 
 pub(super) fn handle(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> bool {
     let target = hwnd as usize;
     if message == REFRESH {
-        let Some(p) = position() else { return true };
-        // Ignore a queued gesture if the mouse moved, focus changed, or a menu
-        // opened before this window's thread got to it.
-        if (p.x, p.y) != (wparam as i32, lparam as i32)
-            || !is_foreground(hwnd)
-            || crate::settings::is_open()
-            || !super::mnk_enabled()
-        {
-            return true;
-        }
-        if over_client(hwnd, p) {
-            HIDDEN_AT.set(Some((target, p.x, p.y)));
-            unsafe { wm::SetCursor(std::ptr::null_mut()) };
-        }
+        apply_gesture(hwnd, wparam as i32, lparam as i32);
         return true;
     }
     if message == IDLE {
@@ -125,7 +143,7 @@ pub(super) fn handle(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> 
         // full-mouse map want it.
         if (p.x, p.y) != (wparam as i32, lparam as i32)
             || !is_foreground(hwnd)
-            || HIDDEN_AT.get().is_some_and(|(owner, ..)| owner == target)
+            || owns_cursor(hwnd)
             || crate::settings::is_open()
             || (crate::mapmouse::is_map_active() && !crate::mapmouse::wheel_only())
             || !pointer_showing()
@@ -139,21 +157,15 @@ pub(super) fn handle(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> 
         return true;
     }
 
-    if HIDDEN_AT.get().is_none_or(|(owner, _, _)| owner != target) {
+    if !owns_cursor(hwnd) {
         return false;
     }
     match message {
         wm::WM_SETCURSOR | wm::WM_MOUSEMOVE => {
             let current = position().map(|p| (target, p.x, p.y));
             let stationary = HIDDEN_AT.with(|anchor| still_at(anchor, current));
-            if stationary
-                && message == wm::WM_SETCURSOR
-                && lparam as u16 == wm::HTCLIENT as u16
-                && unsafe { wm::GetForegroundWindow() } == hwnd
-                && !crate::settings::is_open()
-            {
-                unsafe { wm::SetCursor(std::ptr::null_mut()) };
-                return true;
+            if stationary && message == wm::WM_SETCURSOR && !crate::settings::is_open() {
+                return hide_client_cursor(hwnd, message, lparam);
             }
         }
         wm::WM_ACTIVATE if wparam & 0xffff == wm::WA_INACTIVE as usize => HIDDEN_AT.set(None),

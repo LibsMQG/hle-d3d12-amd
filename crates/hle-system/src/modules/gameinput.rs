@@ -272,8 +272,8 @@ impl PadActivity {
         if !pad.pressed() {
             return false;
         }
-        let previous = self.0[slot].load(Ordering::Relaxed);
-        self.0[slot].store(now.saturating_add(300_000), Ordering::Relaxed);
+        // A late sample must not shorten the slot's active window.
+        let previous = self.0[slot].fetch_max(now.saturating_add(300_000), Ordering::Relaxed);
         previous <= now
     }
 
@@ -310,6 +310,20 @@ fn maps_keys() -> bool {
 /// `auto`, always in `mnk`): the window thread's read of who owns input.
 pub(crate) fn keyboard_driving() -> bool {
     maps_keys()
+}
+
+#[cfg(test)]
+#[test]
+fn a_late_pad_sample_cannot_shorten_an_active_burst() {
+    use mouse::ControlsMode::Auto;
+    let activity = PadActivity::new();
+    let pressed = PadState { buttons: A, ..Default::default() };
+
+    assert!(activity.observe(0, &pressed, 200_000));
+    assert!(!activity.observe(0, &pressed, 100_000));
+    assert!(!activity.maps_keys(Auto, true, 499_999));
+    assert!(activity.maps_keys(Auto, true, 500_000));
+    assert!(activity.observe(0, &pressed, 500_000));
 }
 
 #[cfg(test)]
