@@ -46,6 +46,9 @@
     "Window": "Se il gioco riempie lo schermo senza bordi o si apre in una finestra; Alt+Invio cambia in gioco."
   },
   "exact": {
+    "Select": "Scegli",
+    "Back": "Indietro",
+    "Tabs": "Schede",
     "Home": "Home", "Graphics": "Grafica", "Game": "Gioco", "Saves": "Salvataggi", "Version": "Versione", "System": "Sistema", "Diagnostics": "Diagnostica",
     "ADVANCED": "AVANZATE", "Advanced": "Avanzate", "Close": "Chiudi",
     "The screen, the picture and its smoothness: resolution, AMD FSR, frame rate, frame generation, Anti-Lag 2, HDR and the overlay.": "Schermo, immagine e fluidità: risoluzione, AMD FSR, fotogrammi al secondo, generazione di fotogrammi, Anti-Lag 2, HDR e contatore.",

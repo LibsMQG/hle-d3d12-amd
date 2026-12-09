@@ -196,11 +196,27 @@ select:hover,select:focus{border-color:#4A5262}
 .modal .box.wide{width:calc(100% - 64px);height:calc(100% - 64px)}
 .modal .q{font-size:13px;line-height:19px;color:var(--soft)}
 @media (max-height:664px){.nav{height:40px}}
+
+/* A controller in use (body.pad): the element it is on, shown plainly; a mouse or a key takes it away. */
+body.pad :focus{outline:3px solid var(--accent);outline-offset:2px;box-shadow:0 0 0 7px rgba(255,107,44,.22)}
+body.pad .seg button:focus{outline-offset:1px}
+/* Start's cut corner would cut an outline: a ring inside it. */
+body.pad .start:focus{outline:none;box-shadow:inset 0 0 0 3px var(--text);filter:brightness(1.1)}
+#padhint{position:fixed;left:84px;right:0;bottom:0;height:13px;display:none;justify-content:center;gap:16px;font-size:10.5px;
+  line-height:13px;color:#6F7887;pointer-events:none;z-index:4;white-space:nowrap}
+body.pad #padhint{display:flex}
+#padhint b{color:var(--soft);font-weight:600;margin-right:4px}
+#padpick{z-index:11}
+.padpick .picklist{display:flex;flex-direction:column;gap:4px;overflow:auto;min-height:0;padding:4px 10px 4px 4px}
+.pickopt{min-height:36px;padding:6px 14px;border-radius:9px;background:var(--well);border:1px solid var(--wellline);font-size:13px;color:var(--soft)}
+.pickopt:hover{color:var(--text);border-color:#4A5262}
+.pickopt.on,.pickopt.on:hover{background:var(--picked);color:var(--pickedtext)}
 </style>
 </head>
 <body>
 <div id="app"><nav id="nav"></nav><main id="main"></main></div>
 <div id="toast"></div>
+<div id="padhint" aria-hidden="true"></div>
 <script>
 'use strict';
 // The choices, built into the exe from `scripts\launcher.ps1 -Spec` (apps/hle-launcher/src/ui/spec.json).
@@ -541,6 +557,8 @@ function render() {
   const a = document.activeElement;
   const id = a && a.id;
   const sel = id && a.tagName === 'INPUT' ? [a.selectionStart, a.selectionEnd] : null;
+  // With a controller, an element without an id is found again by its place and its words.
+  const padAt = padOn && !id ? padPlaceOf(a) : null;
   const scrolls = {};
   document.querySelectorAll('[data-scroll]').forEach(e => { scrolls[e.dataset.scroll] = e.scrollTop; });
 
@@ -548,6 +566,7 @@ function render() {
   if (init && init.setup) {
     document.getElementById('nav').style.display = 'none';
     main.replaceChildren(renderSetup());
+    padHint();
     return;
   }
   renderNav();
@@ -562,7 +581,8 @@ function render() {
       n.focus({ preventScroll: true });
       if (sel && n.setSelectionRange) try { n.setSelectionRange(sel[0], sel[1]); } catch (e) { /* not a text field */ }
     }
-  }
+  } else if (padAt) padFocusPlace(padAt);
+  padHint();
 }
 
 function renderNav() {
@@ -2115,12 +2135,24 @@ function ask(text, yes, no, onYes, onNo) {
 }
 
 function closeModal(then) {
+  const m = modal;
   modal = null;
   renderModal();
   if (then) then();
+  // With a controller, back to what asked (its id, else its place).
+  if (padOn && m && !padHere()) {
+    const e = m.fromId && document.getElementById(m.fromId);
+    if (e && !e.disabled) padFocus(e); else if (m.from) padFocusPlace(m.from);
+  }
 }
 
 function renderModal() {
+  // What had the focus when it opened: a controller goes back there.
+  if (modal && !has(modal, 'from')) {
+    const a = document.activeElement;
+    modal.from = padPlaceOf(a);
+    modal.fromId = a && a.id;
+  }
   const old = document.getElementById('modal');
   if (old) old.remove();
   if (!modal) return;
@@ -2492,6 +2524,321 @@ function onMessage(m) {
       break;
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// A controller (Xbox, or PlayStation: Cross, Circle, L1, R1 and Options are in the same places): the
+// browser's Gamepad API, which sees a pad only while this window is the one in front. D-pad or left
+// stick move between what can be pressed, A presses, B goes back (a list or a question closed, then
+// the tab's button on the left, then Home), LB and RB change tab, Start presses Start (on Home), the
+// right stick scrolls. A list (<select>) opens as a list of its own over the page.
+//
+// PAD-PURE-BEGIN (no page in here: launcher/tests/pad-nav.test.mjs runs it with node)
+const PAD_BUTTONS = { a: 0, b: 1, lb: 4, rb: 5, start: 9, up: 12, down: 13, left: 14, right: 15 };
+const PAD_DIRS = ['up', 'down', 'left', 'right'];
+// A direction held moves again after PAD_FIRST ms, then every PAD_AGAIN ms.
+const PAD_FIRST = 380, PAD_AGAIN = 110;
+// The left stick counts as a direction past PAD_STICK, and stops below PAD_STICK_OFF.
+const PAD_STICK = 0.55, PAD_STICK_OFF = 0.35;
+
+// What the pads hold now, by name: the buttons, and the left stick as a direction (its larger axis).
+function padHeld(pads, before) {
+  const now = new Set();
+  for (const p of pads) {
+    if (!p || p.connected === false) continue;
+    for (const [n, i] of Object.entries(PAD_BUTTONS)) {
+      const b = p.buttons && p.buttons[i];
+      if (b && (b.pressed || b.value > 0.5)) now.add(n);
+    }
+    // A pad the browser has no layout for (an older DirectInput one): its d-pad is a hat, axis 9,
+    // -1 up then round clockwise in steps of 2/7; above 1 when let go.
+    const hat = p.mapping !== 'standard' && p.axes && p.axes.length > 9 ? p.axes[9] : 2;
+    if (hat >= -1.01 && hat <= 1.01) {
+      const at = Math.round((hat + 1) * 3.5) % 8;
+      if (at === 7 || at <= 1) now.add('up');
+      if (at >= 1 && at <= 3) now.add('right');
+      if (at >= 3 && at <= 5) now.add('down');
+      if (at >= 5 && at <= 7) now.add('left');
+    }
+    const x = (p.axes && p.axes[0]) || 0, y = (p.axes && p.axes[1]) || 0;
+    const past = (n, v) => v > (before && before.has(n) ? PAD_STICK_OFF : PAD_STICK);
+    if (Math.abs(x) >= Math.abs(y)) {
+      if (past('left', -x)) now.add('left');
+      else if (past('right', x)) now.add('right');
+    } else if (past('up', -y)) now.add('up');
+    else if (past('down', y)) now.add('down');
+  }
+  return now;
+}
+
+// The presses of this moment: a name newly held, or a direction held long enough to repeat. `held`
+// (name -> when it repeats next) is kept from one call to the next.
+function padStep(held, now, t) {
+  const out = [];
+  for (const n of now) {
+    const h = held.get(n);
+    if (!h) { held.set(n, { next: t + PAD_FIRST }); out.push(n); }
+    else if (PAD_DIRS.includes(n) && t >= h.next) { h.next = t + PAD_AGAIN; out.push(n); }
+  }
+  for (const n of [...held.keys()]) if (!now.has(n)) held.delete(n);
+  return out;
+}
+
+// The nearest of `rects` from `from` in a direction ({ left, top, right, bottom } each): only those
+// whose middle is past `from`'s middle that way; the distance that way counts once, the distance
+// across it (zero when they overlap across it) twice, and the offset of the middles a little.
+// -1 when none is that way.
+function padPick(from, rects, dir) {
+  const mx = r => (r.left + r.right) / 2, my = r => (r.top + r.bottom) / 2;
+  const across = dir === 'left' || dir === 'right';
+  let best = -1, bestScore = Infinity;
+  rects.forEach((r, i) => {
+    let ahead, gap, cross, off;
+    if (across) {
+      ahead = dir === 'right' ? mx(r) > mx(from) + 1 : mx(r) < mx(from) - 1;
+      gap = dir === 'right' ? r.left - from.right : from.left - r.right;
+      cross = Math.max(0, r.top - from.bottom, from.top - r.bottom);
+      off = Math.abs(my(r) - my(from));
+    } else {
+      ahead = dir === 'down' ? my(r) > my(from) + 1 : my(r) < my(from) - 1;
+      gap = dir === 'down' ? r.top - from.bottom : from.top - r.bottom;
+      cross = Math.max(0, r.left - from.right, from.left - r.right);
+      off = Math.abs(mx(r) - mx(from));
+    }
+    if (!ahead) return;
+    const score = Math.max(0, gap) + 2 * cross + 0.3 * off;
+    if (score < bestScore) { bestScore = score; best = i; }
+  });
+  return best;
+}
+// PAD-PURE-END
+
+let padOn = false;         // a controller was the last thing used: the focus is drawn plainly
+let padLoop = 0;           // the frame the pads are read at next
+let padMuted = true;       // after the window comes back to the front: nothing until every button is let go
+let padKind = 'xbox';      // which names the hint uses
+let padPicker = null;      // a list open over the page: { select }
+const padHeldNow = new Map();
+
+const PAD_FOCUSABLE = 'button:not([disabled]),select:not([disabled]),input:not([disabled]):not([type=hidden]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])';
+
+// Where the controller moves: an open list, else a question, else the window.
+function padScope() {
+  return document.getElementById('padpick') || document.getElementById('modal') || document.getElementById('app');
+}
+
+function padTargets(scope) {
+  return [...scope.querySelectorAll(PAD_FOCUSABLE)].filter(e => {
+    if (e.getAttribute('aria-hidden') === 'true') return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+  });
+}
+
+function padFocus(e) {
+  if (!e) return;
+  e.focus({ preventScroll: true });
+  e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function padHere() {
+  const a = document.activeElement;
+  return a && a !== document.body && padScope().contains(a) ? a : null;
+}
+
+// Where the focus starts: Start on Home (or its tab's button when Start cannot be pressed), the tab's
+// button elsewhere; in a list its picked line, in a question its first button.
+function padFocusStart() {
+  const scope = padScope();
+  if (scope.id !== 'app') { padFocus(scope.querySelector('.pickopt.on') || padTargets(scope)[0]); return; }
+  const start = document.getElementById('start');
+  padFocus(page === 'home' && start && !start.disabled ? start : document.getElementById('nav-' + page) || padTargets(scope)[0]);
+}
+
+function padPlaceOf(a) {
+  const app = document.getElementById('app');
+  if (!a || a === document.body || !app.contains(a)) return null;
+  const all = padTargets(app);
+  return { i: all.indexOf(a), text: a.textContent.trim() };
+}
+
+// After the page is drawn again: the element with the same words nearest the same place, else the
+// one at that place.
+function padFocusPlace(at) {
+  const all = padTargets(document.getElementById('app'));
+  if (!all.length || at.i < 0) return;
+  let best = null, bestD = Infinity;
+  all.forEach((e, i) => { const d = Math.abs(i - at.i); if (e.textContent.trim() === at.text && d < bestD) { best = e; bestD = d; } });
+  (best || all[Math.min(at.i, all.length - 1)]).focus({ preventScroll: true });
+}
+
+function padMove(dir) {
+  const here = padHere();
+  if (!here) { padFocusStart(); return; }
+  // A slider: left and right change it.
+  if (here.matches('input[type=range]') && (dir === 'left' || dir === 'right')) {
+    if (dir === 'right') here.stepUp(); else here.stepDown();
+    here.dispatchEvent(new Event('input', { bubbles: true }));
+    here.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  const all = padTargets(padScope()).filter(e => e !== here);
+  const i = padPick(here.getBoundingClientRect(), all.map(e => e.getBoundingClientRect()), dir);
+  if (i < 0) {
+    // Nothing that way: the text it is in scrolls instead.
+    if (dir === 'up' || dir === 'down') padScroll(dir === 'down' ? 160 : -160);
+    return;
+  }
+  let to = all[i];
+  // Into the tabs on the left: the tab shown.
+  const nav = document.getElementById('nav');
+  if (nav.contains(to) && !nav.contains(here) && to.id !== 'nav-' + page && document.getElementById('nav-' + page)) to = document.getElementById('nav-' + page);
+  padFocus(to);
+}
+
+function padActivate() {
+  const here = padHere();
+  if (!here) { padFocusStart(); return; }
+  if (here.tagName === 'SELECT') { padOpenPicker(here); return; }
+  if (here.tagName === 'INPUT' || here.tagName === 'TEXTAREA' || here.tagName === 'PRE') return;
+  here.click();
+}
+
+function padBack() {
+  if (padPicker) { padClosePicker(); return; }
+  if (modal) { closeModal(); return; }
+  if (init && init.setup) return;
+  const here = padHere();
+  const nav = document.getElementById('nav');
+  if (here && !nav.contains(here)) { padFocus(document.getElementById('nav-' + page)); return; }
+  if (page !== 'home') go('home');
+  padFocus(document.getElementById('nav-home'));
+}
+
+function padTab(step) {
+  if (padPicker || modal || (init && init.setup)) return;
+  const list = Object.keys(TABS).filter(p => !TABS[p].expert || expert);
+  const i = list.indexOf(page);
+  go(list[(i + step + list.length) % list.length]);
+  padFocus(document.getElementById('nav-' + page));
+}
+
+// Start: Home, and its Start pressed when it can be (never Stop: a start under way stays).
+function padStart() {
+  if (padPicker || modal || (init && init.setup)) return;
+  if (page !== 'home') go('home');
+  const b = document.getElementById('start');
+  if (!b) return;
+  // A Start that cannot be pressed yet cannot have the focus either: Home's tab has it.
+  padFocus(b.disabled ? document.getElementById('nav-home') : b);
+  if (!b.disabled && !run && !b.classList.contains('stop')) b.click();
+}
+
+function padScroll(by) {
+  let e = padHere() || padScope();
+  for (; e && e !== document.body; e = e.parentElement) {
+    const c = getComputedStyle(e);
+    if (/(auto|scroll)/.test(c.overflowY) && e.scrollHeight > e.clientHeight + 1) break;
+  }
+  if (!e || e === document.body) e = [...padScope().querySelectorAll('.scroll,.outtext,.picklist,.col.right,.changes,.tail,.list')].find(x => x.scrollHeight > x.clientHeight + 1);
+  if (e) e.scrollTop += by;
+}
+
+// A list over the page with a line for each of a <select>'s choices: A takes one, B leaves it.
+function padOpenPicker(select) {
+  padClosePicker();
+  padPicker = { select };
+  const opts = [...select.options];
+  const take = i => {
+    padClosePicker();
+    if (select.selectedIndex !== i) {
+      select.selectedIndex = i;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+  const box = h('div', { class: 'box padpick', role: 'dialog', 'aria-modal': 'true' },
+    h('h2', { class: 'disp', style: 'margin:0;font-size:18px;letter-spacing:.08em' }, select.getAttribute('aria-label') || ''),
+    h('div', { class: 'picklist', role: 'listbox' }, opts.map((o, i) =>
+      h('button', { class: 'pickopt' + (i === select.selectedIndex ? ' on' : ''), role: 'option', 'aria-selected': String(i === select.selectedIndex),
+        disabled: o.disabled, onclick: () => take(i) }, o.textContent))));
+  const shade = h('div', { class: 'modal', id: 'padpick', onclick: e => { if (e.target === shade) padClosePicker(); } }, box);
+  document.body.append(shade);
+  padFocus(box.querySelector('.pickopt.on') || padTargets(box)[0]);
+}
+
+function padClosePicker() {
+  const old = document.getElementById('padpick');
+  if (old) old.remove();
+  if (!padPicker) return;
+  const s = padPicker.select;
+  padPicker = null;
+  // The list's own element, or the one drawn in its place since.
+  padFocus(s.isConnected ? s : (s.id && document.getElementById(s.id)) || null);
+}
+
+// The buttons' names, at the bottom while a controller is in use.
+function padHint() {
+  const el = document.getElementById('padhint');
+  if (!el) return;
+  // The browser lays every pad out by place: the bottom face button presses, the right one goes back
+  // (on a Nintendo pad those are B and A).
+  const names = { xbox: ['A', 'B', 'LB RB', 'Start'], ps: ['✕', '○', 'L1 R1', 'Options'], nin: ['B', 'A', 'L R', '+'] }[padKind];
+  const keys = [[names[0], 'Select'], [names[1], 'Back'], [names[2], 'Tabs'], [names[3], 'Start']];
+  el.replaceChildren(...keys.map(([k, w]) => h('span', null, h('b', null, k), w)));
+}
+
+function padSet(on) {
+  if (padOn === on) return;
+  padOn = on;
+  document.body.classList.toggle('pad', on);
+}
+
+function padDo(a) {
+  if (!padOn) {
+    padSet(true);
+    // The first touch shows where the controller is when there was nothing to show.
+    if (!padHere()) { padFocusStart(); if (a !== 'lb' && a !== 'rb' && a !== 'start' && a !== 'b') return; }
+  }
+  if (PAD_DIRS.includes(a)) padMove(a);
+  else if (a === 'a') padActivate();
+  else if (a === 'b') padBack();
+  else if (a === 'lb') padTab(-1);
+  else if (a === 'rb') padTab(1);
+  else if (a === 'start') padStart();
+}
+
+function padPoll(t) {
+  padLoop = 0;
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  if (!pads.length) return; // gamepadconnected reads them again
+  padLoop = requestAnimationFrame(padPoll);
+  // Only the window in front; back in front, nothing until every button is let go.
+  if (!document.hasFocus()) { padMuted = true; padHeldNow.clear(); return; }
+  const now = padHeld(pads, padHeldNow);
+  if (padMuted) {
+    if (now.size) return;
+    padMuted = false;
+  }
+  for (const a of padStep(padHeldNow, now, t)) padDo(a);
+  // The right stick scrolls.
+  let ry = 0;
+  for (const p of pads) { const v = (p.axes && p.axes[3]) || 0; if (Math.abs(v) > Math.abs(ry)) ry = v; }
+  if (Math.abs(ry) > 0.25) { padSet(true); padScroll(Math.round(ry * 22)); }
+}
+
+window.addEventListener('gamepadconnected', e => {
+  const id = String(e.gamepad.id || '');
+  padKind = /054c|playstation|dualsense|dualshock|wireless controller/i.test(id) ? 'ps' : /057e|nintendo|pro controller|joy-con/i.test(id) ? 'nin' : 'xbox';
+  padHint();
+  if (!padLoop) padLoop = requestAnimationFrame(padPoll);
+});
+// The mouse or a key: the controller's focus is no longer drawn (the keyboard's own still is).
+window.addEventListener('pointermove', e => { if (e.movementX || e.movementY) padSet(false); });
+window.addEventListener('pointerdown', () => padSet(false));
+window.addEventListener('keydown', e => {
+  padSet(false);
+  if (e.key === 'Escape' && padPicker) { e.stopImmediatePropagation(); padClosePicker(); }
+}, true);
+window.addEventListener('wheel', () => padSet(false), { passive: true });
 
 if (view) view.addEventListener('message', e => onMessage(e.data));
 render();

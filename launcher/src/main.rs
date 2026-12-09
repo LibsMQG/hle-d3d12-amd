@@ -441,6 +441,9 @@ mod tests {
         // The choices go inside a <script>: nothing in them may close it.
         assert!(!SPEC.to_ascii_lowercase().contains("</script"));
         assert!(SPEC.trim().starts_with("{\"options\":"));
+        // The controller's pure part, which tests/pad-nav.test.mjs cuts out and runs with node.
+        assert_eq!(PAGE.matches("// PAD-PURE-BEGIN").count(), 1);
+        assert_eq!(PAGE.matches("// PAD-PURE-END").count(), 1);
         // NavigateToString takes at most 2 MB.
         assert!(p.len() < 1_500_000, "the page is {} bytes", p.len());
     }
