@@ -24,6 +24,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+pub mod last_used;
 pub mod mouse;
 mod haptics;
 mod taps;
@@ -292,6 +293,9 @@ static ACTIVITY: PadActivity = PadActivity::new();
 
 /// Both native HID and packet-based backends reach this before any keyboard mapping.
 fn observe_host_pad(slot: usize, pad: &PadState) {
+    if pad.pressed() {
+        last_used::pad_pressed(slot);
+    }
     if ACTIVITY.observe(slot, pad, now()) {
         #[cfg(windows)]
         mouse::on_controller_gesture();
@@ -967,6 +971,9 @@ impl Hub {
             }
             let typed = Instant::now();
             let keys = source.keys();
+            if !keys.is_empty() {
+                last_used::keys_pressed();
+            }
             stats::poll_host(wait, typed.elapsed());
             (pads, keys)
         };
@@ -1789,6 +1796,7 @@ mod host {
 
     fn ps_slot(slot: usize, id: u64) {
         if PS_SLOT_IDS[slot].load(Ordering::Relaxed) != id {
+            super::last_used::pad_kind(slot, id != u64::MAX);
             ACTIVITY.gone(slot);
             PS_SLOT_IDS[slot].store(id, Ordering::Relaxed);
         }

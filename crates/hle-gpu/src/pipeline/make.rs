@@ -310,6 +310,17 @@ impl Pending {
         } else {
             keep_resident
         };
+        // What the recheck did (for testers' logs): a pipeline the earlier rule would have kept,
+        // let go because the pause came while it was being built. A line at the 1st, 2nd, 4th, ...
+        if recheck && keep_resident && !keep_finished && made.is_some() {
+            let n = RECHECK_LET_GO.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::info!(
+                    let_go = n,
+                    "pipelines: guard paused during the build; not kept, as the earlier rule would have (HLE_GUARD_RECHECK=0 to keep them)"
+                );
+            }
+        }
         if made.is_none() || !self.release_if_unasked(keep_finished) {
             if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
@@ -505,6 +516,8 @@ const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 static GUARDED_BUILDS: AtomicU64 = AtomicU64::new(0);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
+/// Guarded pipelines `HLE_GUARD_RECHECK` let go that the earlier rule would have kept.
+static RECHECK_LET_GO: AtomicU64 = AtomicU64::new(0);
 
 fn parse_keep_drawn_pipelines(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
@@ -2021,6 +2034,8 @@ fn progress() {
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
+        // What the panel shows: in our look its words alone (part done and time left), so that it is
+        // drawn anew about a hundred times, not at each pipeline made.
         let mut shown: Option<(u64, u64, bool)> = None;
         // (when, made of the batch then), over the last [`PACE_WINDOW`]:
         // the pace and the time left the panel shows.
@@ -2111,13 +2126,26 @@ fn progress() {
             while pace.front().is_some_and(|(at, _)| now.duration_since(*at) > PACE_WINDOW) {
                 pace.pop_front();
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
+            let rate = pace_of(pace.front().copied(), now, made);
+            // (Ours: keyed by the words shown; the classic panel by the count.)
+            let key = if wait_card::on() {
+                let (words, _) = wait_card::words(made, of, loading_cache, rate);
+                let h = words.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
+                (h, 0, loading_cache)
+            } else {
+                (made, of, loading_cache)
+            };
+            if (hold || of >= SHOWN_FROM) && shown != Some(key) {
                 if shown.is_none() {
                     tracing::info!(made, of, hold, "pipelines: the progress panel shown at the top of the picture");
                 }
-                shown = Some((made, of, loading_cache));
-                let rate = pace_of(pace.front().copied(), now, made);
-                crate::overlay::show_at_top(progress_panel(made, of, loading_cache, rate));
+                shown = Some(key);
+                let panel = if wait_card::on() {
+                    wait_card::panel(made, of, loading_cache, rate)
+                } else {
+                    progress_panel(made, of, loading_cache, rate)
+                };
+                crate::overlay::show_at_top(panel);
             }
         }
     });
@@ -2179,6 +2207,65 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) ->
         ],
     }
     .fit(COLUMNS)
+}
+
+/// The wait for the pipelines in our look: what is being done in plain words ("Preparing the
+/// graphics for this PC · first start only"), the part done and the time left, a bar in our
+/// accent (ice while loading what was prepared before). `HLE_UI=classic` shows the panel as before.
+mod wait_card {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+
+    const COLUMNS: u16 = 54;
+    const BRACE: [u8; 3] = [0xFF, 0x7A, 0x2F];
+    const GHIACCIO: [u8; 3] = [0x6C, 0xC4, 0xE8];
+
+    static SWITCH: AtomicU8 = AtomicU8::new(0);
+
+    pub(super) fn on() -> bool {
+        match SWITCH.load(Relaxed) {
+            1 => false,
+            2 => true,
+            _ => {
+                let on = !std::env::var("HLE_UI").unwrap_or_default().trim().eq_ignore_ascii_case("classic");
+                SWITCH.store(if on { 2 } else { 1 }, Relaxed);
+                on
+            }
+        }
+    }
+
+    /// The line on the right ("42 %  ·  ~6 min") and the title.
+    pub(super) fn words(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) -> (String, &'static str) {
+        let key = if loading_cache { "overlay.wait.loading" } else { "overlay.wait.first_start" };
+        let part = (made * 100).checked_div(of).unwrap_or(100);
+        let mut count = format!("{part} %");
+        if let Some(rate) = rate.filter(|r| *r >= 0.5) {
+            count.push_str(&format!("  ·  {}", super::time_left(of.saturating_sub(made), rate)));
+        }
+        (count, hle_core::i18n::text(key))
+    }
+
+    pub(super) fn panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) -> Panel {
+        let (count, title) = words(made, of, loading_cache, rate);
+        let count_w = hle_core::i18n::display_width(&count) as u16;
+        let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
+        let colour = if loading_cache { GHIACCIO } else { BRACE };
+        Panel {
+            columns: COLUMNS,
+            rows: vec![
+                Row {
+                    band: Band::Plain,
+                    spans: vec![
+                        Span { column: 0, text: title.into(), tone: Tone::Text },
+                        Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Rgb(colour) },
+                    ],
+                },
+                Row { band: Band::Meter { parts: vec![(filled, colour)], mark: None, thick: 3 }, spans: Vec::new() },
+            ],
+        }
+        .fit(COLUMNS)
+    }
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.

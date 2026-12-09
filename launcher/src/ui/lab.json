@@ -1,0 +1,1087 @@
+[
+ {
+  "key": "desired_fps",
+  "label": "Desired frame rate",
+  "about": "A frame rate the title keeps beside the cap; no reader of it was found.",
+  "group": "Quality",
+  "values": [
+   "30",
+   "40",
+   "60"
+  ],
+  "live": true
+ },
+ {
+  "key": "directional_shadow_quality",
+  "label": "Sun shadow quality",
+  "about": "Quality of the sun's shadows.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "global_illumination_quality",
+  "label": "Global illumination quality",
+  "about": "Quality of the global illumination.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "graphics_quality_preset",
+  "label": "Graphics quality preset",
+  "about": "The title's graphics preset number; no reader of it was found.",
+  "group": "Quality",
+  "values": [
+   "0",
+   "1",
+   "2",
+   "3"
+  ],
+  "live": true
+ },
+ {
+  "key": "lighting_quality",
+  "label": "Lighting quality",
+  "about": "Quality of the lighting.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "local_shadow_quality",
+  "label": "Local shadow quality",
+  "about": "Quality of the shadows of local lights.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "mirror_quality",
+  "label": "Mirror quality",
+  "about": "Quality of mirror reflections.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "particle_quality",
+  "label": "Particle quality",
+  "about": "Quality of particles.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "reflection_quality",
+  "label": "Reflection quality",
+  "about": "Quality of reflections.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "subsurface_scatter_quality",
+  "label": "Subsurface scattering",
+  "about": "Quality of subsurface scattering (skin and the like).",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "tessellation",
+  "label": "Tessellation",
+  "about": "Tessellation level.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_quality",
+  "label": "Texture quality",
+  "about": "Texture quality; no reader of it was found.",
+  "group": "Textures and distance",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "volumetrics_quality",
+  "label": "Volumetrics quality",
+  "about": "Quality of volumetric effects (fog, light shafts).",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_quality",
+  "label": "Water quality",
+  "about": "Quality of water.",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "async_compute_enabled",
+  "label": "Asynchronous compute",
+  "about": "Lets the title run work on its asynchronous compute queue.",
+  "group": "Quality",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "alpha_transmission",
+  "label": "Light through thin surfaces",
+  "about": "Quality of light through thin surfaces (leaves, cloth).",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "bvh_quality",
+  "label": "Ray-tracing structure quality",
+  "about": "Quality of the ray-tracing structures.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "damage_models_enabled",
+  "label": "Damage models",
+  "about": "Damage models of vehicles and objects.",
+  "group": "Quality",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "decal_quality",
+  "label": "Decal quality",
+  "about": "Quality of decals.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "decoration_texture_shift",
+  "label": "Decoration texture shift",
+  "about": "Resolution of decoration textures, as a power-of-two shift down.",
+  "group": "Textures and distance",
+  "values": [
+   "0",
+   "1",
+   "2",
+   "3"
+  ],
+  "live": true
+ },
+ {
+  "key": "deepsurface_quality",
+  "label": "Deep surface quality",
+  "about": "Quality of deep surfaces (snow, mud, sand that deforms).",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "directional_screen_space_shadow_quality",
+  "label": "Sun screen-space shadows",
+  "about": "Quality of the sun's screen-space shadows.",
+  "group": "Shadows",
+  "values": [
+   "0",
+   "1",
+   "2",
+   "3"
+  ],
+  "live": true
+ },
+ {
+  "key": "fur_display_quality",
+  "label": "Fur display quality",
+  "about": "Quality of fur.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "grass_lod",
+  "label": "Grass detail distance",
+  "about": "Distance scale of grass detail.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "hair_gpu_memory_budget",
+  "label": "Hair memory budget",
+  "about": "Memory budget of hair on the card.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "hair_simulation_quality",
+  "label": "Hair simulation quality",
+  "about": "Quality of the hair simulation.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "object_detail_distance",
+  "label": "Object detail distance",
+  "about": "Distance scale of object detail.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_all",
+  "label": "Texture distance, all",
+  "about": "Texture detail distance scale, all textures.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_high_mat",
+  "label": "Texture distance, high mat.",
+  "about": "Texture detail distance scale, high-detail materials.",
+  "group": "Textures and distance",
+  "values": [
+   "0.0625",
+   "0.125",
+   "0.1875",
+   "0.25",
+   "0.375",
+   "0.5",
+   "1"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_medium_mat",
+  "label": "Texture distance, medium mat.",
+  "about": "Texture detail distance scale, medium-detail materials.",
+  "group": "Textures and distance",
+  "values": [
+   "0.125",
+   "0.25",
+   "0.375",
+   "0.5",
+   "0.75",
+   "1",
+   "2"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_low_mat",
+  "label": "Texture distance, low mat.",
+  "about": "Texture detail distance scale, low-detail materials.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_buildings",
+  "label": "Texture distance, buildings",
+  "about": "Texture detail distance scale, buildings.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_objects",
+  "label": "Texture distance, objects",
+  "about": "Texture detail distance scale, objects.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_hd_models",
+  "label": "Texture distance, HD models",
+  "about": "Texture detail distance scale, high-detail models.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_lone_hd",
+  "label": "Texture distance, lone HD",
+  "about": "Texture detail distance scale, high-detail models without a parent.",
+  "group": "Textures and distance",
+  "values": [
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.5",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_distant",
+  "label": "Texture distance, distant",
+  "about": "Texture detail distance scale, distant models.",
+  "group": "Textures and distance",
+  "values": [
+   "0.5",
+   "1",
+   "1.5",
+   "2",
+   "3",
+   "4",
+   "8"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_far_1",
+  "label": "Texture distance, far 1",
+  "about": "Texture detail distance scale, far models, level 1.",
+  "group": "Textures and distance",
+  "values": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "6",
+   "8",
+   "16"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_far_2",
+  "label": "Texture distance, far 2",
+  "about": "Texture detail distance scale, far models, level 2.",
+  "group": "Textures and distance",
+  "values": [
+   "2",
+   "4",
+   "6",
+   "8",
+   "12",
+   "16",
+   "32"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_far_3",
+  "label": "Texture distance, far 3",
+  "about": "Texture detail distance scale, far models, level 3.",
+  "group": "Textures and distance",
+  "values": [
+   "4",
+   "8",
+   "12",
+   "16",
+   "24",
+   "32",
+   "64"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_distance_far_4",
+  "label": "Texture distance, far 4",
+  "about": "Texture detail distance scale, far models, level 4.",
+  "group": "Textures and distance",
+  "values": [
+   "8",
+   "16",
+   "24",
+   "32",
+   "48",
+   "64",
+   "128"
+  ],
+  "live": true
+ },
+ {
+  "key": "small_cull_threshold",
+  "label": "Small object cull size",
+  "about": "Size under which small objects are not drawn.",
+  "group": "Textures and distance",
+  "values": [
+   "0",
+   "0.5",
+   "1",
+   "2",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_upgrades_a_frame",
+  "label": "Texture upgrades a frame",
+  "about": "Texture detail upgrades the streamer makes a frame at most.",
+  "group": "Textures and distance",
+  "values": [
+   "1",
+   "2",
+   "5",
+   "10",
+   "20",
+   "40"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_streaming_quality",
+  "label": "Texture streaming quality",
+  "about": "Quality of texture streaming.",
+  "group": "Textures and distance",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "lens_flares_screen_res_div_exponent",
+  "label": "Lens flare resolution shift",
+  "about": "Resolution of lens flares, as a power-of-two division of the screen.",
+  "group": "Quality",
+  "values": [
+   "0",
+   "1",
+   "2",
+   "3",
+   "4"
+  ],
+  "live": true
+ },
+ {
+  "key": "people_texture_limit",
+  "label": "People texture limit",
+  "about": "Highest texture quality of people.",
+  "group": "Textures and distance",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "people_props_texture_limit",
+  "label": "People props texture limit",
+  "about": "Highest texture quality of people's props.",
+  "group": "Textures and distance",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "pom_quality",
+  "label": "Parallax occlusion quality",
+  "about": "Quality of parallax occlusion mapping.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "rt_directional_shadows",
+  "label": "Ray-traced sun shadows",
+  "about": "Ray-traced shadows of the sun.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "rt_local_shadows",
+  "label": "Ray-traced local shadows",
+  "about": "Ray-traced shadows of local lights.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "rt_lod_light_shadows",
+  "label": "Ray-traced distant lights",
+  "about": "Ray-traced shadows of distant lights.",
+  "group": "Shadows",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "rt_dynamic_shadows",
+  "label": "Ray-traced moving shadows",
+  "about": "Ray-traced shadows of moving objects.",
+  "group": "Shadows",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "shadow_alpha_shadow_quality",
+  "label": "See-through shadow quality",
+  "about": "Quality of shadows of see-through surfaces.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "shadow_alpha_tinted_shadows",
+  "label": "Tinted see-through shadows",
+  "about": "Tinted shadows of see-through surfaces.",
+  "group": "Shadows",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "shadow_grass_shadows",
+  "label": "Grass shadows",
+  "about": "Quality of grass shadows.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "shadow_long_shadows",
+  "label": "Long shadows",
+  "about": "Long shadows.",
+  "group": "Shadows",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "shadow_particle_shadows",
+  "label": "Particle shadows",
+  "about": "Shadows of particles.",
+  "group": "Shadows",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "shadow_soft_shadows",
+  "label": "Soft shadows",
+  "about": "Soft shadows.",
+  "group": "Shadows",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "sharpen_intensity",
+  "label": "Sharpening strength (adv.)",
+  "about": "A second sharpening strength, of the advanced part; no reader of it was found.",
+  "group": "Quality",
+  "values": [
+   "0",
+   "0.25",
+   "0.5",
+   "0.75",
+   "1",
+   "1.25",
+   "1.5",
+   "2"
+  ],
+  "live": true
+ },
+ {
+  "key": "ssro_sample_count",
+  "label": "Screen-space samples",
+  "about": "Samples of the screen-space reflection and occlusion.",
+  "group": "Quality",
+  "values": [
+   "1",
+   "2",
+   "4",
+   "8"
+  ],
+  "live": true
+ },
+ {
+  "key": "transfer_queues_enabled",
+  "label": "Transfer queues",
+  "about": "Lets the title use its transfer queues.",
+  "group": "Quality",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "tree_quality",
+  "label": "Tree quality",
+  "about": "Quality of trees.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "tree_tessellation_enabled",
+  "label": "Tree tessellation",
+  "about": "Tessellation of trees.",
+  "group": "Quality",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "imposter_quality",
+  "label": "Imposter quality",
+  "about": "Quality of imposters (flat stand-ins for distant objects).",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "vehicle_lod_bias",
+  "label": "Vehicle detail bias",
+  "about": "Detail bias of vehicles.",
+  "group": "Textures and distance",
+  "values": [
+   "-1",
+   "-0.5",
+   "0",
+   "0.5",
+   "1"
+  ],
+  "live": true
+ },
+ {
+  "key": "vehicle_texture_limit",
+  "label": "Vehicle texture limit",
+  "about": "Highest texture quality of vehicles.",
+  "group": "Textures and distance",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "vehicle_hd_count",
+  "label": "High-detail vehicles",
+  "about": "Vehicles in high detail at once.",
+  "group": "Quality",
+  "values": [
+   "0",
+   "1",
+   "2",
+   "3",
+   "4",
+   "6",
+   "8"
+  ],
+  "live": true
+ },
+ {
+  "key": "volumetrics_lighting_quality",
+  "label": "Volumetric lighting quality",
+  "about": "Quality of the lighting of volumetric effects.",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "volumetrics_raymarch_resolution_unclamped",
+  "label": "Volumetric full resolution",
+  "about": "Ray marching of volumetric effects at an unclamped resolution.",
+  "group": "Water and air",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_lighting_quality",
+  "label": "Water lighting quality",
+  "about": "Quality of the lighting of water.",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_reflection_res_x",
+  "label": "Water reflection width",
+  "about": "Width of the water reflection.",
+  "group": "Water and air",
+  "values": [
+   "256",
+   "512",
+   "1024",
+   "2048"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_reflection_res_y",
+  "label": "Water reflection height",
+  "about": "Height of the water reflection.",
+  "group": "Water and air",
+  "values": [
+   "128",
+   "256",
+   "512",
+   "1024"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_reflection_ssr",
+  "label": "Water screen-space reflection",
+  "about": "Screen-space reflections on water.",
+  "group": "Water and air",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_simulation_quality",
+  "label": "Water simulation quality",
+  "about": "Quality of the water simulation.",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_surface_wave_sim_quality",
+  "label": "Water wave simulation",
+  "about": "Quality of the water surface wave simulation.",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "water_tessellation_quality",
+  "label": "Water tessellation",
+  "about": "Tessellation of water.",
+  "group": "Water and air",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "weapon_texture_limit",
+  "label": "Weapon texture limit",
+  "about": "Highest texture quality of weapons.",
+  "group": "Textures and distance",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "world_height_shadow_quality",
+  "label": "Height-map shadow quality",
+  "about": "Quality of the world height-map shadows.",
+  "group": "Shadows",
+  "values": [
+   "0",
+   "1",
+   "2",
+   "3"
+  ],
+  "live": true
+ },
+ {
+  "key": "map_msaa",
+  "label": "Map multisampling",
+  "about": "Multisampling of the map.",
+  "group": "Quality",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "vrs_enabled",
+  "label": "Variable-rate shading",
+  "about": "Variable-rate shading.",
+  "group": "Quality",
+  "values": [
+   "off",
+   "on"
+  ],
+  "live": true
+ },
+ {
+  "key": "timecycle_quality",
+  "label": "Time-of-day quality",
+  "about": "Quality of the time-of-day effects.",
+  "group": "Quality",
+  "values": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "live": true
+ },
+ {
+  "key": "texture_level_bias",
+  "label": "Texture level bias",
+  "about": "Texture level bias added by hand (below 0 sharper, above 0 blurrier).",
+  "group": "Textures and distance",
+  "values": [
+   "-2",
+   "-1",
+   "-0.5",
+   "0",
+   "0.5",
+   "1"
+  ],
+  "live": true
+ }
+]

@@ -25,6 +25,7 @@
     "HdrPaperWhite": "Quanto sono luminosi menu e HUD in HDR, in nit.",
     "HudPlacement": "Sperimentale, solo ultrawide: il radar nell'area 16:9 al centro o ai bordi dello schermo.",
     "HudScale": "Sperimentale, solo ultrawide: la dimensione del radar, ancorato in basso a sinistra.",
+    "KeyboardDriving": "Guidare con W/S per acceleratore e freno. In gioco: l'auto risponde a W e S. Se controls.ini ha già una scelta, vale quella.",
     "Language": "La lingua dei pannelli del motore: il menu F10, i pannelli e i messaggi.",
     "LauncherLanguage": "La lingua di questa finestra.",
     "LogFile": "Tiene l'uscita di ogni partenza in %LOCALAPPDATA%\\hle\\logs, un file per partenza: quello da mandare quando segnali un problema.",
@@ -36,11 +37,12 @@
     "Output": "La risoluzione a cui il gioco disegna immagine e menu, al posto dei suoi 3840x2160.",
     "PipelineThreads": "Quanti thread del processore preparano gli shader del gioco mentre aspetta al suo menu.",
     "Preset": "Lascia che il motore scelga le impostazioni per scheda video, RAM e processore di questo PC a ogni partenza.",
-    "Prompts": "Quali icone dei tasti mostra il gioco, scelte alla partenza.",
+    "Prompts": "Quali icone dei tasti mostra il gioco. Automatico: seguono quello che usi (tastiera e mouse, pad PlayStation, pad Xbox o altro pad = Xbox).",
     "Sharpening": "Rende più nitida l'immagine ingrandita con la nitidezza di FSR; niente con l'upscaler del gioco.",
     "SkipMovies": "Salta i loghi e i video iniziali alla partenza.",
     "Stretch": "Come l'immagine riempie una finestra non 16:9: nella sua forma con bande nere, o allargata a riempirla.",
     "TextureDetail": "Texture di uno o due livelli più grossolane a ogni distanza, per una scheda video la cui memoria si riempie.",
+    "VehicleCamera": "In auto, la camera torna dietro dopo che la giri: sempre, dopo una breve pausa, o resta dove la metti. Se controls.ini ha già una scelta, vale quella.",
     "Window": "Se il gioco riempie lo schermo senza bordi o si apre in una finestra; Alt+Invio cambia in gioco."
   },
   "exact": {
@@ -143,7 +145,8 @@
     "Shows the System and Diagnostics tabs (for testing and troubleshooting)": "Mostra le schede Sistema e Diagnostica (per prove e problemi)",
     "Continue": "Continua",
     "Not built: target\\release\\hle.exe is missing.": "Non compilato: manca target\\release\\hle.exe.",
-    "Not built: hle.exe is missing from this copy.": "Non compilato: in questa copia manca hle.exe."
+    "Not built: hle.exe is missing from this copy.": "Non compilato: in questa copia manca hle.exe.",
+    "Testing": "Test", "Make the log pack": "Prepara il pacchetto log", "The last game's run log, frame times and report in one zip on the Desktop, to send to the developers yourself. Cleaned first: no user or PC name, no folders of yours, no addresses; never your saves.": "Il log dell'ultima partita, i tempi dei frame e il resoconto in un solo zip sul Desktop, da mandare tu agli sviluppatori. Prima vengono puliti: niente nome utente o del PC, niente tue cartelle, niente indirizzi; mai i salvataggi.", "Packing…": "Preparo il pacchetto…", "No start of the game to pack yet.": "Ancora nessuna partita da mettere nel pacchetto."
   },
   "patterns": [
     ["^Match this screen \\((.*)\\)$", "Come questo schermo ($1)"],
@@ -175,6 +178,7 @@
     ["^Frame generation needs AMD FSR on: with Upscaling off it stays off\\.$", "La generazione di fotogrammi vuole AMD FSR acceso: con l'upscaling spento resta spenta."],
     ["^The backup before the start did not work \\((.*)\\); the game starts anyway\\.$", "Il backup prima della partenza non è riuscito ($1); il gioco parte lo stesso."],
     ["^(\\d+) min (\\d+) s$", "$1 min $2 s"],
-    ["^about (.*) left$", "circa $1 rimasti"]
+    ["^about (.*) left$", "circa $1 rimasti"],
+    ["^Ready on the Desktop: (.*) \\((\\d+) KB\\)\\.$", "Pronto sul Desktop: $1 ($2 KB)."]
   ]
 }

@@ -23,6 +23,8 @@ use crate::modules::gameinput::mouse;
 use super::State;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
+pub(super) mod compact;
+
 /// Where the cursor is in the new look.
 #[derive(Default)]
 pub(super) struct Place {
@@ -36,6 +38,8 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
+    /// The compact menu's level: 0 the sections, 1 a section's rows.
+    pub(super) level: u8,
 }
 
 /// A row of a tab: an option (an index into the state's) or the menu's style.
@@ -154,6 +158,9 @@ fn untested_tab(key: &str) -> usize {
 
 /// The tabs with the options there are, every option in one of them.
 fn tabs(s: &State) -> Vec<Tab> {
+    if compact::on() {
+        return compact::tabs(s);
+    }
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
     let mut placed = vec![false; s.opts.len()];
     let mut tabs: Vec<Tab> = LAYOUT
@@ -298,6 +305,9 @@ fn set_to(s: &mut State, item: Item, to: usize) {
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
+    if compact::on() && compact::act(s, act) {
+        return;
+    }
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -994,6 +1004,9 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 /// Shows the menu as it stands in the new look, from the next present on.
 /// False if it cannot be (the caller shows the classic panel).
 pub(super) fn show(s: &State) -> bool {
+    if compact::on() {
+        return compact::show(s);
+    }
     if s.opts.is_empty() {
         return false;
     }

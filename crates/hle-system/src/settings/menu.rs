@@ -543,6 +543,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.look.choosing = None;
+    s.menu.look.level = 0;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -572,7 +573,7 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
-    if !classic(s) {
+    if !classic(s) || super::look::compact::on() {
         super::look::act_on(s, act);
         return;
     }
@@ -1245,7 +1246,7 @@ fn show_controls(s: &State) {
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &State) {
-    if !classic(s) && super::look::show(s) {
+    if (!classic(s) || super::look::compact::on()) && super::look::show(s) {
         return;
     }
     show_classic(s);

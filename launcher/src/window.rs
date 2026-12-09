@@ -785,9 +785,124 @@ fn on_message(text: &str) {
         "preload" => start(true),
         "stop" => stop(),
         "open" => open(rest.trim()),
+        "labGet" => send(lab_state(None)),
+        "labSet" => {
+            let (key, value) = rest.split_once('\n').unwrap_or((rest, ""));
+            send(lab_state(Some(lab_set(key.trim(), value.trim()))));
+        }
         "shown" => photograph(rest),
+        // Game > Testing > Make the log pack (logpack.rs): the last start's files, cleaned, in a zip on
+        // the Desktop for the tester to send by hand. Not while the game runs, nor for a photograph.
+        "logPack" if args().shot.is_none() => log_pack(),
         _ => {}
     }
+}
+
+/// Makes the log pack on its own thread, tells the page, and shows the zip in Explorer.
+fn log_pack() {
+    if lock(&RUN).pid != 0 {
+        return send(error("Not while the game runs: quit it first."));
+    }
+    let Some(log) = lock(&RUN).log.clone().or_else(|| newest_log(&paths().logs)) else {
+        return send(r#"{"kind":"logPack","ok":false,"text":"No start of the game to pack yet."}"#.to_string());
+    };
+    let to = desktop().filter(|d| d.is_dir()).unwrap_or_else(|| paths().logs.clone());
+    let (scrub, about) = (log_scrub(), log_about());
+    thread::spawn(move || {
+        match crate::logpack::make(&to, &paths().logs, &log, &scrub, &about) {
+            Ok((zip, bytes)) => {
+                send(format!(r#"{{"kind":"logPack","ok":true,"path":{},"kb":{}}}"#, json_path(&zip), bytes.div_ceil(1024)));
+                let _ = Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{}\"", zip.display()))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+            Err(text) => send(format!(r#"{{"kind":"logPack","ok":false,"text":{}}}"#, json_str(&text))),
+        }
+    });
+}
+
+/// What is taken out of a log before it is packed: this PC's folders and names (logpack.rs).
+fn log_scrub() -> crate::logpack::Scrub {
+    let settings = fs::read_to_string(&paths().settings).unwrap_or_default();
+    let game = crate::setting(&settings, "Exe").map(PathBuf::from).and_then(|e| e.parent().map(Path::to_path_buf));
+    crate::logpack::Scrub::here(paths().repo.as_deref(), game.as_deref())
+}
+
+/// The note packed with the logs, with the Lab settings the game has now (lab.rs): a tester's
+/// choice goes with what it did.
+fn log_about() -> String {
+    let lab = match game_settings_file() {
+        Ok(f) => {
+            let changed = crate::lab::changed(&fs::read_to_string(f).unwrap_or_default());
+            if changed.is_empty() { "none".to_owned() } else { changed.join("; ") }
+        }
+        Err(_) => "no settings file yet".to_owned(),
+    };
+    format!(
+        "hle-launcher {} ({COMMIT})\r\nMade by Game > Testing > Make the log pack, cleaned on the tester's PC.\r\nLab: {lab}\r\n",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// The game's own settings file (`<data>\<title>\settings.ini`, beside its saves) for the
+/// choices as they stand, or why there is none yet.
+fn game_settings_file() -> std::result::Result<PathBuf, String> {
+    let p = paths();
+    let settings = crate::read_choices(&p.settings, p.settings_given)?;
+    let mut more = choice(&settings, "More");
+    let dir = choice(&settings, "DataDir");
+    if !dir.is_empty() {
+        more = format!("{more};HLE_DATA_DIR={dir}");
+    }
+    let (data, _) = crate::saves::data_dir(&more, config_file(&choice(&settings, "Config")).as_deref(), &local_dir());
+    match title_in(&data) {
+        Some(title) => Ok(data.join(title).join("settings.ini")),
+        None => Err(format!(
+            "No game folder in {} yet: the game makes its settings file at its first start. Start it once, then come back.",
+            data.display()
+        )),
+    }
+}
+
+/// The Lab as it stands, for the page: the file, its values, whether the game runs (then nothing
+/// is changed), and how the last change went.
+fn lab_state(said: Option<std::result::Result<String, String>>) -> String {
+    let running = lock(&RUN).pid != 0;
+    let (file, values, why) = match game_settings_file() {
+        Ok(f) => {
+            let text = fs::read_to_string(&f).unwrap_or_default();
+            let v = crate::lab::values(&text)
+                .into_iter()
+                .map(|(k, v)| format!("{}:{}", json_str(&k), json_str(&v)))
+                .collect::<Vec<_>>()
+                .join(",");
+            (json_path(&f), v, "null".to_owned())
+        }
+        Err(e) => ("null".to_owned(), String::new(), json_str(&e)),
+    };
+    let said = match said {
+        Some(Ok(t)) => format!(r#"{{"text":{},"level":"ok"}}"#, json_str(&t)),
+        Some(Err(t)) => format!(r#"{{"text":{},"level":"bad"}}"#, json_str(&t)),
+        None => "null".to_owned(),
+    };
+    format!(r#"{{"kind":"lab","file":{file},"values":{{{values}}},"why":{why},"running":{running},"said":{said}}}"#)
+}
+
+/// Sets one Lab setting in the game's settings file, with the game closed.
+fn lab_set(key: &str, value: &str) -> std::result::Result<String, String> {
+    if lock(&RUN).pid != 0 {
+        return Err("The game is running: close it first (it keeps its own copy of the settings).".to_owned());
+    }
+    if !crate::lab::allowed(key, value) {
+        return Err(format!("{key} does not take {value}."));
+    }
+    let file = game_settings_file()?;
+    let text = fs::read_to_string(&file).unwrap_or_default();
+    write_whole(&file, &crate::lab::set(&text, key, value)).map_err(|e| format!("{} not written: {e}", file.display()))?;
+    Ok(if value == "default" { format!("{key}: back to the game's own") } else { format!("{key} = {value}: from the next start") })
 }
 
 /// Written whole: a new file renamed over the old one, as `launcher.ps1` does.
@@ -1929,7 +2044,11 @@ fn start(preload: bool) {
     if let Some(old) = run.temp_log.take() {
         let _ = fs::remove_file(old);
     }
-    let settings = fs::read_to_string(&p.settings).unwrap_or_default();
+    // A choices file that cannot be read starts nothing (never the defaults in its place).
+    let settings = match crate::read_choices(&p.settings, p.settings_given) {
+        Ok(text) => text,
+        Err(why) => return send(error(&why)),
+    };
     if !preload && let Some(why) = auto_backup(&settings) {
         send(error(&why));
     }
@@ -2033,9 +2152,26 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
     }
     let tail = read_tail(log, 10);
     lock(&RUN).pid = 0;
+    let seconds = began.elapsed().as_secs();
+    // How the game went, beside the log and on Home (not after a preload: no game was played).
+    let report = if preload {
+        "null".to_owned()
+    } else {
+        match crate::report::read(log) {
+            Some(mut r) => {
+                // The Lab settings it ended with: they go with the report, and with the logs sent.
+                if let Ok(file) = game_settings_file() {
+                    r.lab = crate::lab::changed(&fs::read_to_string(file).unwrap_or_default());
+                }
+                let file = crate::report::path_beside(log);
+                let _ = fs::write(&file, crate::report::markdown(&r, log, seconds, code));
+                crate::report::json(&r, &file)
+            }
+            None => "null".to_owned(),
+        }
+    };
     send(format!(
-        r#"{{"kind":"ended","preload":{preload},"code":{code},"seconds":{},"log":{},"tail":{}}}"#,
-        began.elapsed().as_secs(),
+        r#"{{"kind":"ended","preload":{preload},"code":{code},"seconds":{seconds},"log":{},"tail":{},"report":{report}}}"#,
         json_path(log),
         json_lines(&tail)
     ));
@@ -2194,11 +2330,12 @@ fn stop() {
 }
 
 /// Opens one of the places the window knows (only those): the last log, the logs folder, the
-/// settings file, the repository folder, the cache folder.
+/// settings file, the repository folder, the cache folder, the last game's report.
 fn open(what: &str) {
     let p = paths();
     let target = match what {
         "log" => lock(&RUN).log.clone(),
+        "report" => lock(&RUN).log.as_deref().map(crate::report::path_beside),
         "logs" => {
             let _ = fs::create_dir_all(&p.logs);
             Some(p.logs.clone())

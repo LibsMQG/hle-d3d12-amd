@@ -51,6 +51,8 @@
 # or the in-game menu's (F10), which keeps its choices in the saves folder. Nothing is downloaded but AMD's
 # DLLs, and only when asked (Get AMD's DLLs on the window's Files tab).
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
+# CmdletBinding: a word not known (a path cut at a space, unquoted) is an error, not dropped.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Settings = '',
     [switch]$Run,
@@ -88,7 +90,13 @@ $self = $PSCommandPath
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $play = Join-Path $PSScriptRoot 'play.ps1'
 $kept = Join-Path $env:LOCALAPPDATA 'hle'
-if (-not $Settings) { $Settings = Join-Path $kept 'launcher.ini' }
+$keptChoices = Join-Path $kept 'launcher.ini'
+if (-not $Settings) { $Settings = $keptChoices }
+# A choices file given must be there: its choices are never replaced by the defaults without a word.
+# Only the kept launcher.ini may be missing (before the first change the defaults are the choices).
+if ($Settings -ne $keptChoices -and -not (Test-Path -LiteralPath $Settings -PathType Leaf)) {
+    throw "The choices file given with -Settings is not there: $Settings. Nothing was started with the default choices in its place. Check the path; one with spaces must be in quotes (-Settings `"D:\My folder\run.ini`")."
+}
 $logs = Join-Path $kept 'logs'
 $pcInfo = $null
 $exeFound = $null
@@ -140,6 +148,9 @@ $options = [ordered]@{
     MouseInvertY    = @(@('off', 'Off'), @('on', 'Inverted'))
     DsTriggers      = @(@('auto', 'Automatic (with a PlayStation pad)'), @('on', 'On'), @('off', 'Off'))
     DsHaptics       = @(@('auto', 'Automatic (with a PlayStation pad)'), @('on', 'On'), @('off', 'Off'))
+    # Rows that left the F10 menu (they take effect at the start).
+    VehicleCamera   = @(@('auto', 'Automatic (controls.ini, else always)'), @('on', 'Always back behind'), @('pc', 'After a short pause'), @('off', 'Stays where you turn it'))
+    KeyboardDriving = @(@('auto', 'Automatic (controls.ini, else by profile)'), @('on', 'On'), @('off', 'Off'))
     # The window's own: its language, and a backup of the saves before each start (the last 5 kept).
     LauncherLanguage = @(@('en', 'English'), @('it', 'Italiano'))
     AutoBackup      = @(@('on', 'On (keeps the last 5)'), @('off', 'Off'))
@@ -181,7 +192,7 @@ $help = @{
     AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu."
     SkipMovies      = 'Skips the logo and intro videos at the start (HLE_SKIP_BINK). Skip all videos also stops the looping menu backgrounds, which then stay dark. Recommended: Skip the intro videos.'
     Controls        = "What you play with (HLE_CONTROLS). Controller: the gamepad only, the mouse is left free. Mouse and keyboard: the PC controls all the time (keys in controls.ini). Automatic: the F10 menu's choice, else mouse and keyboard until a gamepad is used. When set here, it wins over the F10 menu."
-    Prompts         = "Which button icons the game shows on screen (HLE_PROMPTS), chosen at the start. Automatic: the F10 menu's choice, else keyboard keys with mouse and keyboard, PlayStation symbols with a DualSense or DualShock 4, otherwise Xbox. When set here, it wins over the F10 menu."
+    Prompts         = "Which button icons the game shows on screen (HLE_PROMPTS). Automatic: the F10 menu's choice, else they follow what you use: keyboard keys when you type or move the mouse, PlayStation symbols when you press a DualSense or DualShock 4, Xbox ones for an Xbox or any other pad; they change at the next screen that shows icons (HLE_PROMPTS_LIVE=0 in More: chosen once at the start). When set here, it wins over the F10 menu."
     Language        = "The language of the engine's own overlay: the F10 menu, the panels and the messages (HLE_LANGUAGE). Same as Windows: Italian on an Italian Windows, else English. Also a row of the F10 menu."
     GameLanguage    = "The language of the game's own text, menus and subtitles (HLE_GAME_LANGUAGE). The voices stay in the original English. Same as Windows: Italian on an Italian Windows. Takes effect at the next start."
     Mods            = 'Loads the .dll and .asi files from the mods folder beside hle.exe (HLE_NO_MODS turns them off). Turn mods off to rule them out when something goes wrong.'
@@ -203,6 +214,8 @@ $help = @{
     MouseInvertY    = 'Moving the mouse up looks down (HLE_MOUSE_INVERT_Y).'
     DsTriggers      = "A PlayStation pad's adaptive triggers, as the game uses them on PS5: resistance, the throttle notch (HLE_DS_TRIGGERS). Automatic turns them on when one is connected; also in F10."
     DsHaptics       = "A PlayStation pad's HD vibration, from the game's own vibration sounds, over USB (HLE_DS_HAPTICS). Automatic turns it on when one is connected; also in F10."
+    VehicleCamera   = "In a car, the camera turning back behind it after you move it (HLE_VEHICLE_AUTO_CENTER). In game: drive and turn the camera; it comes back always, after a short pause, or stays. controls.ini's own choice wins when it has one."
+    KeyboardDriving = "Driving with W/S for throttle and brake in cars, boats and bikes (HLE_KEYBOARD_DRIVING). In game: the car answers W and S. controls.ini's own choice wins when it has one."
     LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
     AutoBackup      = "Before each Start, a copy of the saves in use goes to the backups (%LOCALAPPDATA%\hle\save-backups, its name ends in -auto); the last 5 are kept, the ones you make with Back up now are never removed."
     DataDir         = "The folder the game keeps its saves and settings in (HLE_DATA_DIR). Empty: the one found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
@@ -1045,6 +1058,8 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.MouseInvertY -eq 'on') { $more.HLE_MOUSE_INVERT_Y = '1' }
     if ($S.DsTriggers -ne 'auto') { $more.HLE_DS_TRIGGERS = $(if ($S.DsTriggers -eq 'on') { '1' } else { '0' }) }
     if ($S.DsHaptics -ne 'auto') { $more.HLE_DS_HAPTICS = $(if ($S.DsHaptics -eq 'on') { '1' } else { '0' }) }
+    if ($S.VehicleCamera -ne 'auto') { $more.HLE_VEHICLE_AUTO_CENTER = $S.VehicleCamera }
+    if ($S.KeyboardDriving -ne 'auto') { $more.HLE_KEYBOARD_DRIVING = $(if ($S.KeyboardDriving -eq 'on') { '1' } else { '0' }) }
     if ($S.DataDir) { $more.HLE_DATA_DIR = $S.DataDir }
     foreach ($pair in ($S.More -split ';' | Where-Object { $_.Trim() })) {
         $k, $v = $pair -split '=', 2

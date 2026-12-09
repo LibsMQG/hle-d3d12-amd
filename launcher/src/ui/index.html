@@ -99,6 +99,10 @@ main{flex:1;min-width:0;height:100%;position:relative}
 .changes .vh{font-weight:600;color:var(--text);margin:6px 0 2px}.changes .vh:first-child{margin-top:0}
 .changes ul{margin:0;padding-left:18px}
 .lastcard{flex:1;min-height:0;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.report{display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
+.rstats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.rstat{background:#1A1F27;border-radius:8px;padding:6px 8px;min-width:0}
+.rval{font-family:var(--mono);font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tail{flex:1;min-height:0;overflow:auto;font-family:var(--mono);font-size:11px;line-height:15px;color:#AEB6C3;white-space:pre;
   background:var(--well);border:1px solid var(--cardline);border-radius:9px;padding:8px 10px}
 .bottom{height:66px;flex:none;display:flex;gap:16px;align-items:center}
@@ -205,6 +209,8 @@ const SPEC = /*SPEC*/null;
 // into the exe from lang-it.json: whole texts, a few patterns for those with a number or a name in
 // them, and each choice's first sentence. What has no translation stays in English.
 const IT = /*LANG_IT*/null;
+// The Lab's settings (launcher/src/lab.rs, ui/lab.json): key, label, about, group, values.
+const LAB = /*LAB*/null;
 const IT_PATTERNS = IT ? IT.patterns.map(([r, to]) => [new RegExp(r), to]) : [];
 let LANG = 'en';
 function tr(t) {
@@ -301,7 +307,8 @@ let page = 'home';
 let expert = false;
 let query = '';
 let run = null;           // { preload, log, since, progress, cachesDone }
-let last = null;          // { log, tail[], code?, seconds?, preload? }
+let last = null;          // { log, tail[], code?, seconds?, preload?, report? }
+let lab = null;           // the Lab as the exe read it: { file, values{}, why, running, said }; asked for on its tab
 let stopArmed = false;
 const opened = new Set(); // rows whose whole help is shown
 let saveTimer = 0, stopTimer = 0;
@@ -325,6 +332,7 @@ let shortcutBusy = false;
 let iconThere = null;     // the icon picked on this PC (%LOCALAPPDATA%\hle\icon.ico), when there is one
 let iconSay = null;       // how the last Pick / Default went: { text, level }
 let modal = null;         // a question or a list over the page
+let logPack = null;       // Make the log pack: { busy } or the exe's `logPack` ({ ok, path, kb } or { ok: false, text })
 // The Output tab: the start's output from its file, as far as it was read (`to`).
 const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idle: false, running: false, got: false };
 
@@ -337,10 +345,11 @@ const TABS = {
       ['Picture', ['Console', 'TextureDetail', 'Fsr', 'Sharpening', '#render', '#ffx', 'Exposure']],
       ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag', 'NoTearing']], ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
   game: { title: 'Game', icon: 'game', reset: true, desc: 'Controller or mouse and keyboard, button icons, the languages and the intro videos.',
-    groups: [['Controls', ['Controls', 'Prompts']], ['Mouse', ['MouseSens', 'MouseInvertY']], ['PlayStation controller', ['DsTriggers', 'DsHaptics']],
-      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies']]] },
+    groups: [['Controls', ['Controls', 'Prompts']], ['Mouse', ['MouseSens', 'MouseInvertY']], ['Driving', ['VehicleCamera', 'KeyboardDriving']], ['PlayStation controller', ['DsTriggers', 'DsHaptics']],
+      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies']], ['Testing', ['#logpack']]] },
   saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
   updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens, downloaded only when you say so. Uninstall is at the bottom.' },
+  lab: { title: 'Lab', icon: 'lab', desc: "The game's settings whose effect on this engine is not measured yet. Change one, play, and the game's report says what it did; Make the log pack (Game tab, Testing) puts it in a zip to send us. With the game closed only." },
   system: { title: 'System', icon: 'engine', expert: true, desc: "This PC: the engine's build and preset, processor cores, the shaders and their caches, and the page file the game needs.",
     groups: [['Engine', ['#pc', 'Build', 'Preset', 'Cores', 'EmptyLists']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
   diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "What a start prints, live; the logs, the paths of the game and its files, the start line and the extra settings.",
@@ -363,7 +372,7 @@ const NAMES = {
   Build: 'Engine build', Preset: 'Hardware preset', Cores: 'Processor cores', EmptyLists: 'Empty GPU work', FrameTimes: 'Frame time log',
   Stretch: 'Fill a wider window', NoTearing: 'Tearing', HdrMaxNits: 'HDR: brightest highlights', HdrPaperWhite: 'HDR: menus and HUD',
   Sharpening: 'Sharpening', TextureDetail: 'Texture detail', Exposure: 'Brightness at the start', HudScale: 'Radar size (ultrawide)',
-  HudPlacement: 'Radar placement (ultrawide)', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', DsTriggers: 'Adaptive triggers',
+  HudPlacement: 'Radar placement (ultrawide)', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', VehicleCamera: 'Camera in a car', KeyboardDriving: 'Keyboard driving', DsTriggers: 'Adaptive triggers',
   DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DataDir: 'Saves folder',
   More: 'Extra settings', Exe: 'Game executable', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's FSR files", LogFile: 'Keep a log of each start',
 };
@@ -440,6 +449,7 @@ const ICONS = {
   check: '<path d="M5 12l5 5 9-10"/>',
   language: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>',
   update: '<path d="M20 12a8 8 0 11-2.34-5.66M20 4v5h-5"/><path d="M12 8v5l3 2"/>',
+  lab: '<path d="M9 3h6M10 3v6L4.5 18.5A1.6 1.6 0 006 21h12a1.6 1.6 0 001.5-2.5L14 9V3"/><path d="M7 15h10"/>',
   save: '<path d="M5 3h11l3 3v13a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><path d="M7 3v6h8V3M7 21v-7h10v7"/>',
 };
 
@@ -924,8 +934,50 @@ function lastCard() {
     h('button', { class: 'ghost small', id: 'last-output', onclick: () => go('diagnostics') }, 'Output'),
     h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log'));
   box.append(head);
+  if (last.report && !/(^|;)\s*HLE_UI=classic\b/i.test(S.More || '')) {
+    box.append(reportView(last.report));
+    return box;
+  }
   const tail = Array.isArray(last.tail) ? last.tail : [];
   if (tail.length) box.append(h('div', { class: 'tail selectable', 'data-scroll': 'tail' }, plain(tail.slice(-8).join('\n'))));
+  return box;
+}
+
+// How the last game went (launcher/src/report.rs): the switches it ran with and its numbers, in
+// place of the log's last lines. HLE_UI=classic in the extra settings shows the lines as before.
+function reportView(r) {
+  // Each figure comes as text: a number (perhaps with where it came from in brackets), or why the
+  // log does not have it. A number shows in its box; the rest goes under the boxes, said in full.
+  const said = [];
+  const stat = (label, text, bad, raw) => {
+    text = String(text == null ? '' : text);
+    const m = raw ? [text, text] : text.match(/^([\d.]+(?: s| fps| ms \/ [\d.]+ ms)?)\s*(?:\((.*)\))?$/);
+    if (!m) said.push(label + ': ' + text);
+    else if (m[2]) said.push(label + ': ' + m[2]);
+    const value = m ? m[1] : 'see below';
+    return h('div', { class: 'rstat', title: text },
+      h('div', { class: 'note' }, label), h('div', { class: 'rval', style: bad ? 'color:var(--bad)' : null }, value));
+  };
+  const box = h('div', { class: 'report' });
+  box.append(h('div', { style: 'font-size:13px;font-weight:600' }, 'How the game went'));
+  box.append(h('div', { class: 'rstats' },
+    stat('To the menu', r.menu),
+    stat('Average', r.fps),
+    stat('Lowest 5 s', r.low),
+    stat('Worst stutter', r.stutter),
+    stat('Errors', String(r.errors || 0) + (r.broke ? ` · ${r.broke} broke` : ''), r.broke > 0, true)));
+  if (said.length) box.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
+  const sw = Array.isArray(r.switches) ? r.switches : [];
+  box.append(h('div', { class: 'note' }, sw.length ? 'Switches on:' : 'No extra switches: the preset and this page only.'));
+  if (sw.length) box.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(s => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, s))));
+  const labOn = Array.isArray(r.lab) ? r.lab : [];
+  if (labOn.length) {
+    box.append(h('div', { class: 'note' }, 'Lab settings changed:'));
+    box.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...labOn.map(s => h('span', { class: 'chip selectable', style: 'font-family:var(--mono);cursor:pointer', onclick: () => go('lab') }, s))));
+  }
+  box.append(h('div', { style: 'display:flex;gap:8px' },
+    h('button', { class: 'ghost small', onclick: () => post('open\nreport') }, 'Open report'),
+    h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log')));
   return box;
 }
 
@@ -1304,6 +1356,7 @@ function renderSetup() {
 // A tab of settings
 function renderTab(p) {
   if (p === 'updates') return tabFrame(p, null, renderUpdates(), false);
+  if (p === 'lab') return tabFrame(p, labReset(), renderLab(), true);
   if (p === 'saves') {
     const body = renderSaves();
     body.append(h('section', null, h('h2', { class: 'lbl' }, 'Before each start'), h('div', { class: 'card' }, row('AutoBackup', false))));
@@ -1379,6 +1432,7 @@ function matches(k, q) {
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
   if (k === '#shortcut') text = 'desktop shortcut lnk';
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
+  if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
   if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
   if (k === '#pc') text = 'this pc cards threads ram screen preset';
   return text.toLowerCase().includes(q);
@@ -1471,7 +1525,24 @@ function textRow(k, advanced) {
   return h('div', { class: 'row stack' }, what(k, advanced), line, check);
 }
 
+// Make the log pack (logpack.rs): the last start's run log, frame times and report, cleaned, in a zip
+// on the Desktop for the tester to send by hand.
+function logPackRow() {
+  const p = logPack;
+  const status = p && p.busy ? { text: 'Packing…', level: '' }
+    : p && p.ok ? { text: `Ready on the Desktop: ${p.path} (${p.kb} KB).`, level: 'ok' }
+    : p && p.text ? { text: p.text, level: 'warn' } : null;
+  return h('div', { class: 'row' },
+    h('div', { class: 'what' }, h('div', { class: 'name' }, 'Make the log pack'),
+      h('div', { class: 'note' }, "The last game's run log, frame times and report in one zip on the Desktop, to send to the developers yourself. " +
+        'Cleaned first: no user or PC name, no folders of yours, no addresses; never your saves.'),
+      status ? h('div', { class: 'say selectable', id: 'pack-status', style: 'margin-top:5px;color:' + (LEVEL[status.level] || 'var(--soft)') }, status.text) : null),
+    h('button', { class: 'ghost', id: 'pack-logs', disabled: !!run || !!(p && p.busy),
+      onclick: () => { logPack = { busy: true }; render(); post('logPack'); } }, 'Make the log pack'));
+}
+
 function factRow(k) {
+  if (k === '#logpack') return logPackRow();
   const say = s => (s && s.text ? h('div', { class: 'say selectable', style: 'margin-top:5px;color:' + (LEVEL[s.level] || 'var(--soft)') }, s.text) : null);
   if (k === '#render') {
     return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'What you get'),
@@ -1691,6 +1762,56 @@ function saveRows(list, few) {
         : s.auto ? 'background:rgba(255,122,48,.15);color:var(--accent)' : 'background:rgba(255,255,255,.07);color:var(--mute2)') },
         top ? (s.auto ? 'Latest autosave' : 'Latest save · ' + slotText(s)) : slotText(s)));
   }));
+}
+
+// The Lab: the game's untested settings, written into its own settings.ini by the exe (lab.rs).
+let labAsked = false;
+function labValue(k) { return (lab && lab.values && lab.values[k]) || 'default'; }
+function labChanged() { return (LAB || []).filter(s => labValue(s.key) !== 'default'); }
+function labSet(k, v) { post('labSet\n' + k + '\n' + v); }
+function labReset() {
+  const n = lab ? labChanged().length : 0;
+  return h('button', { class: 'ghost small', id: 'reset-lab', disabled: !n || (lab && lab.running), title: "Every Lab setting back to the game's own",
+    onclick: () => ask(`Put the ${n} changed Lab settings back to the game's own?`, 'Reset', 'Not now', () => { for (const s of labChanged()) labSet(s.key, 'default'); }) },
+    "Back to the game's own");
+}
+function renderLab() {
+  if (!labAsked) { labAsked = true; post('labGet'); }
+  const q = query.trim().toLowerCase();
+  const out = [];
+  if (!lab) {
+    out.push(h('div', { class: 'note none' }, 'Reading the game’s settings file…'));
+  } else if (lab.why) {
+    out.push(h('div', { class: 'note none' }, lab.why));
+  } else {
+    const changed = labChanged();
+    out.push(h('div', { class: 'card', style: 'padding:12px 14px;display:flex;flex-direction:column;gap:6px' },
+      h('div', { style: 'font-size:13px;font-weight:600' }, changed.length ? `${changed.length} changed: they go with each game's report` : 'Nothing changed: every setting is the game’s own'),
+      h('div', { class: 'note' }, 'How to test one: change it, start, play a few minutes where it should show, close. Home then says how the game went, with these settings listed. Make the log pack (Game tab, Testing) then puts the report and the log in a zip on the Desktop: send it to us and we study it without asking you to test again.'),
+      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: close it to change these (it keeps its own copy).') : null,
+      lab.said ? h('div', { class: 'note', style: lab.said.level === 'bad' ? 'color:var(--bad)' : 'color:var(--ok)' }, lab.said.text) : null,
+      h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, lab.file || '')));
+    const groups = {};
+    for (const s of LAB || []) {
+      if (q && !(s.label + ' ' + s.key + ' ' + s.about).toLowerCase().includes(q)) continue;
+      (groups[s.group] = groups[s.group] || []).push(s);
+    }
+    for (const [g, list] of Object.entries(groups)) {
+      const rows = list.map(s => {
+        const now = labValue(s.key);
+        const ctl = h('select', { id: 'lab-' + s.key, 'aria-label': s.label, disabled: !!lab.running, onchange: e => labSet(s.key, e.target.value) },
+          h('option', { value: 'default', selected: now === 'default' }, "Game's own"),
+          s.values.map(v => h('option', { value: v, selected: now === v }, v)));
+        return h('div', { class: 'row' },
+          h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
+            h('div', { class: 'note' }, s.about + ' What to look for: ' + (s.live ? 'it changes in game after the next start; compare the same place with it on and off.' : 'it applies from the next start.'))),
+          h('div', { class: 'ctl' }, ctl));
+      });
+      out.push(h('section', null, h('h2', { class: 'lbl' }, g), h('div', { class: 'card' }, rows)));
+    }
+    if (out.length === 1 && q) out.push(h('div', { class: 'note none' }, 'No Lab setting matches that.'));
+  }
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-lab' }, out);
 }
 
 function renderSaves() {
@@ -2113,6 +2234,10 @@ function onMessage(m) {
     }
     case 'saved':
       break;
+    case 'logPack':
+      logPack = m;
+      render();
+      break;
     case 'error':
       if (savesBusy) { savesBusy = false; render(); }
       toast(m.text || 'Something went wrong.');
@@ -2301,10 +2426,16 @@ function onMessage(m) {
     case 'cachesDone':
       if (run) { run.cachesDone = true; run.progress = null; render(); }
       break;
+    case 'lab':
+      lab = m;
+      render();
+      break;
     case 'ended':
       run = null;
+      // The game is closed: the Lab can be changed again (and the game may have written its file).
+      if (labAsked) post('labGet');
       stopArmed = false;
-      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload };
+      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null };
       out.idle = false;
       planWanted = true;
       render();

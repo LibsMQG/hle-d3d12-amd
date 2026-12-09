@@ -195,21 +195,46 @@ fn put_content(place: Place, panel: Content) {
 }
 
 fn take_away(place: Place) {
+    ahead::forget(place);
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     SLOTS[place as usize].shown.store(false, Ordering::Release);
     SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
 }
 
+/// Whether the middle's picture stands at the right edge, halfway down (the compact settings
+/// menu), not in the middle.
+static MIDDLE_AT_RIGHT: AtomicBool = AtomicBool::new(false);
+
 /// Shows `panel` in the middle from the next present on, in place of the
 /// one shown there.
 pub fn show(panel: Panel) {
+    MIDDLE_AT_RIGHT.store(false, Ordering::Release);
     put(Place::Middle, panel);
 }
 
 /// Shows in the middle, from the next present on, the picture `painter`
 /// paints for the output (called again on each show and output change).
 pub fn show_painted(painter: Painter) {
+    MIDDLE_AT_RIGHT.store(false, Ordering::Release);
     put_content(Place::Middle, Content::Painted(painter));
+}
+
+/// As [`show_painted`], the picture at the right edge of the output, halfway down.
+pub fn show_painted_at_right(painter: Painter) {
+    MIDDLE_AT_RIGHT.store(true, Ordering::Release);
+    put_content(Place::Middle, Content::Painted(painter));
+}
+
+/// Where a middle picture `size` stands on an output `output`.
+fn middle_at(size: (u32, u32), output: (u32, u32)) -> (u32, u32) {
+    let y = (output.1 - size.1) / 2;
+    if MIDDLE_AT_RIGHT.load(Ordering::Acquire) {
+        // 24 pixels of a 1440-row output from the edge.
+        let gap = (24 * output.1).div_ceil(1440);
+        (output.0.saturating_sub(size.0 + gap), y)
+    } else {
+        ((output.0 - size.0) / 2, y)
+    }
 }
 
 /// Shows no panel in the middle from the next present on.
@@ -629,14 +654,146 @@ fn picture(
             Some((number, picture, inset))
         }
         Content::Painted(paint) => {
-            let (width, height, pixels) = paint(output.0, output.1)?;
-            if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
-                return None;
+            if ahead::inline() {
+                return painted_picture(&paint, output, squeeze_by).map(|p| (number, p, 0));
             }
-            let rgb = pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
-            let picture = Picture { width, height, pixels: rgb, rgba: Some(pixels) };
-            Some((number, squeeze(picture, squeeze_by.0, squeeze_by.1), 0))
+            ahead::take(place, number, output, squeeze_by, paint).map(|p| (number, p, 0))
         }
+    }
+}
+
+/// What `paint` paints for `output`, squeezed by `squeeze_by`; none if it paints nothing whole.
+fn painted_picture(paint: &Painter, output: (u32, u32), squeeze_by: (f32, f32)) -> Option<Picture> {
+    let (width, height, pixels) = paint(output.0, output.1)?;
+    if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
+        return None;
+    }
+    let rgb = pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
+    let picture = Picture { width, height, pixels: rgb, rgba: Some(pixels) };
+    Some(squeeze(picture, squeeze_by.0, squeeze_by.1))
+}
+
+/// Painted pictures made ahead, on a thread of their own, so that the present never paints one
+/// (a full-output picture took a present several milliseconds, more at 4K). The present asks for
+/// the place's newest picture at its output; until it is made, the one drawn before stays (or none
+/// shows, the first time). `HLE_OVERLAY_INLINE=1` paints on the present as before.
+mod ahead {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    use super::{Painter, Picture, Place, painted_picture};
+
+    /// What a picture was made for: the panel's number, the output and the squeeze (in bits).
+    type Key = (u64, (u32, u32), (u32, u32));
+
+    struct Ask {
+        place: Place,
+        key: Key,
+        squeeze_by: (f32, f32),
+        paint: Painter,
+    }
+
+    /// Per place: the key last asked for, and the picture last made with its key.
+    struct State {
+        asked: Option<Key>,
+        made: Option<(Key, Picture)>,
+    }
+
+    static STATES: [Mutex<State>; 3] = [const { Mutex::new(State { asked: None, made: None }) }; 3];
+    static SWITCH: AtomicU8 = AtomicU8::new(0);
+
+    /// Whether the present paints the pictures itself: `HLE_OVERLAY_INLINE` (`1` is on), or
+    /// `HLE_UI=classic`.
+    pub(super) fn inline() -> bool {
+        match SWITCH.load(Relaxed) {
+            1 => false,
+            2 => true,
+            _ => {
+                let var = |k: &str| std::env::var(k).unwrap_or_default().trim().to_ascii_lowercase();
+                let on = var("HLE_OVERLAY_INLINE") == "1" || var("HLE_UI") == "classic";
+                SWITCH.store(if on { 2 } else { 1 }, Relaxed);
+                if !on {
+                    tracing::info!("overlay: painted pictures are made off the present (HLE_OVERLAY_INLINE=1 paints them on it)");
+                }
+                on
+            }
+        }
+    }
+
+    fn worker() -> &'static Mutex<Sender<Ask>> {
+        static TO: OnceLock<Mutex<Sender<Ask>>> = OnceLock::new();
+        TO.get_or_init(|| {
+            let (to, from) = std::sync::mpsc::channel::<Ask>();
+            let _ = std::thread::Builder::new().name("hle-overlay-paint".into()).spawn(move || work(from));
+            Mutex::new(to)
+        })
+    }
+
+    fn work(from: Receiver<Ask>) {
+        while let Ok(first) = from.recv() {
+            // Only the newest ask of each place.
+            let mut newest: [Option<Ask>; 3] = [None, None, None];
+            let mut put = |a: Ask| {
+                let i = a.place as usize;
+                newest[i] = Some(a);
+            };
+            put(first);
+            while let Ok(more) = from.try_recv() {
+                put(more);
+            }
+            for ask in newest.into_iter().flatten() {
+                // Still the one wanted? (A newer ask, or a hide, makes it stale.)
+                if STATES[ask.place as usize].lock().unwrap_or_else(|e| e.into_inner()).asked != Some(ask.key) {
+                    continue;
+                }
+                let started = std::time::Instant::now();
+                let picture = painted_picture(&ask.paint, ask.key.1, ask.squeeze_by);
+                let ms = started.elapsed().as_secs_f32() * 1000.0;
+                if ms > 8.0 {
+                    tracing::debug!(place = ?ask.place, ms, "overlay: a painted picture made off the present");
+                }
+                let mut state = STATES[ask.place as usize].lock().unwrap_or_else(|e| e.into_inner());
+                if state.asked == Some(ask.key) {
+                    match picture {
+                        Some(p) => state.made = Some((ask.key, p)),
+                        // Nothing to show at this output: asked again only on a change.
+                        None => state.made = None,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The picture painted for `place`'s panel `number` at `output`, if it is made; else asks for it
+    /// (once) and gives none, so that the present draws what it drew before.
+    pub(super) fn take(
+        place: Place,
+        number: u64,
+        output: (u32, u32),
+        squeeze_by: (f32, f32),
+        paint: Painter,
+    ) -> Option<Picture> {
+        let key: Key = (number, output, (squeeze_by.0.to_bits(), squeeze_by.1.to_bits()));
+        let mut state = STATES[place as usize].lock().unwrap_or_else(|e| e.into_inner());
+        if state.made.as_ref().is_some_and(|(k, _)| *k == key) {
+            // (Asked anew if the present could not use it: its panel number stays the old one.)
+            state.asked = None;
+            return state.made.take().map(|(_, p)| p);
+        }
+        if state.asked != Some(key) {
+            state.asked = Some(key);
+            drop(state);
+            let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send(Ask { place, key, squeeze_by, paint });
+        }
+        None
+    }
+
+    /// The place's panel was taken away: nothing made for it is shown later.
+    pub(super) fn forget(place: Place) {
+        let mut state = STATES[place as usize].lock().unwrap_or_else(|e| e.into_inner());
+        state.asked = None;
+        state.made = None;
     }
 }
 
@@ -1077,7 +1234,7 @@ mod copy {
             return None;
         }
         let (x, y) = match place {
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Middle => super::middle_at((f.Width, f.Height), (width, height)),
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
             Place::Top => ((width - f.Width) / 2, inset),
         };
@@ -1114,6 +1271,7 @@ mod copy {
     }
 
     /// The painted picture in `d`, blended over the middle of the output.
+    #[allow(clippy::too_many_arguments)]
     fn blended(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
@@ -1131,7 +1289,8 @@ mod copy {
         }
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
-            _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Middle => super::middle_at((f.Width, f.Height), (width, height)),
+            Place::Top => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())

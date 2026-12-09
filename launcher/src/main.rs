@@ -22,9 +22,12 @@
 //!                                                            what the page found wrong in <png>.txt)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod lab;
+mod report;
 mod saves;
 #[cfg(windows)]
 mod setup;
+mod logpack;
 #[cfg(windows)]
 mod window;
 
@@ -39,10 +42,12 @@ const SPEC_MARK: &str = "/*SPEC*/null";
 /// The window's words in Italian (LauncherLanguage=it), and where the page takes them.
 const LANG_IT: &str = include_str!("ui/lang-it.json");
 const LANG_IT_MARK: &str = "/*LANG_IT*/null";
+/// Where the page takes the Lab's settings (`lab.rs`).
+const LAB_MARK: &str = "/*LAB*/null";
 
-/// The page with the choices and the Italian words in it.
+/// The page with the choices, the Italian words and the Lab's settings in it.
 fn page() -> String {
-    PAGE.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1)
+    PAGE.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1).replacen(LAB_MARK, lab::LAB.trim(), 1)
 }
 
 /// What the program was started with.
@@ -91,6 +96,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 struct Paths {
     /// `%LOCALAPPDATA%\hle\launcher.ini`, or `-Settings`.
     settings: PathBuf,
+    /// Whether `settings` was given with `-Settings` (then it must be there: `read_choices`).
+    settings_given: bool,
     /// `%LOCALAPPDATA%\hle\logs`: the starts' output with Log file on.
     logs: PathBuf,
     /// WebView2's own data (its caches; no cookies or sign-ins: the page goes nowhere).
@@ -106,6 +113,7 @@ impl Paths {
         let kept = local.join("hle");
         Paths {
             settings: args.settings.clone().unwrap_or_else(|| kept.join("launcher.ini")),
+            settings_given: args.settings.is_some(),
             logs: kept.join("logs"),
             webview: kept.join(if args.shot.is_some() { "launcher-webview-shot" } else { "launcher-webview" }),
             view: kept.join("launcher-view.txt"),
@@ -151,6 +159,27 @@ fn json_str(s: &str) -> String {
 /// A path as a JSON string.
 fn json_path(p: &Path) -> String {
     json_str(&p.to_string_lossy())
+}
+
+/// The choices file's text. A file given with `-Settings` must be there and readable: its choices
+/// are never replaced by the defaults without a word (a path cut at a space, unquoted, once started
+/// a run with every choice at its default and its log in TEMP). The kept `launcher.ini` may be
+/// missing: before the first change, the defaults are the choices.
+fn read_choices(path: &Path, given: bool) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !given => Ok(String::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "The choices file given with -Settings is not there: {}\n\nNothing was started with the default \
+             choices in its place. Check the path; one with spaces must be in quotes \
+             (-Settings \"D:\\My folder\\run.ini\").",
+            path.display()
+        )),
+        Err(e) => Err(format!(
+            "The choices file {} could not be read ({e}).\n\nNothing was started with the default choices in its place.",
+            path.display()
+        )),
+    }
 }
 
 /// What a settings file says of one choice: the last line that names it, as `launcher.ps1` reads it.
@@ -277,6 +306,10 @@ fn main() {
     let exe = std::env::current_exe().ok();
     let here = std::env::current_dir().ok();
     let paths = Paths::new(&args, &local, exe.as_deref(), here.as_deref());
+    if let Err(e) = read_choices(&paths.settings, paths.settings_given) {
+        window::say(&e);
+        std::process::exit(2);
+    }
     std::process::exit(window::run(args, paths));
 }
 
@@ -289,6 +322,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choices_file_given_must_be_there_and_the_kept_one_may_be_missing() {
+        let dir = std::env::temp_dir().join(format!("hle-launcher-choices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = dir.join("run choices.ini");
+        std::fs::write(&there, "LogFile=on\r\n").unwrap();
+        // The path cut at its space, as an unquoted path arrives.
+        let cut = dir.join("run");
+        let read = (read_choices(&there, true), read_choices(&cut, true), read_choices(&cut, false), read_choices(&dir, true));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read.0.as_deref(), Ok("LogFile=on\r\n"));
+        assert!(read.1.as_ref().is_err_and(|e| e.contains("not there") && e.contains("quotes")), "{:?}", read.1);
+        assert_eq!(read.2.as_deref(), Ok(""));
+        // A folder is not a choices file: refused, not read as empty.
+        assert!(read.3.is_err());
+    }
 
     #[test]
     fn json_strings_are_escaped() {
@@ -363,7 +413,10 @@ mod tests {
     fn the_page_takes_the_choices() {
         assert_eq!(PAGE.matches(SPEC_MARK).count(), 1);
         assert_eq!(PAGE.matches(LANG_IT_MARK).count(), 1);
+        assert_eq!(PAGE.matches(LAB_MARK).count(), 1);
+        assert!(!lab::LAB.to_ascii_lowercase().contains("</script"));
         let p = page();
+        assert!(!p.contains(LAB_MARK));
         assert!(!p.contains(SPEC_MARK));
         assert!(!p.contains(LANG_IT_MARK));
         assert!(!LANG_IT.to_ascii_lowercase().contains("</script"));

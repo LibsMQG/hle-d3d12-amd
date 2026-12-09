@@ -156,28 +156,44 @@ pub fn run(
     //   HLE_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   HLE_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   HLE_PROMPTS=xbox: keep stock Xbox prompts
+    //   With auto, the icons then follow the device used last (keyboard and
+    //   mouse: key caps; a PlayStation pad: its symbols; an Xbox or any other
+    //   pad: the stock Xbox prompts), from the next screen that loads them.
+    //   HLE_PROMPTS_LIVE=0 (or HLE_UI=classic): the start's choice stays.
     {
-        let style = match prompts_asked(std::env::var_os("HLE_PROMPTS").as_deref()) {
-            PromptsAsked::Auto => auto_prompt_style(),
+        use hle_game::prompts::{Style, hook::Choice};
+        let choice = match prompts_asked(std::env::var_os("HLE_PROMPTS").as_deref()) {
+            PromptsAsked::Auto => {
+                let start = auto_prompt_style();
+                let mnk_only = hle_system::modules::gameinput::mouse::controls_mode()
+                    == hle_system::modules::gameinput::mouse::ControlsMode::Mnk;
+                if prompts_live() && !mnk_only {
+                    let _ = PROMPTS_AT_START.set(start);
+                    Some(Choice::Live(live_prompt_style))
+                } else {
+                    start.map(Choice::Fixed)
+                }
+            }
             PromptsAsked::Xbox => None,
-            PromptsAsked::Forced(style) => Some(style),
+            PromptsAsked::Forced(style) => Some(Choice::Fixed(style)),
         };
-        if let Some(style) = style {
-            let label = match style {
-                hle_game::prompts::Style::PlayStation => "PlayStation symbols",
-                hle_game::prompts::Style::KeyCaps => "Keyboard key caps",
+        if let Some(choice) = choice {
+            let label = match choice {
+                Choice::Fixed(Style::PlayStation) => "PlayStation symbols",
+                Choice::Fixed(Style::KeyCaps) => "Keyboard key caps",
+                Choice::Live(_) => "Follow the device used last",
             };
-            
-            if style == hle_game::prompts::Style::KeyCaps
+
+            if !matches!(choice, Choice::Fixed(Style::PlayStation))
                 && hle_system::modules::gameinput::mouse::mnk_enabled()
             {
                 hle_game::prompts::use_bound_keys(
                     hle_system::modules::gameinput::mouse::bound_keys(),
                 );
             }
-            
+
             if let Some(b) = build {
-                match unsafe { hle_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                match unsafe { hle_game::prompts::hook::install(&image, b.key_prompts, choice) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),
                 }
@@ -763,6 +779,42 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     }
 }
 
+/// The style `HLE_PROMPTS=auto` picked at start, shown until a device is used.
+static PROMPTS_AT_START: std::sync::OnceLock<Option<hle_game::prompts::Style>> =
+    std::sync::OnceLock::new();
+
+/// Whether `HLE_PROMPTS=auto` follows the device used last: on unless
+/// `HLE_PROMPTS_LIVE=0` or `HLE_UI=classic`.
+fn prompts_live() -> bool {
+    let classic = std::env::var("HLE_UI").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"));
+    let off = std::env::var("HLE_PROMPTS_LIVE").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "no"));
+    !classic && !off
+}
+
+/// The style for the device used last (`hle_game::prompts::hook::Choice::Live`):
+/// key caps for the keyboard and mouse, PlayStation symbols for a
+/// PlayStation pad, the title's own (Xbox) icons for any other pad; the
+/// start's pick before any.
+fn live_prompt_style() -> Option<hle_game::prompts::Style> {
+    use hle_system::modules::gameinput::last_used;
+    style_for_device(last_used::last(), PROMPTS_AT_START.get().copied().flatten())
+}
+
+/// [`live_prompt_style`]'s choice.
+fn style_for_device(
+    device: Option<hle_system::modules::gameinput::last_used::Device>,
+    at_start: Option<hle_game::prompts::Style>,
+) -> Option<hle_game::prompts::Style> {
+    use hle_game::prompts::Style;
+    use hle_system::modules::gameinput::last_used::Device;
+    match device {
+        Some(Device::Keys) => Some(Style::KeyCaps),
+        Some(Device::PlayStation) => Some(Style::PlayStation),
+        Some(Device::Xbox) => None,
+        None => at_start,
+    }
+}
+
 /// The prompt style `HLE_PROMPTS=auto` picks, once at start: key caps when
 /// mouse & keyboard is asked for (`HLE_CONTROLS=mnk`) or no controller is
 /// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
@@ -813,7 +865,17 @@ fn pick_prompt_style(
 
 #[cfg(test)]
 mod prompt_style_tests {
-    use super::{PromptsAsked, pick_prompt_style, prompts_asked};
+    use super::{PromptsAsked, pick_prompt_style, prompts_asked, style_for_device};
+
+    #[test]
+    fn the_icons_follow_the_device_used_last_and_a_generic_pad_gets_xbox_ones() {
+        use hle_system::modules::gameinput::last_used::Device;
+        assert_eq!(style_for_device(Some(Device::Keys), None), Some(Style::KeyCaps));
+        assert_eq!(style_for_device(Some(Device::PlayStation), None), Some(Style::PlayStation));
+        assert_eq!(style_for_device(Some(Device::Xbox), Some(Style::KeyCaps)), None);
+        assert_eq!(style_for_device(None, Some(Style::KeyCaps)), Some(Style::KeyCaps));
+        assert_eq!(style_for_device(None, None), None);
+    }
     use hle_game::prompts::Style;
     use hle_system::modules::gameinput::mouse::ControlsMode;
     use std::ffi::OsStr;
