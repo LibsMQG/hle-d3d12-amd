@@ -1,8 +1,10 @@
 # Changelog
 
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
-updates has not got yet. Each version is a `## 2026-12-09 Night, F10: shadows
+updates has not got yet. Each version is a `## 2026-12-09 Night, F10 shadows, clouds without squares
 
+- Clouds and sky no longer show in squares: thick 3D textures are laid out as AMD's address library does,
+  each depth slab with its whole mip chain (HLE_THICK3D_ADDRLIB=0 packs them as before).
 - The compact F10 menu has a Shadows section: shadow quality, soft shadows, ray-traced directional and local
   shadows, screen-space shadows, alpha shadows and grass shadows, changed live.
 - The program's caption and log name the release it is ("AMD build") instead of "dev".
