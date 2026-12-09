@@ -306,7 +306,8 @@ let factsAsked = false;   // facts asked and not answered yet
 let page = 'home';
 let expert = false;
 let query = '';
-let run = null;           // { preload, log, since, progress, cachesDone }
+let run = null;           // { preload, log, since, progress, cachesDone, launch }
+let startPending = false; // Start clicked, the exe has not said started yet: no second start
 let last = null;          // { log, tail[], code?, seconds?, preload?, report? }
 let lab = null;           // the Lab as the exe read it: { file, values{}, why, running, said }; asked for on its tab
 let stopArmed = false;
@@ -929,12 +930,15 @@ function lastCard() {
     what = last.preload ? 'Preload ended' : 'Last start ended';
     sub = `after ${seconds(last.seconds)}` + (last.code ? `, exit code ${last.code}${last.code === 1 ? ' (nothing started)' : ''}` : '');
   }
+  // The game's window never opened: said plainly, with the phase it stopped in.
+  const failed = last.stoppedIn ? tr(`The game did not open: it stopped at "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Its last lines are below; Open log has them all.`) : null;
   head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
-    h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub)),
+    h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub),
+    failed ? h('div', { class: 'note', id: 'last-failed', style: 'color:var(--bad)' }, failed) : null),
     h('button', { class: 'ghost small', id: 'last-output', onclick: () => go('diagnostics') }, 'Output'),
     h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log'));
   box.append(head);
-  if (last.report && !/(^|;)\s*HLE_UI=classic\b/i.test(S.More || '')) {
+  if (last.report && !last.stoppedIn && !/(^|;)\s*HLE_UI=classic\b/i.test(S.More || '')) {
     box.append(reportView(last.report));
     return box;
   }
@@ -1000,16 +1004,43 @@ function stopClick() {
   render();
 }
 
+// A start's phases, Start to the game's window (launcher/src/launch.rs).
+const LAUNCH_WORDS = {
+  check: 'Checking the choices and your copy',
+  engine: 'Starting the engine and reading the game',
+  title: "Loading the game's parts",
+  device: 'Getting the graphics card ready',
+  window: "The game's window is open",
+};
+
+// Where a start is, under the hint: the phase, the step, the time so far, and a bar with the
+// percentage when earlier starts on this PC measured each phase (none yet: a bar with no number).
+function launchView(l) {
+  const pct = l.percent == null ? -1 : l.percent;
+  const step = tr(`Step ${Math.min(l.phase + 1, l.of)} of ${l.of}`);
+  const more = l.percent == null ? tr('first measured start: no percentage yet') : l.over ? tr('longer than last time') : '';
+  return h('div', { id: 'launch', style: 'display:flex;flex-direction:column;gap:2px' },
+    h('div', { style: 'display:flex;gap:10px' },
+      h('span', { style: 'flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, step + ' · ' + tr(LAUNCH_WORDS[l.key] || l.key)),
+      h('span', { style: 'flex:none' }, (pct >= 0 ? pct + ' %  ·  ' : '') + seconds(l.elapsed || 0))),
+    h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct, style: 'margin-top:3px' },
+      h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
+    more ? h('div', { style: 'font-size:11px' }, more) : null);
+}
+
 function bottom() {
   let hint, btn, hintColor = null;
   if (run) {
-    hint = run.preload ? 'Preload now: the caches are made without starting the title. Stop leaves the rest for the next start.'
+    const l = !run.preload && run.launch && run.launch.phase < run.launch.of ? run.launch : null;
+    hint = l ? launchView(l)
+      : run.preload ? 'Preload now: the caches are made without starting the title. Stop leaves the rest for the next start.'
       : `Started at ${clock(run.since)}. Stop ends the title and everything the start started.`;
     btn = h('button', { class: 'start stop' + (stopArmed ? ' armed' : ''), id: 'start', onclick: stopClick },
       stopGlyph(),
       h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
         h('span', { class: 'big disp' }, stopArmed ? 'Sure?' : 'Stop'),
-        h('span', { class: 'sub' }, stopArmed ? 'Click again to stop it' : run.preload ? 'Preloading' : run.cachesDone ? 'The title is running' : 'Starting')));
+        h('span', { class: 'sub' }, stopArmed ? 'Click again to stop it' : run.preload ? 'Preloading'
+          : l ? (l.percent == null ? tr('Starting…') : tr(`Starting ${l.percent} %`)) : run.cachesDone ? 'The title is running' : 'Starting')));
   } else {
     const noRepo = init && !init.repo;
     const blocked = facts && facts.blocked;
@@ -1025,12 +1056,12 @@ function bottom() {
       : factsError && !facts ? 'The choices could not be checked; Start still checks them itself.'
       : 'The game opens in its own window. The first time it waits at its menu while its shaders are prepared. In game: F10 menu, F9 performance overlay, Alt+Enter fullscreen or window.';
     if (got && !noRepo && !blocked && !waiting) hintColor = LEVEL[got.level] || null;
-    const off = !!(noRepo || blocked || waiting || busy);
+    const off = !!(noRepo || blocked || waiting || busy || startPending);
     btn = h('button', { class: 'start', id: 'start', disabled: off, 'aria-label': 'Start', onclick: startClick },
       playGlyph(),
       h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
         h('span', { class: 'big disp' }, 'Start'),
-        h('span', { class: 'sub' }, noRepo || blocked ? 'Not ready' : busy ? (planBusy ? 'Counting' : 'One moment') : waiting ? 'Checking'
+        h('span', { class: 'sub' }, startPending ? 'Starting…' : noRepo || blocked ? 'Not ready' : busy ? (planBusy ? 'Counting' : 'One moment') : waiting ? 'Checking'
           : homeWarnings().length ? 'Ready, read the notes' : 'Ready')));
   }
   return h('div', { class: 'bottom' }, h('div', { class: 'hint', style: hintColor ? 'color:' + hintColor : null }, hint), btn);
@@ -1044,9 +1075,17 @@ function startClick() {
   if (facts && ((S.Fsr !== 'off' && S.Fsr !== 'auto') || S.FrameGen !== 'off') && !(f && f.path)) {
     ask(`FSR needs AMD's FidelityFX DLLs for PC, and none were found on this PC. Get them now from AMD's own FidelityFX SDK repository on GitHub (v2.4.0, about ${facts.ffxMB} MB)? `
       + "Each file is checked against the bytes AMD published and AMD's signature; AMD's license comes with them. Not now: the title starts with its own upscaler.",
-    'Get them', 'Not now', () => getFfx(true), () => post('start'));
+    'Get them', 'Not now', () => getFfx(true), beginStart);
     return;
   }
+  beginStart();
+}
+
+// The button is off from the click until the exe says the start began (or why it did not).
+function beginStart() {
+  if (startPending || run) return;
+  startPending = true;
+  render();
   post('start');
 }
 
@@ -2240,6 +2279,7 @@ function onMessage(m) {
       break;
     case 'error':
       if (savesBusy) { savesBusy = false; render(); }
+      if (startPending) { startPending = false; render(); }
       toast(m.text || 'Something went wrong.');
       break;
     case 'facts': {
@@ -2412,7 +2452,8 @@ function onMessage(m) {
       break;
     }
     case 'started':
-      run = { preload: !!m.preload, log: m.log, since: Date.now(), progress: null, cachesDone: false };
+      startPending = false;
+      run = { preload: !!m.preload, log: m.log, since: Date.now(), progress: null, cachesDone: false, launch: null };
       stopArmed = false;
       ffxFromStart = false;
       resetOutput(m.log || null);
@@ -2422,6 +2463,10 @@ function onMessage(m) {
     case 'progress':
       // Shown on Home only: the other tabs are left as they are.
       if (run) { run.progress = m.state || null; if (page === 'home') render(); }
+      break;
+    case 'launch':
+      // Shown on Home only (its bottom row): the other tabs are left as they are.
+      if (run) { run.launch = m; if (page === 'home') render(); }
       break;
     case 'cachesDone':
       if (run) { run.cachesDone = true; run.progress = null; render(); }
@@ -2435,7 +2480,7 @@ function onMessage(m) {
       // The game is closed: the Lab can be changed again (and the game may have written its file).
       if (labAsked) post('labGet');
       stopArmed = false;
-      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null };
+      last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null };
       out.idle = false;
       planWanted = true;
       render();

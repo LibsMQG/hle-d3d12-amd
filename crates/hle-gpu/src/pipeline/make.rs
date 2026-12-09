@@ -2209,8 +2209,8 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) ->
     .fit(COLUMNS)
 }
 
-/// The wait for the pipelines in our look: what is being done in plain words ("Preparing the
-/// graphics for this PC · first start only"), the part done and the time left, a bar in our
+/// The wait for the pipelines in our look: what is being done in plain words ("Compiling shaders
+/// and pipelines", "· first start only" only on one), the part done, the count and the time left, a bar in our
 /// accent (ice while loading what was prepared before). `HLE_UI=classic` shows the panel as before.
 mod wait_card {
     use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -2235,15 +2235,30 @@ mod wait_card {
         }
     }
 
-    /// The line on the right ("42 %  ·  ~6 min") and the title.
+    /// The line on the right ("42 %  ·  25120/60619  ·  ~6 min") and the title: what is being done
+    /// (loading the shaders and pipelines kept, or compiling them), "first start only" only when
+    /// this run began with none kept for this card and driver.
     pub(super) fn words(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) -> (String, &'static str) {
-        let key = if loading_cache { "overlay.wait.loading" } else { "overlay.wait.first_start" };
+        (count(made, of, rate), hle_core::i18n::text(key(loading_cache, super::super::blobs::was_empty_at_start())))
+    }
+
+    pub(super) fn key(loading_cache: bool, first_start: bool) -> &'static str {
+        if loading_cache {
+            "overlay.wait.loading"
+        } else if first_start {
+            "overlay.wait.first_start"
+        } else {
+            "overlay.wait.compiling"
+        }
+    }
+
+    pub(super) fn count(made: u64, of: u64, rate: Option<f64>) -> String {
         let part = (made * 100).checked_div(of).unwrap_or(100);
-        let mut count = format!("{part} %");
+        let mut count = format!("{part} %  ·  {made}/{of}");
         if let Some(rate) = rate.filter(|r| *r >= 0.5) {
             count.push_str(&format!("  ·  {}", super::time_left(of.saturating_sub(made), rate)));
         }
-        (count, hle_core::i18n::text(key))
+        count
     }
 
     pub(super) fn panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) -> Panel {
@@ -3883,6 +3898,19 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_wait_card_says_what_it_does() {
+        assert_eq!(wait_card::key(true, true), "overlay.wait.loading");
+        assert_eq!(wait_card::key(false, true), "overlay.wait.first_start");
+        assert_eq!(wait_card::key(false, false), "overlay.wait.compiling");
+        assert_eq!(wait_card::count(25, 100, None), "25 %  ·  25/100");
+        assert_eq!(wait_card::count(0, 0, None), "100 %  ·  0/0");
+        assert!(wait_card::count(10, 100, Some(1.0)).ends_with("·  ~2 min"));
+        for key in ["overlay.wait.loading", "overlay.wait.first_start", "overlay.wait.compiling"] {
+            assert!(hle_core::i18n::lookup(key).is_some(), "{key} has no words");
+        }
+    }
+
     use super::*;
 
     #[test]

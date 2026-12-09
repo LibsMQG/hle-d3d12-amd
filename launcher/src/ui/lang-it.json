@@ -89,6 +89,9 @@
     "Looking for the game and checking this PC…": "Cerco il gioco e controllo questo PC…", "Game found": "Gioco trovato", "Game: check it": "Gioco: controllalo", "Not the game": "Non è il gioco",
     "Game not found": "Gioco non trovato", "Engine built": "Motore pronto", "Engine not built": "Motore non compilato", "AMD FSR files ready": "File AMD FSR pronti", "AMD FSR files: check them": "File AMD FSR: controllali",
     "No AMD FSR files": "Nessun file AMD FSR", "AMD FSR files refused": "File AMD FSR rifiutati", "Browse…": "Sfoglia…", "Getting them…": "Li scarico…", "Get them": "Scaricali", "Getting it…": "Lo scarico…", "Get it": "Scaricalo",
+    "Checking the choices and your copy": "Controllo le scelte e la tua copia", "Starting the engine and reading the game": "Avvio il motore e leggo il gioco",
+    "Loading the game's parts": "Carico le parti del gioco", "Getting the graphics card ready": "Preparo la scheda video", "The game's window is open": "La finestra del gioco è aperta",
+    "first measured start: no percentage yet": "primo avvio misurato: ancora nessuna percentuale", "longer than last time": "più lungo dell'ultima volta",
     "Building…": "Compilo…", "Repair": "Ripara", "Build now": "Compila ora", "Starting…": "Avvio…", "Frame rate": "Limite FPS", "Upscaling": "Upscaling",
     "The other choices are the recommended ones:": "Le altre scelte sono quelle consigliate:", "· checking again": "· ricontrollo", "This start": "Questa partenza", "Kept for the next starts too.": "Restano anche per le prossime partenze.",
     "To fix": "Da sistemare", "Not checked again": "Non ricontrollato", "Good to know": "Da sapere", "Autosave": "Salvataggio automatico", "Your saves are in another folder": "I tuoi salvataggi sono in un'altra cartella",
@@ -179,6 +182,9 @@
     ["^The backup before the start did not work \\((.*)\\); the game starts anyway\\.$", "Il backup prima della partenza non è riuscito ($1); il gioco parte lo stesso."],
     ["^(\\d+) min (\\d+) s$", "$1 min $2 s"],
     ["^about (.*) left$", "circa $1 rimasti"],
+    ["^Step (\\d+) of (\\d+)$", "Passo $1 di $2"],
+    ["^Starting (\\d+) %$", "Avvio $1 %"],
+    ["^The game did not open: it stopped at \"(.*)\"\\. Its last lines are below; Open log has them all\\.$", "Il gioco non si è aperto: si è fermato a \"$1\". Le ultime righe sono qui sotto; Apri log le ha tutte."],
     ["^Ready on the Desktop: (.*) \\((\\d+) KB\\)\\.$", "Pronto sul Desktop: $1 ($2 KB)."]
   ]
 }

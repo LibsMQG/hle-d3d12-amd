@@ -2100,6 +2100,8 @@ fn local_time(for_name: bool) -> String {
 fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
     let began = Instant::now();
     let mut measured = Measured::default();
+    // A start of the title: its phases followed in its output until the game's window is open.
+    let mut launch = (!preload).then(|| Launch::new(log, began));
     let mut sampled: Option<Instant> = None;
     let mut seen = false;
     let mut stamp = None;
@@ -2113,6 +2115,9 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
         if !preload && sampled.is_none_or(|t| t.elapsed() >= SAMPLE_EVERY) {
             measured.sample();
             sampled = Some(Instant::now());
+        }
+        if let Some(l) = &mut launch {
+            l.poll();
         }
         let mut done = false;
         if let Ok(m) = fs::metadata(state) {
@@ -2142,8 +2147,9 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
             if preload {
                 break child.wait();
             }
-            post(WM_MINIMIZE_ME);
-            break wait_measuring(&mut child, &mut measured);
+            // Minimized once the game's window is open (`Launch::poll`), not before: until then
+            // this window shows how far the start is.
+            break wait_measuring(&mut child, &mut measured, launch.as_mut());
         }
         thread::sleep(BARS_EVERY);
     };
@@ -2171,8 +2177,16 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
             None => "null".to_owned(),
         }
     };
+    // The phase it ended in when the game's window never opened (null: it opened, or a preload).
+    let stopped_in = match &mut launch {
+        Some(l) => {
+            l.poll();
+            if l.phases.window_open() { "null".to_owned() } else { json_str(crate::launch::PHASES[l.phases.current()].0) }
+        }
+        None => "null".to_owned(),
+    };
     send(format!(
-        r#"{{"kind":"ended","preload":{preload},"code":{code},"seconds":{seconds},"log":{},"tail":{},"report":{report}}}"#,
+        r#"{{"kind":"ended","preload":{preload},"code":{code},"seconds":{seconds},"log":{},"tail":{},"report":{report},"stoppedIn":{stopped_in}}}"#,
         json_path(log),
         json_lines(&tail)
     ));
@@ -2181,16 +2195,89 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
     }
 }
 
-/// Waits for the start to end, reading the PC's commit once a second meanwhile.
-fn wait_measuring(child: &mut Child, measured: &mut Measured) -> std::io::Result<ExitStatus> {
+/// Waits for the start to end, reading the PC's commit once a second meanwhile, and its phases
+/// every [`BARS_EVERY`] until the game's window is open.
+fn wait_measuring(child: &mut Child, measured: &mut Measured, mut launch: Option<&mut Launch>) -> std::io::Result<ExitStatus> {
     let h = HANDLE(child.as_raw_handle());
+    let mut sampled = Instant::now();
     loop {
+        let following = launch.as_ref().is_some_and(|l| !l.phases.window_open());
+        let every = if following { BARS_EVERY } else { SAMPLE_EVERY };
         // SAFETY: the start's own process handle, which `child` holds through the call.
-        let r = unsafe { WaitForSingleObject(h, SAMPLE_EVERY.as_millis() as u32) };
+        let r = unsafe { WaitForSingleObject(h, every.as_millis() as u32) };
         if r != WAIT_TIMEOUT {
             return child.wait();
         }
-        measured.sample();
+        if let Some(l) = launch.as_deref_mut() {
+            l.poll();
+        }
+        if sampled.elapsed() >= SAMPLE_EVERY {
+            measured.sample();
+            sampled = Instant::now();
+        }
+    }
+}
+
+/// A start of the title followed in its output (`launch.rs`): the lines written since the last
+/// look, the phase they reach, sent to the page; when the game's window is open, what each phase
+/// took is kept for the next starts' percentage and this window is minimized.
+struct Launch {
+    log: PathBuf,
+    read: u64,
+    carry: String,
+    began: Instant,
+    phases: crate::launch::Phases,
+    expected: Option<[Duration; crate::launch::PHASES.len()]>,
+    said: String,
+}
+
+impl Launch {
+    fn new(log: &Path, began: Instant) -> Self {
+        Launch {
+            log: log.to_owned(),
+            read: 0,
+            carry: String::new(),
+            began,
+            phases: crate::launch::Phases::default(),
+            expected: crate::launch::expected(&crate::launch::read_kept(&paths().phases)),
+            said: String::new(),
+        }
+    }
+
+    fn poll(&mut self) {
+        if self.phases.window_open() {
+            return;
+        }
+        let now = self.began.elapsed();
+        if let Ok(mut f) = fs::File::open(&self.log)
+            && f.seek(SeekFrom::Start(self.read)).is_ok()
+        {
+            let mut bytes = Vec::new();
+            if f.take(4 << 20).read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
+                let (text, used) = whole_utf8(&bytes);
+                self.read += used as u64;
+                self.carry.push_str(&text);
+                if let Some(end) = self.carry.rfind('\n') {
+                    let whole: String = self.carry.drain(..=end).collect();
+                    for line in whole.lines() {
+                        self.phases.feed(line, now);
+                    }
+                }
+            }
+        }
+        let p = self.phases.progress(now, self.expected.as_ref());
+        let message = crate::launch::json(&p, now);
+        if message != self.said {
+            send(message.clone());
+            self.said = message;
+        }
+        if self.phases.window_open() {
+            if let Some(took) = self.phases.durations() {
+                let file = &paths().phases;
+                let _ = fs::write(file, crate::launch::with_start(&crate::launch::read_kept(file), &took));
+            }
+            post(WM_MINIMIZE_ME);
+        }
     }
 }
 

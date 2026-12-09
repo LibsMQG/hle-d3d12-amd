@@ -23,6 +23,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod lab;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod launch;
 mod report;
 mod saves;
 #[cfg(windows)]
@@ -116,6 +118,8 @@ struct Paths {
     webview: PathBuf,
     /// The page's own choices (Expert or not), apart from the start's.
     view: PathBuf,
+    /// What the phases of the last starts took, Start to the game's window (`launch.rs`).
+    phases: PathBuf,
     /// The repository folder: the one with `scripts\launcher.ps1`, up from the exe or here.
     repo: Option<PathBuf>,
 }
@@ -129,6 +133,7 @@ impl Paths {
             logs: kept.join("logs"),
             webview: kept.join(if args.shot.is_some() { "launcher-webview-shot" } else { "launcher-webview" }),
             view: kept.join("launcher-view.txt"),
+            phases: kept.join("start-phases.txt"),
             repo: find_repo(exe, here),
         }
     }
