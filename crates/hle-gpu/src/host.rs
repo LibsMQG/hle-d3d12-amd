@@ -3395,16 +3395,19 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
 fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     // SAFETY: writes `options` of the given size.
-    let ok = unsafe {
-        device
-            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
-            .is_ok()
+    let res = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
-    if !ok || !options.EnhancedBarriersSupported.as_bool() {
+    if let Err(e) = res {
+        return Err(windows::core::Error::new(
+            e.code(),
+            &format!("CheckFeatureSupport(D3D12_OPTIONS12) failed, so enhanced barriers could not be queried: {e}"),
+        ));
+    }
+    if !options.EnhancedBarriersSupported.as_bool() {
         return Err(windows::core::Error::new(
             DXGI_ERROR_UNSUPPORTED,
-            "the host device has no D3D12 enhanced barriers (D3D12_OPTIONS12.EnhancedBarriersSupported), which \
-             the layer requires",
+            "the adapter reports D3D12_OPTIONS12.EnhancedBarriersSupported = false, which the layer requires",
         ));
     }
     device.cast::<ID3D12Device10>().map_err(|e| {
@@ -10524,6 +10527,14 @@ impl Host {
         }
     }
 
+    /// The graphics queue goes behind every copy sent to the copy queue so
+    /// far, before new tile mappings of the pieces' buffers, which the copy
+    /// queue writes (`crate::sparse::send`, under the submission lock;
+    /// a community report). Unmappings go behind them in [`Host::tiles_send`].
+    pub(crate) fn tiles_behind_copies(&self) {
+        self.behind_copies(crate::queues::GRAPHICS);
+    }
+
     /// Tile mappings of reserved buffers (`crate::sparse`) go to the
     /// graphics queue ahead of the submission's lists: `send` puts them on
     /// the queue it is given. With `unmaps` (mappings taken out) the queue
@@ -14205,9 +14216,40 @@ fn wait_card(event: HANDLE, what: &'static str) {
     }
     #[cfg(not(feature = "diagnostics"))]
     {
-        let _ = what;
-        // SAFETY: an event of ours.
-        unsafe { WaitForSingleObject(event, INFINITE) };
+        // A stall probe: the same wait, in 1 s slices. After 10 s it
+        // says where the card stands (once); a removed device ends the run.
+        let started = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            // SAFETY: an event of ours.
+            if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
+                if said {
+                    tracing::warn!(what, ms = started.elapsed().as_millis() as u64, "card wait: ended after all");
+                }
+                return;
+            }
+            let Some(host) = host() else {
+                continue;
+            };
+            if !said && started.elapsed() >= std::time::Duration::from_secs(10) {
+                said = true;
+                // SAFETY: plain queries.
+                let done = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
+                let sent = [host.signalled[0].load(Ordering::Acquire), host.signalled[1].load(Ordering::Acquire)];
+                tracing::warn!(
+                    what,
+                    graphics_done = done[0],
+                    compute_done = done[1],
+                    graphics_signalled = sent[0],
+                    compute_signalled = sent[1],
+                    "card wait: not ended after 10 s"
+                );
+            }
+            // SAFETY: a plain query.
+            if unsafe { host.device.GetDeviceRemovedReason() }.is_err() {
+                fail(format_args!("host GPU device removed while {what} waited for the card"));
+            }
+        }
     }
 }
 

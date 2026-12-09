@@ -542,6 +542,17 @@ pub(crate) fn send(host: &crate::host::Host) {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
     }
     if !maps.is_empty() {
+        // The copy queue writes other chunks of the pieces' buffers while the graphics queue
+        // maps theirs. D3D12's debug layer calls a mapping of a resource while another queue
+        // has writes to it in the air a race (message 1047; a community report saw 41 of them
+        // before a page fault on an RX 9070 XT): the graphics queue goes behind the copies sent
+        // so far first. Unmappings already go behind them (`Host::tiles_send`), so with
+        // unmappings in this send the mappings, sent after them on the same queue, need no
+        // wait of their own. The copy queue only waits for mappings signalled before this, so
+        // neither waits for the other. `HLE_TILES_AFTER_COPIES=0` leaves it out.
+        if geometry && unmaps.is_empty() && tiles_after_copies() {
+            host.tiles_behind_copies();
+        }
         host.tiles_send(false, |queue| update(queue, &mut maps));
     }
     if geometry {
@@ -551,6 +562,13 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !back.is_empty() || !ended.is_empty() {
         crate::host::retire((ended, back));
     }
+}
+
+/// Whether new mappings of the pieces' buffers go behind the copy queue's writes ([`send`]):
+/// on unless `HLE_TILES_AFTER_COPIES=0` (from a community report).
+fn tiles_after_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_TILES_AFTER_COPIES").map_or(true, |v| v.trim() != "0"))
 }
 
 /// `ops` on `queue`: one `UpdateTileMappings` a buffer and heap (to NULL: a buffer).
