@@ -439,41 +439,84 @@ fn drain_held_with(all: bool, mut on_pix: impl FnMut(&Queue, PixOp)) {
                             }
                         }
                     }
-                    Held::Run(lists, order, after) => {
+                    Held::Run(mut lists, mut order, mut after) => {
                         // Diagnostics: the fed heap's check names the
                         // lists a released part (`crate::heapfeed::Released`).
                         #[cfg(feature = "diagnostics")]
                         let _released = crate::heapfeed::Released::part();
-                        #[cfg(feature = "diagnostics")]
-                        crate::capture::op(q, || {
-                            format!(
-                                "RUN held submission of {} lists (forced {all})",
-                                order.len()
-                            )
-                        });
-                        // Diagnostics: the part behind this one stands at
-                        // waits that are met already, so the two could have
-                        // been one host submission (one wait for the card,
-                        // each range shaders write compared once).
-                        #[cfg(feature = "diagnostics")]
-                        {
-                            let waits = held.iter().take_while(|h| matches!(h, Held::Value(_))).count();
-                            if waits > 0
-                                && matches!(held.get(waits), Some(Held::Run(..)))
-                                && held[..waits].iter().all(|h| matches!(h, Held::Value(w) if w.met()))
-                            {
-                                crate::copystat::add(crate::copystat::C::PartsTogether, 1);
-                            }
-                        }
                         if crate::host::late()
                             && let Some(host) = crate::host::host()
                         {
-                            // Not waited for: the host keeps the lists
-                            // until they are settled.
                             // SAFETY: a live queue, as above.
                             let kind = unsafe { (*(q as *const Queue)).kind };
-                            host.execute_late(lists, order, crate::queues::for_kind(kind), after);
+                            let hq = crate::queues::for_kind(kind);
+                            let other = 1 - hq;
+                            // Coalesce consecutive `Held::Run` parts separated only by already-met
+                            // `Held::Wait` / `Held::Value` gates (never across `Held::Signal`,
+                            // `Held::Pix`, or a higher cross-queue fence dependency).
+                            // `HLE_SUBMIT_LEAN=0`: one host submission a part, as before.
+                            while submit_lean() {
+                                let gates = held.iter().map(|h| match h {
+                                    Held::Wait(fence, value) => {
+                                        if crate::fence::value(fence.as_this()) >= *value {
+                                            Gate::Met([0; 2])
+                                        } else {
+                                            Gate::Unmet
+                                        }
+                                    }
+                                    Held::Value(wait) => value_met(wait).map_or(Gate::Unmet, Gate::Met),
+                                    Held::Run(_, _, next_after) => Gate::Run(*next_after),
+                                    Held::Signal(..) | Held::Pix(_) => Gate::Stop,
+                                });
+                                let Some((peek, gate_after)) = merge_span(gates, all, after, other) else {
+                                    break;
+                                };
+                                #[cfg(feature = "diagnostics")]
+                                if peek > 0 {
+                                    crate::copystat::add(crate::copystat::C::PartsTogether, 1);
+                                }
+                                for _ in 0..peek {
+                                    match held.remove(0) {
+                                        Held::Wait(..) => {}
+                                        Held::Value(wait) => {
+                                            if all && value_met(&wait).is_none() {
+                                                static SEEN: AtomicU64 = AtomicU64::new(0);
+                                                if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+                                                    tracing::warn!(
+                                                        queue = format_args!("{q:#x}"),
+                                                        ?wait,
+                                                        "queues: a wait for a memory value was not met at a present; the queue runs on"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        _ => unreachable!(),
+                                    }
+                                }
+                                if let Held::Run(more_lists, more_order, more_after) = held.remove(0) {
+                                    after[0] = after[0].max(gate_after[0]).max(more_after[0]);
+                                    after[1] = after[1].max(gate_after[1]).max(more_after[1]);
+                                    let base = lists.len();
+                                    lists.extend(more_lists);
+                                    order.extend(more_order.into_iter().map(|i| i + base));
+                                }
+                            }
+                            #[cfg(feature = "diagnostics")]
+                            crate::capture::op(q, || {
+                                format!(
+                                    "RUN held submission of {} lists (forced {all})",
+                                    order.len()
+                                )
+                            });
+                            host.execute_late(lists, order, hq, after);
                         } else {
+                            #[cfg(feature = "diagnostics")]
+                            crate::capture::op(q, || {
+                                format!(
+                                    "RUN held submission of {} lists (forced {all})",
+                                    order.len()
+                                )
+                            });
                             let _ = after;
                             let ran = {
                                 let runs: Vec<&crate::host::HostList> =
@@ -653,6 +696,58 @@ pub(crate) fn held_report() -> Vec<String> {
 /// fence value from which the card has run what came before the
 /// bottom-of-pipe write that meets it (0: none), which the part behind the
 /// wait goes behind.
+/// What a held entry behind a part that runs is, for [`merge_span`].
+#[derive(Clone, Copy, Debug)]
+enum Gate {
+    /// A wait already met (the fence's value, or a memory value with the
+    /// write that met it on each host queue: [`value_met`]).
+    Met([u64; 2]),
+    /// A wait not met yet.
+    Unmet,
+    /// A part, with its own fence values per host queue.
+    Run([u64; 2]),
+    /// A signal or a PIX operation: nothing is moved across it.
+    Stop,
+}
+
+/// Whether the part that runs now may take the next part with it: only met
+/// waits between them (any wait when `all`, at a present), never a signal or
+/// a PIX operation, and the next part must wait on the other host queue for
+/// no more than this one does (`after[other]`). Then: how many waits lie
+/// between, and the most each host queue's waits ask.
+fn merge_span(gates: impl IntoIterator<Item = Gate>, all: bool, after: [u64; 2], other: usize) -> Option<(usize, [u64; 2])> {
+    let mut gate_after = [0u64; 2];
+    for (i, gate) in gates.into_iter().enumerate() {
+        match gate {
+            Gate::Met(a) => {
+                gate_after[0] = gate_after[0].max(a[0]);
+                gate_after[1] = gate_after[1].max(a[1]);
+            }
+            Gate::Unmet if all => {}
+            Gate::Unmet | Gate::Stop => return None,
+            Gate::Run(next) => {
+                return (gate_after[other].max(next[other]) <= after[other]).then_some((i, gate_after));
+            }
+        }
+    }
+    None
+}
+
+/// Whether consecutive held parts go to the card as one host submission
+/// ([`merge_span`]) and the mip store is trimmed once a frame instead of
+/// once a submission (`crate::mips::submission`). `HLE_SUBMIT_LEAN=0`
+/// turns both off (read once).
+pub(crate) fn submit_lean() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("HLE_SUBMIT_LEAN").map_or(true, |v| v.trim() != "0");
+        if !on {
+            tracing::info!("queues: HLE_SUBMIT_LEAN=0: one host submission a held part, the mip store trimmed every submission");
+        }
+        on
+    })
+}
+
 fn value_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
     if wait.met() {
         return Some([0; 2]);
@@ -1420,6 +1515,48 @@ const fn queue_table(newer: bool) -> [*const (); 38] {
 
 static FUNCTIONS: Table<38> = Table(queue_table(false));
 static NEWER_FUNCTIONS: Table<38> = Table(queue_table(true));
+
+#[cfg(test)]
+mod merge_span_tests {
+    use super::{Gate, merge_span};
+
+    #[test]
+    fn parts_merge_only_across_met_waits() {
+        // Back to back, or behind met waits: merged, with the waits counted.
+        assert_eq!(merge_span([Gate::Run([0; 2])], false, [0; 2], 1), Some((0, [0; 2])));
+        assert_eq!(
+            merge_span([Gate::Met([0; 2]), Gate::Met([3, 0]), Gate::Run([0; 2])], false, [0; 2], 1),
+            Some((2, [3, 0]))
+        );
+        // Nothing behind: nothing to merge.
+        assert_eq!(merge_span([], false, [0; 2], 1), None);
+        assert_eq!(merge_span([Gate::Met([0; 2])], false, [0; 2], 1), None);
+    }
+
+    #[test]
+    fn a_signal_or_a_pix_operation_splits_the_parts() {
+        assert_eq!(merge_span([Gate::Stop, Gate::Run([0; 2])], false, [0; 2], 1), None);
+        assert_eq!(merge_span([Gate::Met([0; 2]), Gate::Stop, Gate::Run([0; 2])], true, [0; 2], 1), None);
+    }
+
+    #[test]
+    fn an_unmet_wait_splits_the_parts_but_at_a_present() {
+        let gates = [Gate::Met([0; 2]), Gate::Unmet, Gate::Run([0; 2])];
+        assert_eq!(merge_span(gates, false, [0; 2], 1), None);
+        assert_eq!(merge_span(gates, true, [0; 2], 1), Some((2, [0; 2])));
+    }
+
+    #[test]
+    fn the_next_part_may_not_wait_longer_on_the_other_queue() {
+        // This part waits for 5 on the other queue (index 1).
+        assert_eq!(merge_span([Gate::Run([9, 5])], false, [0, 5], 1), Some((0, [0; 2])));
+        assert_eq!(merge_span([Gate::Run([0, 6])], false, [0, 5], 1), None);
+        // A met wait's write on the other queue counts too.
+        assert_eq!(merge_span([Gate::Met([0, 7]), Gate::Run([0; 2])], false, [0, 5], 1), None);
+        // On its own queue it may: that queue runs in order anyway.
+        assert_eq!(merge_span([Gate::Met([8, 0]), Gate::Run([0; 2])], false, [0, 5], 1), Some((1, [8, 0])));
+    }
+}
 
 #[cfg(test)]
 mod tests {
