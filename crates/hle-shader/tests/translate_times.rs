@@ -58,7 +58,7 @@ fn translate_all(all: &[Vec<u8>]) -> (Vec<(Result<Vec<u8>, String>, f64)>, f64) 
                     let r = hle_shader::emit::translate(&all[i]).map(|s| s.dxil).map_err(|e| e.to_string());
                     let ms = t.elapsed().as_secs_f64() * 1e3;
                     out.lock().unwrap()[i] = (r, ms);
-                    if i > 0 && i % 2000 == 0 {
+                    if i > 0 && i.is_multiple_of(2000) {
                         println!("  {i} of {}", all.len());
                     }
                 }
@@ -224,7 +224,7 @@ fn translate_profile() {
     }
     let total = samples.len().max(1);
     let mut v: Vec<_> = by_fn.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
     eprintln!("PROFILE {} samples", samples.len());
     for (name, n) in v.iter().take(45) {
         eprintln!("PROFILE {:5.1}% {n:6} {name}", 100.0 * *n as f64 / total as f64);

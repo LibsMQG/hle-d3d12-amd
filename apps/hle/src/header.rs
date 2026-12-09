@@ -295,11 +295,13 @@ fn system() -> System {
         lookup(c"wine_get_version").map(|f| {
             type Get = unsafe extern "C" fn() -> *const c_char;
             type GetHost = unsafe extern "C" fn(*mut *const c_char, *mut *const c_char);
-            let version = text(std::mem::transmute::<_, Get>(f)()).unwrap_or_else(|| "version unknown".to_owned());
-            let build_id = lookup(c"wine_get_build_id").and_then(|f| text(std::mem::transmute::<_, Get>(f)()));
+            // what GetProcAddress gives back
+            type Proc = unsafe extern "system" fn() -> isize;
+            let version = text(std::mem::transmute::<Proc, Get>(f)()).unwrap_or_else(|| "version unknown".to_owned());
+            let build_id = lookup(c"wine_get_build_id").and_then(|f| text(std::mem::transmute::<Proc, Get>(f)()));
             let host = lookup(c"wine_get_host_version").and_then(|f| {
                 let (mut system, mut release) = (std::ptr::null(), std::ptr::null());
-                std::mem::transmute::<_, GetHost>(f)(&mut system, &mut release);
+                std::mem::transmute::<Proc, GetHost>(f)(&mut system, &mut release);
                 Some((text(system)?, text(release)?))
             });
             Wine { version, build_id, host }
