@@ -838,7 +838,10 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
-        let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        let mut passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        if passes & super::bitcode::opt::FOLD != 0 && super::branch_chains() {
+            passes |= super::bitcode::opt::CHAINS;
+        }
         if passes != 0 {
             self.m.optimise(passes);
             let used = self.m.usage();

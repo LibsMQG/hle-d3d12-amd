@@ -120,12 +120,14 @@ pub fn aux_sources() -> &'static [&'static str] {
         include_str!("emit/host.rs"),
         include_str!("emit/rect.rs"),
         include_str!("emit/validator.rs"),
+        include_str!("ir/tests.rs"),
     ]
 }
 
 /// The switches the translation of a shader reads (`HLE_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
+    "HLE_BRANCH_CHAINS",
     "HLE_BVH_FENCES",
     "HLE_COHERENT_VIEWS",
     "HLE_DEFER_DISCARDS",
@@ -135,6 +137,7 @@ pub const SWITCHES: &[&str] = &[
     "HLE_LOOP_EXIT",
     "HLE_LOOP_REPORT",
     "HLE_LOWER_BATCH",
+    "HLE_MEDIAN_BOUNDS",
     "HLE_MESH_EDGE_FLAGS",
     "HLE_SHADER_LOOP_LIMIT",
     "HLE_SHADER_OPT",

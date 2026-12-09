@@ -12,7 +12,7 @@
 //! Local measuring tool, ignored by default:
 //! `cargo test --release -p hle-shader --test driver_times -- --ignored --nocapture`.
 
-#![cfg(windows)]
+#![cfg(all(windows, feature = "host"))]
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,18 +110,18 @@ fn report(rips: &[u64]) {
     }
     let n = rips.len().max(1) as f64;
     let mut v: Vec<_> = by_mod.into_iter().collect();
-    v.sort_by_key(|a| std::cmp::Reverse(a.1));
+    v.sort_by(|a, b| b.1.cmp(&a.1));
     eprintln!("SAMPLES {}", rips.len());
     for (k, c) in v.iter().take(12) {
         eprintln!("MODULE {:5.1}% {k}", 100.0 * *c as f64 / n);
     }
     let mut r: Vec<_> = by_rva.into_iter().collect();
-    r.sort_by_key(|a| std::cmp::Reverse(a.1));
+    r.sort_by(|a, b| b.1.cmp(&a.1));
     for ((m, rva), c) in r.iter().take(25) {
         eprintln!("RVA {:5.1}% {m}+{rva:#x}", 100.0 * *c as f64 / n);
     }
     let mut v: Vec<_> = by_sym.into_iter().collect();
-    v.sort_by_key(|a| std::cmp::Reverse(a.1));
+    v.sort_by(|a, b| b.1.cmp(&a.1));
     for (k, c) in v.iter().take(30) {
         eprintln!("SYMBOL {:5.1}% {}", 100.0 * *c as f64 / n, k.chars().take(110).collect::<String>());
     }

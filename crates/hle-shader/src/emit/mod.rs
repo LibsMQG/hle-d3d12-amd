@@ -236,6 +236,28 @@ pub fn join_edges() -> bool {
     *ON.get_or_init(|| windows_switch("HLE_JOIN_EDGES"))
 }
 
+/// `HLE_BRANCH_CHAINS`: a chain of checks that each leave for one block, one block and one
+/// branch per check, is made one block and one branch ([`bitcode::opt::CHAINS`]). Exact: only
+/// arithmetic and compares move, and a joined condition reads a check only where it was
+/// reached. AMD's compiler spent 36 s on one compute program of the title made of a thousand
+/// such blocks. Off unless `1`: there its checks are nested (each level joins in a block of its
+/// own), so only 48 chains fold (84 bytes of 128,796, no driver time measured apart from the
+/// noise). Part of the translation: the shader cache keys on it ([`crate::SWITCHES`]).
+pub fn branch_chains() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_BRANCH_CHAINS").ok().as_deref().map(str::trim) == Some("1"))
+}
+
+/// `HLE_MEDIAN_BOUNDS`: an integer median of three whose bounds are constants is one
+/// `max` and one `min` (a clamp), one with the type's least or greatest value among its
+/// inputs the `min` or `max` of the other two, and one of three constants a constant, in
+/// place of four compare-and-picks. Exact. On unless `0`. Part of the translation: the shader
+/// cache keys on it ([`crate::SWITCHES`]).
+pub fn median_bounds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_MEDIAN_BOUNDS").ok().as_deref().map(str::trim) != Some("0"))
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
