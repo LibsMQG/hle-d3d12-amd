@@ -2639,14 +2639,14 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
 /// squares in the sky while the camera turns.
 const VIEW_SLACK: u64 = 4096;
 
-/// `HLE_VIEW_SLACK=1` (off by default; read once): typed buffer views get [`VIEW_SLACK`];
-/// off, they stop at the title's last element, as before.
+/// `HLE_VIEW_SLACK` unset or anything but `0` (read once): typed buffer views get
+/// [`VIEW_SLACK`]; `0` stops them at the title's last element, as before.
 fn view_slack_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("HLE_VIEW_SLACK").ok().as_deref().map(str::trim) == Some("1");
-        if on {
-            tracing::info!("typed buffer views: HLE_VIEW_SLACK=1, they reach 4 KiB past the last element");
+        let on = std::env::var("HLE_VIEW_SLACK").ok().as_deref().map(str::trim) != Some("0");
+        if !on {
+            tracing::info!("typed buffer views: HLE_VIEW_SLACK=0, they stop at the title's last element");
         }
         on
     })

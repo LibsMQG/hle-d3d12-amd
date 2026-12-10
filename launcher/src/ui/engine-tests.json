@@ -7,44 +7,8 @@
   "about": "Shader translation: the game's old-style multiplies done the exact way, as before release 2301. For the blocky ghosting or watermark on moving surfaces that FSR 3.1 does not fully take away.",
   "look": "moving floors, the terrarium glass and other surfaces while the camera moves: the trails or the pattern gone or still there.",
   "cost": "The first menu translates every shader again, once: 20-45 minutes on a new install, about a minute and a half where the shaders made before release 2301 are still on disk. Going back to the release default costs the same once more.",
-  "tried": "Exact: the ghosting and the grain on moving and sunlit surfaces looked the same. Set it back to Release default."
-},
-{
-  "key": "HLE_RETIRED_NULL",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "Retired descriptors made empty (off)",
-  "about": "Turns off the fix that empties a retired slot of the card's descriptor heap before it is used again (a community fix, release 0814).",
-  "look": "flickering or pieces of an old picture on surfaces, a lost graphics device.",
-  "cost": ""
-},
-{
-  "key": "HLE_STALE_TAKEN_SKIP",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "Old slots skipped after a renderer reset (off)",
-  "about": "Turns off the fix that leaves alone the old slots over the card's memory after a renderer reset (a change of motion blur, anti-aliasing or upscaler in F10).",
-  "look": "after a change in F10, errors in the game's report (regions) and a short stall.",
-  "cost": ""
-},
-{
-  "key": "HLE_RT_KEEP_WHOLE",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "Ray tracing structures kept whole (off)",
-  "about": "Turns off keeping whole the ray tracing structures of moving things (characters, vehicles): they are compacted again.",
-  "look": "ray traced shadows and reflections of characters and vehicles: missing or broken pieces.",
-  "cost": ""
-},
-{
-  "key": "HLE_NVIDIA_SHADOW_REPLACE",
-  "values": ["0"],
-  "labels": ["Off (the game's own program)"],
-  "label": "Sun shadow replacement shader (off)",
-  "about": "The sun's tiled shadow program runs as a replacement shader, written against blocky shadows on other cards and used on every card. Off, the game's own program is translated and runs instead. For sun shadow edges that look dotted and stair-stepped and whose dots move.",
-  "look": "the edges of the sun's shadows on floors and walls (a window's light on the floor): the moving dots and steps gone, or blocky shadows instead.",
-  "cost": "No shader rebuild: only the game's own sun shadow program is translated and made, once, at the first menu.",
-  "tried": "Off: the grain in sunlit patches and the dotted sun shadow edges stayed; no blocky shadows came."
+  "tried": "Exact: the ghosting and the grain on moving and sunlit surfaces looked the same. Set it back to Release default.",
+  "group": "Try something new"
 },
 {
   "key": "HLE_AMD_GLASS_PREPASS",
@@ -54,97 +18,8 @@
   "about": "On an AMD card the engine leaves out the 6 pipelines of the game's breakable-glass prepass, because an older AMD driver's shader compiler crashed on them. On, they are made and drawn as on the console.",
   "look": "windows and glass that break: their look, and the game starting without a crash at the first menu.",
   "cost": "The 6 glass pipelines are made at the first menu, once. If the game stops while it prepares the shaders, set this back.",
-  "tried": "On: the 6 pipelines were made and the game ran with no crash on this PC's driver; the grain in sunlit patches stayed."
-},
-{
-  "key": "HLE_DEVICE_WATCHDOG_FEED",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "Game kept alive while the graphics device is made (off)",
-  "about": "Turns off feeding the game's 30 s watchdog while the graphics driver makes the device. After a long pause the driver can read its whole shader cache from the disk there (50 s and more), and the game's watchdog then closed the game at the first start.",
-  "look": "the first start after a long pause: off, the game can close by itself before the menu.",
-  "cost": ""
-},
-{
-  "key": "HLE_WARM_PLAYER_KEEP",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "Quick start kept with Frame times and player choices (off)",
-  "about": "Turns off keeping the quick start's list of ready pipelines when only the frame times file, input, languages, the overlay or live picture settings change. Off, Frame times on makes every start prepare the pipelines' descriptions again.",
-  "look": "the second start's menu: how long it takes; the log's manifest_skipped (about 80,000 on, 0 off).",
-  "cost": ""
-},
-{
-  "key": "HLE_THICK3D_ADDRLIB",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "Volume textures laid out as AMD's (off)",
-  "about": "Turns off the layout of volume textures (clouds, fog) as AMD's address library has it: they are read the old way.",
-  "look": "the sky and the clouds: squares or blocks in them.",
-  "cost": ""
-},
-{
-  "key": "HLE_KILLS_GO_ON",
-  "values": ["0"],
-  "labels": ["Off (first menu rebuilds shaders)"],
-  "label": "Discarded pixels run on (off)",
-  "about": "Shader translation: turns off running discarded pixels to the shader's end (the outlines of tree crowns).",
-  "look": "the edges of leaves and tree crowns: outlines or holes.",
-  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more."
-},
-{
-  "key": "HLE_FLOAT_BITCASTS",
-  "values": ["0"],
-  "labels": ["Off (first menu rebuilds shaders)"],
-  "label": "Float values kept as floats (off)",
-  "about": "Shader translation: turns off keeping as a float a value that only carries a float's bits (smaller shaders, same picture).",
-  "look": "nothing should change in the picture; the first menu's time.",
-  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more."
-},
-{
-  "key": "HLE_AMD_HOLD_WIDE",
-  "values": ["0"],
-  "labels": ["Off (8 workers)"],
-  "label": "More shader workers at the menu on AMD (off)",
-  "about": "Turns off sizing the menu's shader workers to this PC on an AMD card: 8 workers, as before.",
-  "look": "how long the first menu takes when the shaders are prepared again.",
-  "cost": ""
-},
-{
-  "key": "HLE_FSR_KEEP",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
-  "label": "FSR kept across a renderer reset (off)",
-  "about": "Turns off keeping AMD FSR when the game makes its renderer again from F10: FSR is made again each time.",
-  "look": "the pause after a change of motion blur or anti-aliasing in F10.",
-  "cost": ""
-},
-{
-  "key": "HLE_RT_UPDATE_CHECK",
-  "values": ["1"],
-  "labels": ["On (test)"],
-  "label": "Ray tracing structure checks (on)",
-  "about": "Turns on four community fixes for the ray tracing structures of moving things: an update in place only when it matches the structure's build (otherwise a full build), barriers between overlapping builds and before copies, and ray tracing writes on one queue waiting for the other queue's ray tracing work. Off by default until tested.",
-  "look": "the halo around characters and moving bodies: smaller or gone. In the game's report, the ray tracing line's 'updates without a structure': a big rise means many updates were wrong before.",
-  "cost": ""
-},
-{
-  "key": "HLE_VIEW_SLACK",
-  "values": ["1"],
-  "labels": ["On (test)"],
-  "label": "Buffer views reach past their end (on)",
-  "about": "Turns on a community fix: the card's typed buffer views reach 4 KiB past the last element, as on the console. The fog's ray tiles write there; without it their blocks keep the fog and clouds of two frames before. Off by default until tested.",
-  "look": "the sky and the fog while the camera turns: old 8x8 squares gone.",
-  "cost": ""
-},
-{
-  "key": "HLE_GEOMETRY_WHOLE",
-  "values": ["1"],
-  "labels": ["On (test)"],
-  "label": "Streamed geometry whole in card memory (on)",
-  "about": "Turns on a community change: on cards with 14 GB or more, streamed geometry is kept whole in card memory instead of being mapped in tiles, which held up the copy queue. Off by default until tested.",
-  "look": "stutter while streaming the world and while driving: less. Card memory a little higher.",
-  "cost": ""
+  "tried": "On: the 6 pipelines were made and the game ran with no crash on this PC's driver; the grain in sunlit patches stayed.",
+  "group": "Try something new"
 },
 {
   "key": "HLE_STREAM_ASIDE",
@@ -153,7 +28,119 @@
   "label": "Texture streaming on its own threads (on)",
   "about": "Turns on the streamed textures' work off the submission thread. Off since release 2301, after a graphics card hang at a world load.",
   "look": "the world loads (a hang there), stutter in the dense city. Turn on Graphics card crash report (DRED) with it.",
-  "cost": ""
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_RETIRED_NULL",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Retired descriptors made empty (off)",
+  "about": "Turns off the fix that empties a retired slot of the card's descriptor heap before it is used again (a community fix, release 0814).",
+  "look": "flickering or pieces of an old picture on surfaces, a lost graphics device.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_STALE_TAKEN_SKIP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Old slots skipped after a renderer reset (off)",
+  "about": "Turns off the fix that leaves alone the old slots over the card's memory after a renderer reset (a change of motion blur, anti-aliasing or upscaler in F10).",
+  "look": "after a change in F10, errors in the game's report (regions) and a short stall.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_RT_KEEP_WHOLE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Ray tracing structures kept whole (off)",
+  "about": "Turns off keeping whole the ray tracing structures of moving things (characters, vehicles): they are compacted again.",
+  "look": "ray traced shadows and reflections of characters and vehicles: missing or broken pieces.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_NVIDIA_SHADOW_REPLACE",
+  "values": ["0"],
+  "labels": ["Off (the game's own program)"],
+  "label": "Sun shadow replacement shader (off)",
+  "about": "The sun's tiled shadow program runs as a replacement shader, written against blocky shadows on other cards and used on every card. Off, the game's own program is translated and runs instead. For sun shadow edges that look dotted and stair-stepped and whose dots move.",
+  "look": "the edges of the sun's shadows on floors and walls (a window's light on the floor): the moving dots and steps gone, or blocky shadows instead.",
+  "cost": "No shader rebuild: only the game's own sun shadow program is translated and made, once, at the first menu.",
+  "tried": "Off: the grain in sunlit patches and the dotted sun shadow edges stayed; no blocky shadows came.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_DEVICE_WATCHDOG_FEED",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Game kept alive while the graphics device is made (off)",
+  "about": "Turns off feeding the game's 30 s watchdog while the graphics driver makes the device. After a long pause the driver can read its whole shader cache from the disk there (50 s and more), and the game's watchdog then closed the game at the first start.",
+  "look": "the first start after a long pause: off, the game can close by itself before the menu.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_WARM_PLAYER_KEEP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Quick start kept with Frame times and player choices (off)",
+  "about": "Turns off keeping the quick start's list of ready pipelines when only the frame times file, input, languages, the overlay or live picture settings change. Off, Frame times on makes every start prepare the pipelines' descriptions again.",
+  "look": "the second start's menu: how long it takes; the log's manifest_skipped (about 80,000 on, 0 off).",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_THICK3D_ADDRLIB",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Volume textures laid out as AMD's (off)",
+  "about": "Turns off the layout of volume textures (clouds, fog) as AMD's address library has it: they are read the old way.",
+  "look": "the sky and the clouds: squares or blocks in them.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_KILLS_GO_ON",
+  "values": ["0"],
+  "labels": ["Off (first menu rebuilds shaders)"],
+  "label": "Discarded pixels run on (off)",
+  "about": "Shader translation: turns off running discarded pixels to the shader's end (the outlines of tree crowns).",
+  "look": "the edges of leaves and tree crowns: outlines or holes.",
+  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_FLOAT_BITCASTS",
+  "values": ["0"],
+  "labels": ["Off (first menu rebuilds shaders)"],
+  "label": "Float values kept as floats (off)",
+  "about": "Shader translation: turns off keeping as a float a value that only carries a float's bits (smaller shaders, same picture).",
+  "look": "nothing should change in the picture; the first menu's time.",
+  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_AMD_HOLD_WIDE",
+  "values": ["0"],
+  "labels": ["Off (8 workers)"],
+  "label": "More shader workers at the menu on AMD (off)",
+  "about": "Turns off sizing the menu's shader workers to this PC on an AMD card: 8 workers, as before.",
+  "look": "how long the first menu takes when the shaders are prepared again.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_FSR_KEEP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "FSR kept across a renderer reset (off)",
+  "about": "Turns off keeping AMD FSR when the game makes its renderer again from F10: FSR is made again each time.",
+  "look": "the pause after a change of motion blur or anti-aliasing in F10.",
+  "cost": "",
+  "group": "Turn a fix off"
 },
 {
   "key": "HLE_LOG_REPORTS",
@@ -162,7 +149,8 @@
   "label": "All diagnostic log lines (on)",
   "about": "Every periodic and diagnostic line of the log, for a test run. Errors and warnings are always in it.",
   "look": "nothing in game; the log is longer.",
-  "cost": ""
+  "cost": "",
+  "group": "Logs and crash report"
 },
 {
   "key": "HLE_LOG_PARTS",
@@ -171,7 +159,8 @@
   "label": "Which parts are on, in the log (on)",
   "about": "Lines at the start of the log saying which part is on and why (FSR version, ray tracing, heaps).",
   "look": "nothing in game.",
-  "cost": ""
+  "cost": "",
+  "group": "Logs and crash report"
 },
 {
   "key": "HLE_SUBMIT_STAGES",
@@ -180,7 +169,8 @@
   "label": "Submission stage times, in the log (on)",
   "about": "Times each stage of sending the frame's work to the card, in the log at every report.",
   "look": "nothing in game.",
-  "cost": ""
+  "cost": "",
+  "group": "Logs and crash report"
 },
 {
   "key": "HLE_D3D12_DRED",
@@ -189,6 +179,7 @@
   "label": "Graphics card crash report (DRED) (on)",
   "about": "If the graphics card hangs or the device is lost, the log names the command it stopped at. A small processor cost; empty command lists are sent again while it is on.",
   "look": "nothing in game; send the log if the game stops.",
-  "cost": ""
+  "cost": "",
+  "group": "Logs and crash report"
 }
 ]

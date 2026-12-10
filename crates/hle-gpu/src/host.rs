@@ -12946,7 +12946,7 @@ impl HostList {
     /// Notes that this list recorded a ray-tracing traversal read so cross-queue
     /// submissions carrying RT structure/positions writes are ordered against it.
     pub(crate) fn note_rt_read(&self) {
-        // (without `HLE_RT_UPDATE_CHECK=1`: the queues meet as before)
+        // (`HLE_RT_UPDATE_CHECK=0`: the queues meet as before)
         if !crate::rt::update_check() {
             return;
         }
@@ -12957,7 +12957,7 @@ impl HostList {
     /// Notes that this list recorded a ray-tracing structure/positions write so
     /// cross-queue submissions carrying RT reads or writes are ordered against it.
     pub(crate) fn note_rt_write(&self) {
-        // (without `HLE_RT_UPDATE_CHECK=1`: the queues meet as before)
+        // (`HLE_RT_UPDATE_CHECK=0`: the queues meet as before)
         if !crate::rt::update_check() {
             return;
         }

@@ -1953,7 +1953,7 @@ function engineInMore(k) {
 function renderEngineTests(q) {
   const list = (ENGINE || []).filter(e => !q || (e.label + ' ' + e.key + ' ' + e.about).toLowerCase().includes(q));
   if (!list.length) return null;
-  const rows = list.map(e => {
+  const row = e => {
     const now = engineValue(e.key);
     const more = engineInMore(e.key);
     const ctl = h('select', { id: 'lab-engine-' + e.key, 'aria-label': e.label, disabled: !!run, onchange: ev => engineSet(e.key, ev.target.value) },
@@ -1969,10 +1969,17 @@ function renderEngineTests(q) {
         more != null ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The extra settings (Diagnostics, More) have ' + e.key + '=' + more + ': that one counts, not this choice.') : null,
         h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))),
       h('div', { class: 'ctl' }, ctl));
-  });
+  };
+  // Grouped as the list has them (ui/engine-tests.json "group"): try a new part, turn a fix off, logs.
+  const groups = [];
+  for (const e of list) {
+    const g = groups.find(x => x.name === (e.group || ''));
+    if (g) g.items.push(e); else groups.push({ name: e.group || '', items: [e] });
+  }
+  const rows = groups.map(g => [g.name ? h('div', { class: 'lbl', style: 'margin:10px 0 4px' }, g.name) : null, h('div', { class: 'card' }, g.items.map(row))]);
   return h('section', null, h('h2', { class: 'lbl' }, 'Engine tests'),
     h('div', { class: 'note', style: 'margin:0 0 8px' }, "Engine switches for a test, chosen here instead of typed in More. Each one starts at the release's default; set one, Start, play where it should show, close: Home's report lists it. If the extra settings (More) name the same switch, More wins. Changed with the game closed."),
-    h('div', { class: 'card' }, rows));
+    rows);
 }
 function renderLab() {
   if (!labAsked) { labAsked = true; post('labGet'); }

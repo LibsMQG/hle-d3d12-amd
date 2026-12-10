@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Afternoon, sky squares gone, geometry kept whole, ray tracing checks on
+- On by default now, after the tests on the last version: old 8x8 squares in the sky and fog while the camera
+  turns are gone (HLE_VIEW_SLACK); streamed geometry is kept whole in card memory on 14 GB+ cards
+  (HLE_GEOMETRY_WHOLE); ray tracing structure checks (HLE_RT_UPDATE_CHECK). Each can be turned off with =0, and
+  they have left the Lab.
+- Lab, Engine tests: in three groups, "Try something new", "Turn a fix off", "Logs and crash report".
+
 ## 2026-12-10 Afternoon, ray tracing, sky and geometry tests, stability fixes
 - Lab, Engine tests, all off: "Ray tracing structure checks" (HLE_RT_UPDATE_CHECK=1, for the halo around moving
   bodies), "Buffer views reach past their end" (HLE_VIEW_SLACK=1, for old squares in the sky and fog when the

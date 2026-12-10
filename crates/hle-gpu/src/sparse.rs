@@ -302,12 +302,16 @@ const GEOMETRY_WHOLE_VRAM: u64 = 14 << 30;
 
 /// Whether an adapter with `dedicated_vram` bytes has enough dedicated VRAM to
 /// commit streamed geometry buffers whole instead of tile-mapping them.
-/// `HLE_GEOMETRY_WHOLE=1` (off by default; read once): streamed geometry is made whole on
-/// cards with [`GEOMETRY_WHOLE_VRAM`]; off, it stays tile-mapped on every card, as before.
+/// `HLE_GEOMETRY_WHOLE` unset or anything but `0` (read once): streamed geometry is made whole
+/// on cards with [`GEOMETRY_WHOLE_VRAM`]; `0` keeps it tile-mapped on every card, as before.
 fn geometry_whole_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("HLE_GEOMETRY_WHOLE").ok().as_deref().map(str::trim) == Some("1")
+        let on = std::env::var("HLE_GEOMETRY_WHOLE").ok().as_deref().map(str::trim) != Some("0");
+        if !on {
+            tracing::info!("streamed geometry: HLE_GEOMETRY_WHOLE=0, tile-mapped as before");
+        }
+        on
     })
 }
 

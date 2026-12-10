@@ -2335,7 +2335,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
         let copy_positions = from_range.is_some() && range.is_some();
-        // (without `HLE_RT_UPDATE_CHECK=1`: only the source, as before)
+        // (with `HLE_RT_UPDATE_CHECK=0`: only the source, as before)
         let (pre_targets, pre_len) = if update_check() {
             pre_copy_uav_targets(&from_resource, &resource, copy_positions.then_some(&ready.copies._pool))
         } else {
@@ -3579,20 +3579,18 @@ fn kept_whole(updatable: bool, on: bool) -> bool {
     updatable && on
 }
 
-/// Whether the ray-tracing structure checks are on: `HLE_RT_UPDATE_CHECK=1` (off by default;
-/// read once; said once in the log when on). On: an in-place update
+/// Whether the ray-tracing structure checks are on: `HLE_RT_UPDATE_CHECK` unset or anything
+/// but `0` (read once; said once in the log when off). On: an in-place update
 /// only when the flags and geometry match the structure's build ([`update_compatible`]),
 /// barriers between overlapping builds of one batch ([`batch_needs_barrier`]), barriers on the
 /// destination and the positions pool before a copy ([`pre_copy_uav_targets`]), and ray-tracing
-/// writes ordered against the other queue's ray-tracing work. Off: all as before.
+/// writes ordered against the other queue's ray-tracing work. `0`: all as before.
 pub(crate) fn update_check() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("HLE_RT_UPDATE_CHECK").ok().as_deref().map(str::trim) == Some("1");
-        if on {
-            tracing::info!(
-                "host ray tracing: HLE_RT_UPDATE_CHECK=1, updates checked against their build, overlapping builds and copies kept apart"
-            );
+        let on = std::env::var("HLE_RT_UPDATE_CHECK").ok().as_deref().map(str::trim) != Some("0");
+        if !on {
+            tracing::info!("host ray tracing: HLE_RT_UPDATE_CHECK=0, updates and copies as before");
         }
         on
     })
