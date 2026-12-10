@@ -45,6 +45,24 @@
   "cost": "No shader rebuild: only the game's own sun shadow program is translated and made, once, at the first menu."
 },
 {
+  "key": "HLE_DEVICE_WATCHDOG_FEED",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Game kept alive while the graphics device is made (off)",
+  "about": "Turns off feeding the game's 30 s watchdog while the graphics driver makes the device. After a long pause the driver can read its whole shader cache from the disk there (50 s and more), and the game's watchdog then closed the game at the first start.",
+  "look": "the first start after a long pause: off, the game can close by itself before the menu.",
+  "cost": ""
+},
+{
+  "key": "HLE_WARM_PLAYER_KEEP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Quick start kept with Frame times and player choices (off)",
+  "about": "Turns off keeping the quick start's list of ready pipelines when only the frame times file, input, languages, the overlay or live picture settings change. Off, Frame times on makes every start prepare the pipelines' descriptions again.",
+  "look": "the second start's menu: how long it takes; the log's manifest_skipped (about 80,000 on, 0 off).",
+  "cost": ""
+},
+{
   "key": "HLE_THICK3D_ADDRLIB",
   "values": ["0"],
   "labels": ["Off (as before)"],

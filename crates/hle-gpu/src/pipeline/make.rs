@@ -1362,6 +1362,7 @@ fn feeder() {
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || at_device()
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
@@ -1374,6 +1375,10 @@ fn feeder() {
                         fed = true;
                         if feeds_always() {
                             tracing::info!("title's watchdog: fed for the whole run (GPU-based validation is on)");
+                        } else if at_device() {
+                            tracing::info!(
+                                "title's watchdog: fed while the host device is made (HLE_DEVICE_WATCHDOG_FEED=0 turns it off)"
+                            );
                         } else {
                             tracing::info!("title's watchdog: fed while pipelines are being made");
                         }
@@ -1391,6 +1396,103 @@ fn feeder() {
 
 /// Times the watchdog was fed ([`feeder`]).
 static FEEDS: AtomicU64 = AtomicU64::new(0);
+
+/// When the host device began to be made ([`DeviceFeed`]), in ms since
+/// [`device_epoch`] plus one; 0 while it is not being made.
+static AT_DEVICE: AtomicU64 = AtomicU64::new(0);
+
+/// The longest the watchdog is fed for one device creation: past this a
+/// driver that has not returned is taken as hung, and the title's watchdog
+/// may end the run as before.
+const DEVICE_FEED_MAX: Duration = Duration::from_secs(300);
+
+fn device_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// `HLE_DEVICE_WATCHDOG_FEED`: whether the title's watchdog is fed while
+/// the host device is made (default); `0` or `off` leaves it as before.
+fn device_feed_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| device_feed_switch(std::env::var("HLE_DEVICE_WATCHDOG_FEED").ok().as_deref()))
+}
+
+fn device_feed_switch(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
+}
+
+/// Whether the feeder feeds for a device creation begun at `began` (ms
+/// plus one, [`AT_DEVICE`]) when it is `now` ms: while it lasts, for at
+/// most [`DEVICE_FEED_MAX`].
+fn device_feeds(began: u64, now: u64) -> bool {
+    began != 0 && now.saturating_sub(began - 1) < DEVICE_FEED_MAX.as_millis() as u64
+}
+
+/// Held while the host device is made (`D3D12CreateDevice`): the title's
+/// watchdog is fed meanwhile ([`feeder`]).
+///
+/// The AMD driver opens its shader cache for the process inside
+/// `D3D12CreateDevice`; after a long pause, with that cache (13 GB on one
+/// PC) out of the system's file cache, it read it from the disk for 50 s
+/// and more, while the title's main thread waited for its renderer and the
+/// title's watchdog ended the run after 30 s (`+0x2215c35`, the first start
+/// after an update; the second start made the device in 6 s).
+pub struct DeviceFeed {
+    on: bool,
+}
+
+impl DeviceFeed {
+    /// From here until the returned value is dropped.
+    pub fn begin() -> Self {
+        let on = device_feed_on();
+        if on {
+            let now = device_epoch().elapsed().as_millis() as u64;
+            AT_DEVICE.store(now + 1, Ordering::Relaxed);
+            feeder();
+        }
+        Self { on }
+    }
+}
+
+impl Drop for DeviceFeed {
+    fn drop(&mut self) {
+        if self.on {
+            AT_DEVICE.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether the feeder feeds for a host device being made now.
+fn at_device() -> bool {
+    device_feeds(AT_DEVICE.load(Ordering::Relaxed), device_epoch().elapsed().as_millis() as u64)
+}
+
+#[cfg(test)]
+mod device_feed_tests {
+    use super::*;
+
+    #[test]
+    fn the_device_feed_is_on_unless_turned_off() {
+        assert!(device_feed_switch(None));
+        assert!(device_feed_switch(Some("1")));
+        assert!(device_feed_switch(Some("")));
+        for off in ["0", "off", " OFF ", "false", "no"] {
+            assert!(!device_feed_switch(Some(off)), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_device_feed_lasts_while_the_device_is_made_up_to_its_limit() {
+        // Not being made.
+        assert!(!device_feeds(0, 10_000));
+        // Begun at 0 ms (stored as 1), and at 5 s.
+        assert!(device_feeds(1, 0));
+        assert!(device_feeds(1, 60_000));
+        assert!(device_feeds(5_001, 5_000 + 299_999));
+        assert!(!device_feeds(5_001, 5_000 + 300_000));
+    }
+}
 
 /// The waits past the frame's budget ([`wait_lasting`]) go only to work
 /// the title asks for once (as first made they did not):

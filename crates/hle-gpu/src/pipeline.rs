@@ -990,6 +990,8 @@ pub fn stacks_at_stall(dump: fn()) {
 }
 
 pub use make::configure_graphics_pipeline_residency;
+/// Feeds the title's watchdog while the host device is made (`crate::host`).
+pub(crate) use make::DeviceFeed;
 
 /// Keeps compiled host pipelines, and the list of the pipelines the title
 /// creates, in `dir` (a folder of the cache) across runs.

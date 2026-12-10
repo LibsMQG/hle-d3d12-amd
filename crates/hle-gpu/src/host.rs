@@ -3678,7 +3678,22 @@ fn create() -> windows::core::Result<Host> {
         if pix || (native && GetModuleHandleW(w!("WinPixTimingCapturer.dll")).is_ok()) {
             crate::pix::mark_attached();
         }
-        let device = create_host_device()?;
+        // The title's watchdog is fed while the driver makes the device: after
+        // a long pause it can read its whole shader cache from the disk in
+        // here, past the watchdog's 30 s (`DeviceFeed`).
+        let device = {
+            let began = std::time::Instant::now();
+            let _feed = crate::pipeline::DeviceFeed::begin();
+            let device = create_host_device();
+            let s = began.elapsed().as_secs_f64();
+            if s >= 25.0 {
+                tracing::warn!(
+                    seconds = format_args!("{s:.1}"),
+                    "host device: the graphics driver took {s:.1} s to make the device (it reads its shader cache after a long pause); the title's watchdog was fed meanwhile unless HLE_DEVICE_WATCHDOG_FEED=0"
+                );
+            }
+            device?
+        };
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
         crate::tdr::log();

@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 17] = [
+const RUNTIME_ONLY: [&str; 18] = [
     "HLE_PRELOAD",
     "HLE_KEEP_GRAPHICS_PIPELINES",
     "HLE_KEEP_DRAWN_PIPELINES",
@@ -66,9 +66,50 @@ const RUNTIME_ONLY: [&str; 17] = [
     "HLE_WARM_MANIFEST",
     "HLE_WARM_DIAG_KEEP",
     "HLE_WARM_MODULE_BYTES",
+    "HLE_WARM_PLAYER_KEEP",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
-const DIAGNOSTIC_ONLY: [&str; 4] = ["HLE_STALL_S", "HLE_STACKS", "HLE_STACKS_AT_KILL", "HLE_TITLE_WATCHDOG"];
+const DIAGNOSTIC_ONLY: [&str; 6] = [
+    "HLE_STALL_S",
+    "HLE_STACKS",
+    "HLE_STACKS_AT_KILL",
+    "HLE_TITLE_WATCHDOG",
+    "HLE_DEVICE_WATCHDOG_FEED",
+    "HLE_D3D12_DRED",
+];
+/// Nor, unless `HLE_WARM_PLAYER_KEEP=0`, the launcher's player choices that
+/// no pipeline description reads: the frame times file (a new name every
+/// start, so with "Frame times" on no start found the manifest), input,
+/// prompts, languages, the overlay, the driver cache read ahead, and the
+/// settings the title takes while it runs (F10, `When::Now`).
+const PLAYER_ONLY: [&str; 19] = [
+    "HLE_FRAMETIMES",
+    "HLE_MOUSE_SENS",
+    "HLE_MOUSE_INVERT_Y",
+    "HLE_DS_TRIGGERS",
+    "HLE_DS_HAPTICS",
+    "HLE_VEHICLE_AUTO_CENTER",
+    "HLE_KEYBOARD_DRIVING",
+    "HLE_CONTROLS",
+    "HLE_PROMPTS",
+    "HLE_PROMPTS_LIVE",
+    "HLE_LANGUAGE",
+    "HLE_GAME_LANGUAGE",
+    "HLE_PERF_OVERLAY",
+    "HLE_DRIVER_CACHE_WARM",
+    "HLE_ANTILAG2",
+    "HLE_EXPOSURE",
+    "HLE_HUD_SCALE",
+    "HLE_HUD_PLACEMENT",
+    "HLE_SHARPENING",
+];
+
+/// `HLE_WARM_PLAYER_KEEP`: whether [`PLAYER_ONLY`] stay out of the identity
+/// (default); `0` puts them back in.
+fn player_keep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch_on(std::env::var("HLE_WARM_PLAYER_KEEP").ok().as_deref()))
+}
 
 /// `HLE_WARM_DIAG_KEEP`: whether [`DIAGNOSTIC_ONLY`] stay out of the
 /// identity (default), so a diagnostic run keeps the normal run's manifest;
@@ -185,8 +226,9 @@ pub(crate) fn load() {
     let Some(identity) = identity_now(dir) else { return };
     tracing::info!(
         diag_keep = diag_keep(),
+        player_keep = player_keep(),
         module_bytes = module_bytes_on(),
-        "pipeline warm manifest: stall/stack/watchdog switches kept out of its identity (HLE_WARM_DIAG_KEEP; 0 puts them back), D3D12 modules known by their bytes (HLE_WARM_MODULE_BYTES; 0 = path, size and time)"
+        "pipeline warm manifest: stall/stack/watchdog switches kept out of its identity (HLE_WARM_DIAG_KEEP; 0 puts them back), the launcher's player choices too (frame times file, input, languages; HLE_WARM_PLAYER_KEEP; 0 puts them back), D3D12 modules known by their bytes (HLE_WARM_MODULE_BYTES; 0 = path, size and time)"
     );
     let path = dir.join(FILE);
     let (entries, found) = match std::fs::read(&path) {
@@ -597,6 +639,7 @@ fn affects_blobs(key: &OsStr) -> bool {
     (key.starts_with("HLE_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !(diag_keep() && DIAGNOSTIC_ONLY.contains(&key.as_str()))
+        && !(player_keep() && PLAYER_ONLY.contains(&key.as_str()))
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
 
@@ -750,6 +793,29 @@ mod tests {
         assert_ne!(with(Some(("HLE_RESOLUTION", "3840x2160"))), base);
     }
 
+    /// "Frame times" names a new file every start: with it on, a start
+    /// still finds the manifest the one before wrote, and so do the other
+    /// player choices; a description input still changes the identity.
+    #[test]
+    fn the_frame_times_file_and_player_choices_keep_the_warm_manifest() {
+        let with = |extra: &[(&str, &str)]| {
+            let mut p = parts();
+            let vars = [("HLE_SHADER_REPLACE", "1")].into_iter().chain(extra.iter().copied());
+            p.env = blob_env(vars.map(|(k, v)| (OsString::from(k), OsString::from(v))));
+            p.identity()
+        };
+        let base = with(&[]);
+        let first = with(&[("HLE_FRAMETIMES", "C:/logs/frametimes-20261210-123414.txt")]);
+        let second = with(&[("HLE_FRAMETIMES", "C:/logs/frametimes-20261210-123458.txt")]);
+        assert_eq!(first, base, "HLE_FRAMETIMES changed the identity");
+        assert_eq!(second, first, "a new frame times file changed the identity");
+        for key in PLAYER_ONLY {
+            assert_eq!(with(&[(key, "v")]), base, "{key} changed the identity");
+        }
+        assert_eq!(with(&[("HLE_D3D12_DRED", "1"), ("HLE_DEVICE_WATCHDOG_FEED", "0")]), base);
+        assert_ne!(with(&[("HLE_FRAMETIMES", "x"), ("HLE_RESOLUTION", "3840x2160")]), base);
+    }
+
     /// No runtime knob, by name or prefix, leaves out of the identity a
     /// variable a blob's name follows from: the translator's switches, the
     /// shader replacements, or the blobs' own switch.
@@ -762,6 +828,10 @@ mod tests {
         }
         for knob in RUNTIME_ONLY {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
+        }
+        for input in hle_shader::SWITCHES.iter().copied() {
+            assert!(!PLAYER_ONLY.contains(&input), "{input} is listed as a player choice");
+            assert!(!DIAGNOSTIC_ONLY.contains(&input), "{input} is listed as diagnostic-only");
         }
     }
 

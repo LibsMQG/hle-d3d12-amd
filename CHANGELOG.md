@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Afternoon, first start after a pause, quick start with Frame times
+- The first start after a long pause no longer closes before the menu while the graphics driver reads its
+  shader cache (HLE_DEVICE_WATCHDOG_FEED=0 turns it off).
+- With Frame times on, the second start again reuses the quick-start list of ready pipelines
+  (HLE_WARM_PLAYER_KEEP=0 turns it off). Both switches are in the Lab.
+
 ## 2026-12-10 Afternoon, live numbers while the launcher counts the shader cache
 - Launcher: while it counts the pipeline cache it shows live numbers (counted, per second, time, MB read)
   and, from the second count on, a bar with the time left against the last count.
