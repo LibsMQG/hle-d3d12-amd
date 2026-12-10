@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Night, more shader workers at the menu on AMD
+
+- On AMD cards the shaders are prepared at the menu by as many workers as this PC takes (by processors and
+  memory, at most 24, the most tested at once), not 8: a first start after a shader change waits less. In play
+  it stays 8 (HLE_AMD_HOLD_WIDE=0 keeps 8 at the menu too).
+- Launcher: "Max" preparation threads says when it goes past the 24 tested, and the log warns about it.
+
 ## 2026-12-10 Night, FSR version as a choice
 
 - FSR 4 or FSR 3.1 can be chosen: "FSR version" on the launcher's Graphics tab and a row of the F10 menu

@@ -1905,7 +1905,7 @@ fn listed() {
 /// `HLE_QUAD_PREWARM=1`: [`listed`] and [`created`] also prewarm the quad
 /// mask variant of every pipeline that can take the mask
 /// (`GraphicsState::takes_quad_mask`), not only those a draw asked for in an
-/// earlier run. Opt-in: upstream's #109 narrowed the startup prewarm to
+/// earlier run. Opt-in: community work (#109) narrowed the startup prewarm to
 /// previously used variants because guessing caused real creations on warm
 /// starts. Since v1.2.1 every quad mask variant made is kept resident while
 /// the commit headroom holds (`keeps_quad_variant`), so the guessed ones cost
@@ -2835,8 +2835,9 @@ fn publish_phase_flag<Q>(queue: &Mutex<Q>, available: &Condvar, flag: &AtomicBoo
 /// Fewer on a PC with less memory ([`default_workers_for`]), and more
 /// while the title is held at its menu ([`hold_workers_for`]): the second
 /// count, of which those past the first leave when the hold ends.
-/// On AMD the default is capped at 8: the driver's compiler (amdxc64)
-/// crashes under parallel load (hle #208). An explicit
+/// On AMD the default in play is capped at 8: the driver's compiler (amdxc64)
+/// crashes under parallel load (hle #208); the hold is not, unless
+/// `HLE_AMD_HOLD_WIDE=0` ([`amd_default_counts`]). An explicit
 /// `HLE_PRELOAD_THREADS` (or `HLE_PRELOAD_CPU`) value still wins:
 /// `low`, `medium`, `high`, `max` or a number.
 ///
@@ -2868,6 +2869,14 @@ fn worker_count() -> (usize, usize) {
             free_mib = ?free_mib,
             "host pipeline workers: max, sized to this PC while the title is held at its menu (logical processors and free memory), the default in play (HLE_PRELOAD_THREADS=max)"
         );
+        if past_tested(while_held) {
+            tracing::warn!(
+                while_held,
+                tested = AMD_HOLD_MOST,
+                "host pipeline workers: max goes past the workers tested at once; the driver's compiler may crash \
+                 (the compiler guard catches it; HLE_PRELOAD_THREADS=24 or fewer to stay within what was tested)"
+            );
+        }
         return (workers, while_held);
     }
     let asked = match word.as_deref() {
@@ -2882,17 +2891,52 @@ fn worker_count() -> (usize, usize) {
         None => (default, hold_workers_for(logical, ram_gib)),
     };
     if asked.is_none() && amd {
-        workers = workers.min(8);
-        while_held = while_held.min(8);
+        let wide = amd_hold_wide_from(std::env::var("HLE_AMD_HOLD_WIDE").ok().as_deref());
+        (workers, while_held) = amd_default_counts(workers, while_held, wide);
         tracing::info!(
             workers,
             while_held,
             logical,
-            "host pipeline workers: AMD default capped at 8 (amdxc64 compiler crashes, hle #208; HLE_PRELOAD_THREADS wins)"
+            wide,
+            "host pipeline workers: AMD default capped at 8 in play (amdxc64 compiler crashes, hle #208), the hold sized as on any card up to 24 \
+             (HLE_AMD_HOLD_WIDE=0: 8 there too; HLE_PRELOAD_THREADS wins)"
         );
     }
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
+}
+
+/// The most workers tested making pipelines at once on an AMD card: the
+/// default hold there stops at it ([`amd_default_counts`]), and `max` past
+/// it says in the log that it was not tested ([`past_tested`]). Measured
+/// 2026-12-10 on an RX 7900 XTX with 24 logical processors, the driver bench
+/// (`hle-shader/tests/driver_times.rs`) on 86 giant compute programs as the
+/// title has them, the driver's cache bypassed: no crash with 8, 12, 16 or 24
+/// at once, and 8.0, 9.7, 10.6 and 11.4 compiles' worth of work at once
+/// (849, 1049, 1282 and 1792 s of driver time summed). Run 2026-12-09 with
+/// 23 and 24 workers at the menu, the compiler guard on: no crash either.
+const AMD_HOLD_MOST: usize = 24;
+
+/// The default counts `(in play, while held)` on an AMD card: in play at most
+/// 8, as amdxc64 has crashed under parallel load in play (hle #208); while
+/// the title is held at its menu, with `wide` (`HLE_AMD_HOLD_WIDE`, on unless
+/// `0`), the hold every other card gets (by processors and memory, at most
+/// [`AMD_HOLD_MOST`]), so a first start after a translator change waits less.
+/// The compiler guard (`HLE_COMPILER_GUARD`) catches a crash there.
+fn amd_default_counts(workers: usize, while_held: usize, wide: bool) -> (usize, usize) {
+    let in_play = workers.min(8);
+    let held = if wide { while_held.min(AMD_HOLD_MOST) } else { while_held.min(8) };
+    (in_play, held.max(in_play))
+}
+
+/// Whether `while_held` workers are more than were tested at once ([`AMD_HOLD_MOST`]).
+fn past_tested(while_held: usize) -> bool {
+    while_held > AMD_HOLD_MOST
+}
+
+/// `HLE_AMD_HOLD_WIDE`: on unless `0`, `off`, `false` or `no`.
+fn amd_hold_wide_from(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 /// What one pipeline worker may take while the driver compiles, for `max`:
@@ -4882,6 +4926,25 @@ mod tests {
         let mut items: Vec<u32> = log.iter().map(|&(_, item)| item).collect();
         items.sort_unstable();
         assert_eq!(items, (1..=8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn amd_hold_is_wide_unless_switched_off() {
+        // 24 logical, 31 GiB: the hold of any card (12), 8 in play.
+        let (d, h) = (default_workers_for(24, Some(31)), hold_workers_for(24, Some(31)));
+        assert_eq!(amd_default_counts(d, h, true), (8, 12));
+        assert_eq!(amd_default_counts(d, h, false), (8, 8));
+        // A big PC: at most AMD_HOLD_MOST at the menu.
+        assert_eq!(amd_default_counts(24, 24, true), (8, AMD_HOLD_MOST));
+        // A small one keeps its own counts.
+        assert_eq!(amd_default_counts(3, 4, true), (3, 4));
+        assert_eq!(amd_default_counts(3, 4, false), (3, 4));
+        assert!(!past_tested(24) && past_tested(25));
+        assert!(amd_hold_wide_from(None));
+        assert!(amd_hold_wide_from(Some("1")));
+        for off in ["0", " off ", "FALSE", "no"] {
+            assert!(!amd_hold_wide_from(Some(off)), "{off}");
+        }
     }
 
     #[test]

@@ -273,7 +273,11 @@ function offered(k) {
   // Max names this PC's count of logical processors, as -Facts found it.
   const threads = facts && facts.pc ? Number(facts.pc.threads) : 0;
   if (k === 'PipelineThreads' && threads > 0) {
-    return SPEC.options[k].map(o => o[0] === 'max' ? [o[0], `Max: up to ${threads} threads at the menu, as the free RAM lets`] : o);
+    // Past the 24 tested at once, Max says the driver's compiler may crash (the engine's log says it too).
+    const label = threads > 24
+      ? `Max: up to ${threads} threads at the menu, as the free RAM lets (over 24 not tested: may crash)`
+      : `Max: up to ${threads} threads at the menu, as the free RAM lets`;
+    return SPEC.options[k].map(o => o[0] === 'max' ? [o[0], label] : o);
   }
   return SPEC.options[k];
 }

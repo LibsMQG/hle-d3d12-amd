@@ -169,6 +169,8 @@
     "Testing": "Test", "Make the log pack": "Prepara il pacchetto log", "The last game's run log, frame times and report in one zip on the Desktop, to send to the developers yourself. Cleaned first: no user or PC name, no folders of yours, no addresses; never your saves.": "Il log dell'ultima partita, i tempi dei frame e il resoconto in un solo zip sul Desktop, da mandare tu agli sviluppatori. Prima vengono puliti: niente nome utente o del PC, niente tue cartelle, niente indirizzi; mai i salvataggi.", "Packing…": "Preparo il pacchetto…", "No start of the game to pack yet.": "Ancora nessuna partita da mettere nel pacchetto."
   },
   "patterns": [
+    ["^Max: up to (\\d+) threads at the menu, as the free RAM lets \\(over 24 not tested: may crash\\)$", "Max: fino a $1 thread al menu, quanto lascia la RAM libera (oltre 24 non provato: può crashare)"],
+    ["^Max: up to (\\d+) threads at the menu, as the free RAM lets$", "Max: fino a $1 thread al menu, quanto lascia la RAM libera"],
     ["^([a-z_]+) = (.*): from the next start$", "$1 = $2: dalla prossima partenza"],
     ["^([a-z_]+): back to the game's own$", "$1: di nuovo il valore del gioco"],
     ["^Match this screen \\((.*)\\)$", "Come questo schermo ($1)"],
