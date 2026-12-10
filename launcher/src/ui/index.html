@@ -348,6 +348,7 @@ let cacheSay = null;      // how Empty the caches went: { text, level }
 let emptying = false;
 let plan = null;          // the last count of what is missing (launcher.ps1 -Plan): { short, long, level }
 let planBusy = false;
+let planProg = null;      // how far the count is while it runs: { files, bytes, ms, lastFiles, lastBytes, lastMs }
 let planWanted = true;    // counted with the next facts: at the opening, after a start, after a change of what is made
 let ffxGet = null;        // Get AMD's DLLs: { busy, text, level }
 let ffxFromStart = false;
@@ -876,6 +877,32 @@ function buildEngine() {
   post('buildEngine');
 }
 
+// A count with the thousands grouped as the window's language groups them.
+function num(n) {
+  return Math.round(n || 0).toLocaleString(LANG === 'it' ? 'it-IT' : 'en-US');
+}
+
+// The count of the cache while it runs, under the hint: counted so far, the pace, the time, the MB
+// read, and the total of the last count when there was one (a bar and the time left by its pace).
+function planCountView(c) {
+  const secs = (c.ms || 0) / 1000;
+  const rate = secs > 0.2 ? c.files / secs : 0;
+  const total = c.lastFiles > 0 ? c.lastFiles : 0;
+  const pct = total ? Math.min(99, Math.floor(c.files * 100 / total)) : -1;
+  const left = total && rate > 0 && c.files < total ? (total - c.files) / rate : null;
+  const mb = (c.bytes || 0) / 1048576;
+  return h('div', { id: 'plan-count', style: 'display:flex;flex-direction:column;gap:2px' },
+    h('div', { style: 'display:flex;gap:10px' },
+      h('span', { style: 'flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' },
+        'Counting the shaders in the cache', ': ', num(c.files), total ? [' ', 'of about', ' ', num(total)] : null),
+      h('span', { style: 'flex:none' }, (pct >= 0 ? pct + ' %  ·  ' : '') + num(rate) + '/s  ·  ' + seconds(secs)),
+      left != null ? h('span', { style: 'flex:none' }, 'about ' + seconds(left) + ' left') : null),
+    h('div', { class: 'bar' + (pct < 0 ? ' busy' : ''), role: 'progressbar', 'aria-valuenow': pct < 0 ? null : pct, style: 'margin-top:3px' },
+      h('i', { style: pct >= 0 ? 'width:' + pct + '%' : null })),
+    h('div', { style: 'font-size:11px' }, num(mb), ' ', 'MB read',
+      total ? ['  ·  ', 'last count', ': ', num(total), ' ', 'in', ' ', seconds((c.lastMs || 0) / 1000)] : ['  ·  ', 'first count: no total to compare yet']));
+}
+
 function seconds(s) {
   s = Math.max(0, Math.round(s));
   if (s >= 3600) return `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min`;
@@ -912,7 +939,7 @@ function preloadCard() {
       h('div', { class: 'body' }, h('div', { class: 'title' }, 'Shaders: at the menu'),
         h('div', { class: 'note' }, run.preload ? 'Ending…' : "The title makes those it has not got while it waits at its menu (the panel at the top of its picture shows how far), then you play. This window waits for it to end, with nothing on a timer.")));
   }
-  const pl = planBusy ? ['Counting the shaders in the cache…', 'var(--mute)'] : plan && plan.short ? [plan.short, LEVEL[plan.level] || 'var(--mute2)'] : null;
+  const pl = planBusy ? ['Counting the shaders in the cache… ' + (planProg ? num(planProg.files) : ''), 'var(--mute)'] : plan && plan.short ? [plan.short, LEVEL[plan.level] || 'var(--mute2)'] : null;
   return h('div', { class: 'card tile', style: 'flex:none' },
     h('div', { class: 'round', style: 'background:#15291E;color:var(--ok)' }, icon('loading')),
     h('div', { class: 'body' },
@@ -1058,7 +1085,7 @@ const LAUNCH_WORDS = {
 function launchView(l) {
   const pct = l.percent == null ? -1 : l.percent;
   const step = tr(`Step ${Math.min(l.phase + 1, l.of)} of ${l.of}`);
-  const more = l.percent == null ? tr('first measured start: no percentage yet') : l.over ? tr('longer than last time') : '';
+  const more = l.percent == null ? tr('first measured start: no percentage yet') : '';
   return h('div', { id: 'launch', style: 'display:flex;flex-direction:column;gap:2px' },
     h('div', { style: 'display:flex;gap:10px' },
       h('span', { style: 'flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, step + ' · ' + tr(LAUNCH_WORDS[l.key] || l.key)),
@@ -1091,7 +1118,7 @@ function bottom() {
     const got = !busy && ffxFromStart && ffxGet && ffxGet.text ? ffxGet : null;
     hint = noRepo ? 'Start needs the repository folder: run hle-launcher.exe from target\\<build>\\ there.'
       : blocked ? `Start waits for ${blocked}.`
-      : busy ? busy
+      : busy ? (planBusy && !updRun && planProg ? planCountView(planProg) : busy)
       : waiting ? 'Looking at this PC and the choices first (a few seconds).'
       : got ? got.text
       : factsError && !facts ? 'The choices could not be checked; Start still checks them itself.'
@@ -1668,7 +1695,7 @@ function factRow(k) {
   }
   if (k === '#plan') {
     const isOpen = opened.has(k);
-    const text = planBusy ? 'Counting the pipelines in the cache…' : plan ? plan.short || 'Not counted.' : 'Not counted yet: it is counted when the window opens and after a start.';
+    const text = planBusy ? 'Counting the pipelines in the cache… ' + (planProg ? num(planProg.files) : '') : plan ? plan.short || 'Not counted.' : 'Not counted yet: it is counted when the window opens and after a start.';
     const color = plan && !planBusy ? LEVEL[plan.level] || 'var(--soft)' : 'var(--mute)';
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'In the cache'),
@@ -2137,6 +2164,7 @@ function canPlan() {
 function askPlan() {
   if (!canPlan() || planBusy) return;
   planBusy = true;
+  planProg = null;
   render();
   post('plan');
 }
@@ -2517,9 +2545,13 @@ function onMessage(m) {
       render();
       break;
     }
+    case 'planProgress':
+      if (planBusy && m.state) { planProg = m.state; render(); }
+      break;
     case 'plan':
       if (m.plan) plan = m.plan;
       planBusy = false;
+      planProg = null;
       if (planWanted && canPlan()) { planWanted = false; askPlan(); }
       render();
       break;

@@ -98,6 +98,8 @@ const LEAST: (i32, i32) = (900, 600);
 const NO_BARS_AFTER: Duration = Duration::from_secs(120);
 /// How often the bars' state file is looked at, only while the caches are made ahead.
 const BARS_EVERY: Duration = Duration::from_millis(250);
+/// How often a running `launcher.ps1` job's progress is looked at (the count of the cache).
+const JOB_EVERY: Duration = Duration::from_millis(250);
 /// How often the PC's commit is read while a start runs the title (the Memory tab's measurement).
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// A start says something of the memory only with a minute of the title: hle.exe with this much of
@@ -1635,11 +1637,22 @@ fn no_script() -> String {
 
 /// `launcher.ps1 -<switch> -Settings <file> -Log <file>`: the JSON it wrote, or why there is none.
 fn engine_json(switch: &str) -> std::result::Result<String, String> {
+    engine_json_while(switch, &[], || {})
+}
+
+/// `engine_json` with more arguments, `tick` called every `JOB_EVERY` while it runs.
+fn engine_json_while(switch: &str, more: &[&std::ffi::OsStr], mut tick: impl FnMut()) -> std::result::Result<String, String> {
     let p = paths();
     let Some(script) = p.script() else { return Err(NO_SCRIPT.to_string()) };
     let out = temp_file(&switch.to_ascii_lowercase(), "json");
     let _ = fs::remove_file(&out);
-    let status = engine(&script).arg(format!("-{switch}")).arg("-Settings").arg(&p.settings).arg("-Log").arg(&out).status();
+    let status = engine(&script).arg(format!("-{switch}")).args(more).arg("-Settings").arg(&p.settings).arg("-Log").arg(&out).spawn().and_then(|mut c| loop {
+        if let Some(s) = c.try_wait()? {
+            break Ok(s);
+        }
+        tick();
+        thread::sleep(JOB_EVERY);
+    });
     let raw = fs::read_to_string(&out);
     let _ = fs::remove_file(&out);
     match (status, raw) {
@@ -1710,10 +1723,24 @@ fn remember_cache_dir(json: &str) {
     }
 }
 
-/// What is missing of the caches made ahead (`launcher.ps1 -Plan`: play.ps1 -WarmPlan, which runs
-/// hle.exe to count and makes nothing).
+/// The pipelines in the cache, counted (`launcher.ps1 -Plan -State <file>`): while it counts, how
+/// far it is (files, bytes, time, the last count's total) sent as `planProgress` when it changes.
 fn plan_now() -> String {
-    match engine_json("Plan") {
+    let state = temp_file("plan-state", "json");
+    let _ = fs::remove_file(&state);
+    let watched = state.clone();
+    let mut said = None;
+    let r = engine_json_while("Plan", &["-State".as_ref(), state.as_os_str()], move || {
+        let seen = fs::metadata(&watched).and_then(|m| m.modified()).ok();
+        if seen.is_some() && seen != said {
+            said = seen;
+            if let Some(j) = fs::read_to_string(&watched).ok().as_deref().and_then(json_object) {
+                send(format!(r#"{{"kind":"planProgress","state":{j}}}"#));
+            }
+        }
+    });
+    let _ = fs::remove_file(&state);
+    match r {
         Ok(j) => format!(r#"{{"kind":"plan","plan":{j}}}"#),
         Err(e) => format!(
             r#"{{"kind":"plan","plan":{{"short":"What is missing could not be counted.","long":{},"level":"warn"}}}}"#,

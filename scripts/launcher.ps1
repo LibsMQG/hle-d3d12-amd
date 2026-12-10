@@ -18,6 +18,7 @@
 #   -PrintArgs               prints the scripts\play.ps1 line the kept choices make, and stops
 #   -ListSettings            every setting play.ps1 would start with (play.ps1 -List)
 #   -Plan                    the pipelines the cache holds for the next start, counted, as JSON
+#                            (with -State <file>: how far the count is, every 200 ms)
 #   -Get agility -From <url> -Bytes <n> -Sha512 <base64> -Signer <name>
 #                            gets the D3D12 Agility SDK package hle-launcher.exe names, checks its size and
 #                            SHA-512 and its DLLs' signature, and puts D3D12Core.dll and d3d12SDKLayers.dll
@@ -1488,6 +1489,43 @@ function Invoke-Start($S, [bool]$CachesOnly) {
 }
 
 
+# The count of -Plan kept for the next one (files, bytes, milliseconds): what the window shows as the
+# total to expect while it counts again.
+$planLastFile = Join-Path $kept 'plan-last.ini'
+
+# Measure-Bytes for -Plan, saying how far it is while it counts: with -State, every 200 ms that file
+# holds {"files","bytes","ms","lastFiles","lastBytes","lastMs"} (the last count's, 0 when none). The
+# total is kept in plan-last.ini when it ends.
+function Measure-PlanCount([string]$Path) {
+    $last = Read-KeyFile $planLastFile
+    $lf = [long](Get-KeptNumber $last 'Files'); $lb = [long](Get-KeptNumber $last 'Bytes'); $lm = [long](Get-KeptNumber $last 'Ms')
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $r = @{ Bytes = 0L; Files = 0; More = $false }
+    $say = {
+        if (-not $State) { return }
+        $j = '{"files":' + $r.Files + ',"bytes":' + $r.Bytes + ',"ms":' + $watch.ElapsedMilliseconds + ',"lastFiles":' + $lf + ',"lastBytes":' + $lb + ',"lastMs":' + $lm + '}'
+        try { [IO.File]::WriteAllText("$State.new", $j, (New-Object Text.UTF8Encoding $false)); Move-Item -LiteralPath "$State.new" -Destination $State -Force } catch { }
+    }
+    & $say
+    $next = 200
+    try {
+        foreach ($f in ([IO.DirectoryInfo]::new($Path)).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) {
+            $r.Bytes += $f.Length
+            $r.Files++
+            if ($r.Files -ge 400000) { $r.More = $true; break }
+            if ($watch.ElapsedMilliseconds -ge $next) { & $say; $next = $watch.ElapsedMilliseconds + 200 }
+        }
+    } catch { }
+    & $say
+    if (-not $r.More -and $r.Files) {
+        try {
+            New-Item -ItemType Directory -Force $kept | Out-Null
+            [IO.File]::WriteAllText($planLastFile, "Files=$($r.Files)`r`nBytes=$($r.Bytes)`r`nMs=$($watch.ElapsedMilliseconds)`r`n", (New-Object Text.UTF8Encoding $false))
+        } catch { }
+    }
+    $r
+}
+
 # The pipelines the cache holds for the next start (-Plan): the library's files counted, as the window
 # says it: a short line, a longer one, the colour. Counted up to 400,000 files.
 function Get-PipelinePlan($S) {
@@ -1499,8 +1537,8 @@ function Get-PipelinePlan($S) {
             Level = 'warn'
         }
     }
-    $m = Measure-Bytes $blobs[0].FullName
-    $n = [string]::Format($en, '{0:N0}{1}', $m.Files, $(if ($m.More) { '+' } else { '' }))
+    $m = Measure-PlanCount $blobs[0].FullName
+    $n =[string]::Format($en, '{0:N0}{1}', $m.Files, $(if ($m.More) { '+' } else { '' }))
     $other = $(if ($blobs.Count -gt 1) { " $($blobs.Count - 1) older librar$(if ($blobs.Count -eq 2) { 'y' } else { 'ies' }) beside it (another driver or build) are not read." } else { '' })
     @{ Short = "$n pipelines in the cache ($(Format-Bytes $m.Bytes)): the next start loads them."
         Long = "$n pipelines in $($blobs[0].FullName) ($(Format-Bytes $m.Bytes)), made $($blobs[0].LastWriteTime.ToString('yyyy-MM-dd HH:mm', $en)). The title still waits at its menu while they load, and for any it asks for that is not there (a new driver, or a new build of the engine whose shaders changed, makes them again).$other"

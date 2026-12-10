@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Afternoon, live numbers while the launcher counts the shader cache
+- Launcher: while it counts the pipeline cache it shows live numbers (counted, per second, time, MB read)
+  and, from the second count on, a bar with the time left against the last count.
+- Launcher: the "longer than last time" note is gone.
+
 ## 2026-12-10 Late morning, shadow warning, the Lab follows F10, sun shadow test
 
 - F10 and the launcher: "Ray-traced local shadows" warns that medium, high and ultra can draw blocky,
