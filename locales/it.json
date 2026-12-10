@@ -366,7 +366,7 @@
         "setting.rt_directional_shadows.label": "Ombre del sole in ray tracing",
         "setting.rt_dynamic_shadows.about": "Ombre degli oggetti in movimento con ray tracing.",
         "setting.rt_dynamic_shadows.label": "Ombre in movimento in ray tracing",
-        "setting.rt_local_shadows.about": "Ombre delle luci locali con ray tracing.",
+        "setting.rt_local_shadows.about": "Ombre delle luci locali con ray tracing. Sopra low (medium, high, ultra) il gioco le disegna nell'altro modo, che può dare bordi d'ombra a blocchi e a scalini negli interni: se li vedi, tieni low.",
         "setting.rt_local_shadows.label": "Ombre locali in ray tracing",
         "setting.rt_lod_light_shadows.about": "Ombre delle luci lontane con ray tracing.",
         "setting.rt_lod_light_shadows.label": "Luci lontane in ray tracing",

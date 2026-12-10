@@ -670,7 +670,7 @@
  {
   "key": "rt_local_shadows",
   "label": "Ray-traced local shadows",
-  "about": "Ray-traced shadows of local lights.",
+  "about": "Ray-traced shadows of local lights. Above low (medium, high, ultra) the game draws them its other way, which can show blocky, stair-stepped shadow edges indoors: keep low if you see them.",
   "group": "Shadows",
   "values": [
    "low",
@@ -678,7 +678,7 @@
    "high",
    "ultra"
   ],
-  "live": true
+  "live": false
  },
  {
   "key": "rt_lod_light_shadows",

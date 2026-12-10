@@ -1640,7 +1640,7 @@ function picFactRow(key) {
     h('div', { class: 'what' }, h('div', { class: 'name' }, r.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
       h('div', { class: 'note' }, r.about),
       h('div', { class: 'note' }, 'Changing it in game rebuilds shaders: the picture pauses a few seconds. Set here, it is ready at Start; the F10 menu has it too, and the last change counts.'),
-      pic.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change it in the F10 menu, or close the game first.') : null,
+      pic.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change it in the F10 menu; it shows here at once. Here it changes with the game closed.') : null,
       key === picLast && pic.said ? h('div', { class: 'say', style: 'margin-top:5px;color:' + (pic.said.level === 'bad' ? 'var(--bad)' : 'var(--ok)') }, pic.said.text) : null),
     h('div', { class: 'ctl' }, ctl));
 }
@@ -1957,7 +1957,7 @@ function renderLab() {
     out.push(h('div', { class: 'card', style: 'padding:12px 14px;display:flex;flex-direction:column;gap:6px' },
       h('div', { style: 'font-size:13px;font-weight:600' }, changed.length ? `${changed.length} changed: they go with each game's report` : 'Nothing changed: every setting is the game’s own'),
       h('div', { class: 'note' }, 'How to test one: change it, start, play a few minutes where it should show, close. Home then says how the game went, with these settings listed. Make the log pack (Game tab, Testing) then puts the report and the log in a zip on the Desktop: send it to us and we study it without asking you to test again.'),
-      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: close it to change these (it keeps its own copy).') : null,
+      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change these in its F10 menu (the same names, under Shadows, Quality, Textures, Water and volumetrics); what you change there shows here at once. Here they change with the game closed, for its next start.') : null,
       lab.said ? h('div', { class: 'note', style: lab.said.level === 'bad' ? 'color:var(--bad)' : 'color:var(--ok)' }, lab.said.text) : null,
       h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, lab.file || '')));
     const groups = {};
@@ -1973,7 +1973,9 @@ function renderLab() {
           s.values.map(v => h('option', { value: v, selected: now === v }, v)));
         return h('div', { class: 'row' },
           h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
-            h('div', { class: 'note' }, s.about + ' What to look for: ' + (s.live ? 'it changes in game after the next start; compare the same place with it on and off.' : 'it applies from the next start.'))),
+            h('div', { class: 'note' }, s.about + ' ' + (s.live
+              ? 'Set here, it is there at the next start; the F10 menu changes it in game at once, and the last change counts (here or there). Compare the same place with it on and off.'
+              : 'Set here or in the F10 menu, it applies from the next start.'))),
           h('div', { class: 'ctl' }, ctl));
       });
       out.push(h('section', null, h('h2', { class: 'lbl' }, g), h('div', { class: 'card' }, rows)));
@@ -2239,6 +2241,16 @@ function renderOutput() {
 }
 
 setInterval(() => pollOutput(false), 500);
+
+// While the game runs, the Lab and the Graphics rows that live in the game's settings file follow
+// it: what the F10 menu changes in game (written to that file at once) shows here within two
+// seconds. With the game closed they are read on their tab and again when the game ends.
+function followFile() {
+  if (!run) return;
+  if (labAsked && page === 'lab') post('labGet');
+  if (picAsked && page === 'graphics') post('picGet');
+}
+setInterval(followFile, 2000);
 
 // ---------------------------------------------------------------------------------------------
 // Questions and lists over the page, in its own colours and words; Escape or a click beside it
@@ -2618,6 +2630,9 @@ function onMessage(m) {
       resetOutput(m.log || null);
       render();
       pollOutput(true);
+      // The Lab and the Graphics rows of the game's file now say the game runs (and follow it).
+      if (labAsked) post('labGet');
+      if (picAsked) post('picGet');
       break;
     case 'progress':
       // Shown on Home only: the other tabs are left as they are.
@@ -2630,14 +2645,20 @@ function onMessage(m) {
     case 'cachesDone':
       if (run) { run.cachesDone = true; run.progress = null; render(); }
       break;
-    case 'lab':
+    case 'lab': {
+      // Drawn again only when something changed: while the game runs the file is read every two
+      // seconds (followFile), and most reads find it as it was.
+      const same = lab && JSON.stringify(lab) === JSON.stringify(m);
       lab = m;
-      render();
+      if (!same) render();
       break;
-    case 'pic':
+    }
+    case 'pic': {
+      const same = pic && JSON.stringify(pic) === JSON.stringify(m);
       pic = m;
-      render();
+      if (!same) render();
       break;
+    }
     case 'ended':
       run = null;
       // The game is closed: the Lab can be changed again (and the game may have written its file).

@@ -371,7 +371,7 @@
         "setting.rt_directional_shadows.label": "RT-Sonnenschatten",
         "setting.rt_dynamic_shadows.about": "Raytracing-Schatten bewegter Objekte.",
         "setting.rt_dynamic_shadows.label": "RT-Dynamikschatten",
-        "setting.rt_local_shadows.about": "Raytracing-Schatten lokaler Lichter.",
+        "setting.rt_local_shadows.about": "Raytracing-Schatten lokaler Lichter. Über low (medium, high, ultra) zeichnet das Spiel sie auf seine andere Art, die in Innenräumen blockige, treppenartige Schattenkanten zeigen kann: Siehst du sie, bleib bei low.",
         "setting.rt_local_shadows.label": "RT-Lokalschatten",
         "setting.rt_lod_light_shadows.about": "Raytracing-Schatten ferner Lichter.",
         "setting.rt_lod_light_shadows.label": "RT-Fernlichter",

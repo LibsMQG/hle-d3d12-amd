@@ -369,7 +369,7 @@
         "setting.rt_directional_shadows.label": "Sombras del sol con trazado",
         "setting.rt_dynamic_shadows.about": "Sombras de objetos en movimiento con trazado de rayos.",
         "setting.rt_dynamic_shadows.label": "Sombras móviles con trazado",
-        "setting.rt_local_shadows.about": "Sombras de luces locales con trazado de rayos.",
+        "setting.rt_local_shadows.about": "Sombras de luces locales con trazado de rayos. Por encima de low (medium, high, ultra) el juego las dibuja de su otra forma, que puede mostrar bordes de sombra en bloques y escalones en interiores: si los ves, deja low.",
         "setting.rt_local_shadows.label": "Sombras locales con trazado",
         "setting.rt_lod_light_shadows.about": "Sombras de luces lejanas con trazado de rayos.",
         "setting.rt_lod_light_shadows.label": "Luces lejanas con trazado",

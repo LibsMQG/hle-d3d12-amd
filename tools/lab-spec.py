@@ -15,7 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SETTINGS = ROOT / "crates" / "hle-game" / "src" / "settings.rs"
 OUT = ROOT / "launcher" / "src" / "ui" / "lab.json"
 
-ROW = re.compile(r'^\s*untested\("([^"]+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", [^,]+, Kind::\w+, (.+), When::(\w+)\),\s*$')
+ROW = re.compile(r'^\s*untested\("([^"]+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", [^,]+, Kind::\w+, (.+), When::(\w+)(?:\("(?:[^"\\]|\\.)*"\))?\),\s*$')
 CHOICE = re.compile(r'c\("([^"]+)", [^)]*\)')
 CONST = re.compile(r'^const (\w+): &\[Choice\] = (&\[.*\]);\s*$')
 

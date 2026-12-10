@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Late morning, shadow warning, the Lab follows F10, sun shadow test
+
+- F10 and the launcher: "Ray-traced local shadows" warns that medium, high and ultra can draw blocky,
+  stair-stepped shadow edges indoors; low is clean.
+- Launcher: the Lab and Graphics tabs follow the F10 menu while the game runs.
+- Lab, Engine tests: "Sun shadow replacement shader" (off), for sun shadow edges that look dotted and move.
+
 ## 2026-12-10 Morning, GPU write retries, disk space for the DirectStorage cache, safer saves
 
 - A GPU write to the game's memory that could not be done is tried again instead of being taken as done

@@ -370,7 +370,7 @@
         "setting.rt_directional_shadows.label": "光追太陽陰影",
         "setting.rt_dynamic_shadows.about": "移動物件的光線追蹤陰影。",
         "setting.rt_dynamic_shadows.label": "光追動態陰影",
-        "setting.rt_local_shadows.about": "局部光源的光線追蹤陰影。",
+        "setting.rt_local_shadows.about": "局部光源的光線追蹤陰影。高於 low（medium、high、ultra）時遊戲改用另一種方式繪製，室內可能出現塊狀、階梯狀的陰影邊緣：如果看到，請保持 low。",
         "setting.rt_local_shadows.label": "光追局部陰影",
         "setting.rt_lod_light_shadows.about": "遠景燈光的光線追蹤陰影。",
         "setting.rt_lod_light_shadows.label": "光追遠景燈光",

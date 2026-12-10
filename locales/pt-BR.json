@@ -367,7 +367,7 @@
         "setting.rt_directional_shadows.label": "Sombras do sol por ray tracing",
         "setting.rt_dynamic_shadows.about": "Sombras de objetos em movimento por ray tracing.",
         "setting.rt_dynamic_shadows.label": "Sombras móveis por RT",
-        "setting.rt_local_shadows.about": "Sombras de luzes locais por ray tracing.",
+        "setting.rt_local_shadows.about": "Sombras de luzes locais por ray tracing. Acima de low (medium, high, ultra) o jogo as desenha do seu outro jeito, que pode mostrar bordas de sombra em blocos e degraus em interiores: se as vir, mantenha low.",
         "setting.rt_local_shadows.label": "Sombras locais por ray tracing",
         "setting.rt_lod_light_shadows.about": "Sombras de luzes distantes por ray tracing.",
         "setting.rt_lod_light_shadows.label": "Sombras de luzes distantes RT",
