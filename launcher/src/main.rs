@@ -496,6 +496,88 @@ mod tests {
         );
     }
 
+    /// AMD's DLLs got once stay known after the window updates itself: they live in
+    /// `%LOCALAPPDATA%\hle\fidelityfx`, which an update does not touch, and Get AMD's DLLs checks the ones
+    /// there first and keeps them, downloading nothing. Here: AMD's real files (from this PC's own folder;
+    /// without them the test says so and stops) in a made-up `%LOCALAPPDATA%`, a copy of the window's
+    /// scripts as installed, that copy replaced by a newer one as Update now does, then `-CheckFidelityFX`
+    /// and `-GetFidelityFX` of the new copy: kept, the same files, no `.part` download folder. One byte
+    /// changed, and the check says no.
+    #[cfg(windows)]
+    #[test]
+    fn amd_dlls_stay_known_after_an_update() {
+        const FILES: [&str; 4] = [
+            "amd_fidelityfx_upscaler_dx12.dll",
+            "amd_fidelityfx_framegeneration_dx12.dll",
+            "amd_fidelityfx_loader_dx12.dll",
+            "AMD-FidelityFX-SDK-license.md",
+        ];
+        let Some(real) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("hle").join("fidelityfx")) else {
+            eprintln!("no LOCALAPPDATA: not checked");
+            return;
+        };
+        if !FILES.iter().all(|f| real.join(f).is_file()) {
+            eprintln!("AMD's DLLs are not in {}: not checked (Get AMD's DLLs puts them there)", real.display());
+            return;
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = std::env::temp_dir().join(format!("hle-launcher-ffx-keep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let kept = local.join("hle").join("fidelityfx");
+        let install = root.join("install");
+        std::fs::create_dir_all(&kept).unwrap();
+        for f in FILES {
+            std::fs::copy(real.join(f), kept.join(f)).unwrap();
+        }
+        let copy_scripts = |to: &Path| {
+            let _ = std::fs::remove_dir_all(to.join("scripts"));
+            std::fs::create_dir_all(to.join("scripts")).unwrap();
+            for e in std::fs::read_dir(repo.join("scripts")).unwrap().flatten() {
+                if e.path().is_file() {
+                    std::fs::copy(e.path(), to.join("scripts").join(e.file_name())).unwrap();
+                }
+            }
+        };
+        let run = |switch: &str| {
+            let out = powershell()
+                .arg("-File")
+                .arg(install.join("scripts").join("launcher.ps1"))
+                .arg(switch)
+                .env("LOCALAPPDATA", &local)
+                .output()
+                .expect("powershell.exe");
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let stamps = || FILES.map(|f| std::fs::metadata(kept.join(f)).unwrap().modified().unwrap());
+
+        // Installed, the DLLs got: known.
+        copy_scripts(&install);
+        let (code, said) = run("-CheckFidelityFX");
+        assert_eq!(code, Some(0), "before the update: {said}");
+        let before = stamps();
+
+        // Update now: the copy's files replaced by the new version's (the old ones gone).
+        copy_scripts(&install);
+        let (code, said) = run("-CheckFidelityFX");
+        assert_eq!(code, Some(0), "after the update, the check: {said}");
+        let (code, said) = run("-GetFidelityFX");
+        assert_eq!(code, Some(0), "after the update, Get AMD's DLLs: {said}");
+        assert!(said.contains("Already here") && said.contains("Nothing downloaded"), "Get AMD's DLLs said: {said}");
+        assert!(!local.join("hle").join("fidelityfx.part").exists(), "a download was started");
+        assert_eq!(stamps(), before, "the kept files were written again");
+
+        // A file that is not AMD's any more: the check says so.
+        let lic = kept.join(FILES[3]);
+        let mut bytes = std::fs::read(&lic).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&lic, bytes).unwrap();
+        let (code, said) = run("-CheckFidelityFX");
+        assert_eq!(code, Some(1), "a changed file passed: {said}");
+        assert!(said.contains("not the file AMD published"), "the check said: {said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Match this screen takes the screen the game opens on, Windows' main one, whichever side it is on
     /// and whatever the others are (`launcher.ps1 -ScreenCheck -Screens`, made-up screens). Sizes are a
     /// display mode's real pixels, so a 150 % text size changes nothing here.

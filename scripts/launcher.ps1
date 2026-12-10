@@ -28,8 +28,11 @@
 #   -GetFidelityFX           gets AMD's FidelityFX DLLs for PC from AMD's own SDK repository into
 #                            %LOCALAPPDATA%\hle\fidelityfx, each checked against the bytes AMD published
 #                            and AMD's signature, each step said as it happens (the window's Get AMD's
-#                            DLLs; it asks first)
-#   -Spec                    the choices and their words as JSON (hle-launcher.exe carries them:
+#                            DLLs; it asks first); the ones already there are checked first and, when they
+#                            are AMD's bytes and signed by AMD, kept: nothing is downloaded again
+#   -CheckFidelityFX         only checks the DLLs already in %LOCALAPPDATA%\hle\fidelityfx the same way,
+#                            downloading nothing (0 when they are all AMD's, else 1)
+#   -Spec                   the choices and their words as JSON (hle-launcher.exe carries them:
 #                            launcher\src\ui\spec.json)
 #   -Facts                   what the window shows of this PC and these choices as JSON: what is found
 #                            and checked, what keeps Start back, the warnings, the play.ps1 line
@@ -70,6 +73,7 @@ param(
     [string]$Log = '',
     [switch]$Plan,
     [switch]$GetFidelityFX,
+    [switch]$CheckFidelityFX,
     [string]$Get = '',
     [string]$From = '',
     [long]$Bytes = 0,
@@ -753,10 +757,45 @@ function Find-FidelityFX($S) {
     @{ Path = $script:ffxFound; From = "found $where$why" }
 }
 
-# Gets AMD's DLLs from AMD's repository into $Into, saying each step with $Say: into a folder of
-# their own first, each file checked (its size, its SHA-256 against $ffxFiles, a DLL's signature
-# by AMD), and only all of them checked take the place of what $Into held. 0 if got, else 1.
+# One file got from AMD, checked as Get AMD's DLLs checks it: its size, its SHA-256 against $ffxFiles
+# and, for a DLL, AMD's signature. '' when right, else what is wrong.
+function Test-FidelityFXFile([string]$Path, $F) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "$($F.Name) is not there" }
+    $len = (Get-Item -LiteralPath $Path).Length
+    if ($len -ne $F.Bytes) { return "$($F.Name) has $len bytes, not AMD's $($F.Bytes)" }
+    $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+    if ($sha -ne $F.Sha) { return "$($F.Name) is not the file AMD published (its SHA-256 is $sha)" }
+    if ($F.Name -like '*.dll') {
+        $sig = Get-AuthenticodeSignature -LiteralPath $Path
+        if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'Advanced Micro Devices') {
+            return "$($F.Name) does not carry AMD's signature (Windows says $($sig.Status))"
+        }
+    }
+    ''
+}
+
+# The DLLs Get AMD's DLLs left in $Into, each checked again against AMD's bytes and signature: they stay
+# right across the window's updates (they live in %LOCALAPPDATA%\hle, which no update touches), so they
+# are kept rather than downloaded again. @() when all are right, else what is wrong with each.
+function Test-FidelityFXKept([string]$Into) {
+    if (-not (Test-Path -LiteralPath $Into -PathType Container)) { return @("$Into is not there") }
+    @($ffxFiles | ForEach-Object { Test-FidelityFXFile (Join-Path $Into $_.Name) $_ } | Where-Object { $_ })
+}
+
+# Gets AMD's DLLs from AMD's repository into $Into, saying each step with $Say: those already there
+# are checked first and, all right, kept (nothing downloaded); else into a folder of their own first,
+# each file checked (its size, its SHA-256 against $ffxFiles, a DLL's signature by AMD), and only all
+# of them checked take the place of what $Into held. 0 if got or kept, else 1.
 function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
+    if (Test-Path -LiteralPath $Into -PathType Container) {
+        & $Say "Checking the DLLs already in $Into against the bytes AMD published and AMD's signature..."
+        $wrong = @(Test-FidelityFXKept $Into)
+        if (-not $wrong.Count) {
+            & $Say "Already here: $($ffxFiles.Count) files in $Into, the same bytes AMD published, the DLLs signed by AMD. Nothing downloaded."
+            return 0
+        }
+        & $Say "Not all right ($($wrong -join '; ')): getting them again from AMD."
+    }
     if (Get-Process -Name hle -ErrorAction SilentlyContinue) { & $Say 'Not now: hle.exe is running, and it may hold the DLLs open.'; return 1 }
     $part = "$Into.part"
     $web = $null
@@ -772,16 +811,8 @@ function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
             & $Say ([string]::Format($en, "{0}/{1}: {2} ({3:N1} MB) from AMD's FidelityFX SDK, v2.4.0...", $i, $ffxFiles.Count, $f.Name, ($f.Bytes / 1MB)))
             $to = Join-Path $part $f.Name
             $web.DownloadFile("$ffxSource/$($f.From)", $to)
-            $len = (Get-Item -LiteralPath $to).Length
-            if ($len -ne $f.Bytes) { throw "$($f.Name) came with $len bytes, not AMD's $($f.Bytes)" }
-            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $to).Hash
-            if ($sha -ne $f.Sha) { throw "$($f.Name) is not the file AMD published (its SHA-256 is $sha)" }
-            if ($f.Name -like '*.dll') {
-                $sig = Get-AuthenticodeSignature -LiteralPath $to
-                if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'Advanced Micro Devices') {
-                    throw "$($f.Name) does not carry AMD's signature (Windows says $($sig.Status))"
-                }
-            }
+            $wrong = Test-FidelityFXFile $to $f
+            if ($wrong) { throw "$wrong, as downloaded" }
         }
         if (Test-Path -LiteralPath $Into) { Remove-Item -LiteralPath $Into -Recurse -Force }
         Move-Item -LiteralPath $part -Destination $Into
@@ -2340,6 +2371,9 @@ if ($Facts) {
         build = $build; built = [bool](Test-Path $built); preset = $preset; blocked = $blocked
         warnings = @(Get-Warnings $s); play = (Format-PlayArgs (Get-PlayArgs $s $false)); output = $options.Output
         tuneShown = $shown; logs = $logs; settings = $Settings; ffxHome = $ffxHome; ffxMB = $ffxMB
+        # Get AMD's DLLs has already put them where it puts them (each of AMD's sizes: the quick look;
+        # Get AMD's DLLs checks their bytes and signature again before it downloads anything).
+        ffxKept = [bool](-not @($ffxFiles | Where-Object { $p = Join-Path $ffxHome $_.Name; -not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -eq $_.Bytes) }).Count)
         search = [ordered]@{ notes = @($searchLog); seconds = [math]::Round($searchSeconds, 1); file = $searchLogFile }
     } | ConvertTo-Json -Depth 6 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
@@ -2370,6 +2404,12 @@ if ($GetFidelityFX) {
         if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
     }
     exit (Get-FidelityFXFromAmd $ffxHome $sayStep)
+}
+if ($CheckFidelityFX) {
+    $wrong = @(Test-FidelityFXKept $ffxHome)
+    if ($wrong.Count) { Write-Output "Not right: $($wrong -join '; ')"; exit 1 }
+    Write-Output "Right: $($ffxFiles.Count) files in $ffxHome, AMD's bytes, the DLLs signed by AMD."
+    exit 0
 }
 if ($Get) {
     $sayStep = {

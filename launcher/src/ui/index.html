@@ -1675,11 +1675,16 @@ function factRow(k) {
   }
   if (k === '#ffx') {
     const busy = !!(ffxGet && ffxGet.busy);
+    // Already got (they stay in %LOCALAPPDATA%\hle across updates): said so, and the button only checks them.
+    const kept = !!(facts && facts.ffxKept);
+    const have = !ffxGet && facts && facts.ffx && facts.ffx.path
+      ? { text: `Already on this PC: ${facts.ffx.path} (${facts.ffx.text})`, level: facts.ffx.level || 'ok' } : null;
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, "Get AMD's DLLs"),
         h('div', { class: 'note' }, `From AMD's own FidelityFX SDK (v2.4.0, about ${facts ? facts.ffxMB : '?'} MB), into ${facts ? facts.ffxHome : 'this PC'}: each file checked against the bytes AMD published and AMD's signature, kept only if all are right. It asks first.`),
-        say(ffxGet)),
-      h('button', { class: 'ghost', id: 'get-ffx', disabled: busy || !!run || !facts, onclick: () => getFfx(false) }, busy ? 'Getting them…' : "Get AMD's DLLs"));
+        say(ffxGet || have)),
+      h('button', { class: 'ghost', id: 'get-ffx', disabled: busy || !!run || !facts, onclick: () => getFfx(false) },
+        busy ? (kept ? 'Checking them…' : 'Getting them…') : kept ? 'Check them' : "Get AMD's DLLs"));
   }
   if (k === '#shortcut') {
     return h('div', { class: 'row' },
@@ -2075,6 +2080,11 @@ function getFfx(fromStart) {
   if (ffxGet && ffxGet.busy) return;
   const begin = () => { ffxFromStart = fromStart; post('ffx'); };
   if (fromStart) return begin();
+  if (facts && facts.ffxKept) {
+    ask(`AMD's DLLs are already in ${facts.ffxHome}. Check them again against the bytes AMD published and AMD's signature? `
+      + `Nothing is downloaded while they are right; only if one is not are they got again from AMD (about ${facts.ffxMB} MB).`, 'Check them', 'Not now', begin);
+    return;
+  }
   ask(`Get AMD's FidelityFX DLLs for PC from AMD's own FidelityFX SDK repository on GitHub (v2.4.0): the upscaler, frame generation, AMD's loader and AMD's license, `
     + `about ${facts ? facts.ffxMB : '?'} MB, into ${facts ? facts.ffxHome : 'this PC'}? Each file is checked against the bytes AMD published and AMD's signature, and kept only `
     + "if all are right. AMD's license applies to them.", 'Get them', 'Not now', begin);
@@ -2449,7 +2459,7 @@ function onMessage(m) {
       break;
     }
     case 'ffxStarted':
-      ffxGet = { busy: true, text: `Getting them from AMD (${facts ? facts.ffxMB : '?'} MB)…`, level: '' };
+      ffxGet = { busy: true, text: facts && facts.ffxKept ? 'Checking the ones already here…' : `Getting them from AMD (${facts ? facts.ffxMB : '?'} MB)…`, level: '' };
       render();
       break;
     case 'ffxStep':

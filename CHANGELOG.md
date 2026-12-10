@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Night, AMD's DLLs kept across updates
+
+- Launcher: Get AMD's DLLs no longer downloads them again (about 83 MB) after every update. The ones already
+  on this PC are checked against the bytes AMD published and AMD's signature and kept; the card says "Already on
+  this PC" with a "Check them" button. They are got again only if one is not right.
+
 ## 2026-12-09 Night, fix for a GPU hang, F10 and audio fixes, faster shader translator
 
 - A GPU hang (the driver resets) could come at a world load with the 21:00 version. The streamed textures' work,
