@@ -475,7 +475,7 @@ const TABS = {
   updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
   lab: { title: 'Lab', icon: 'lab', desc: 'Change one, play, close. The report says what it did.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
-    groups: [['This PC', ['#pc']], ['Performance', ['Preset', 'Cores', 'EmptyLists']],
+    groups: [['This PC', ['#pc', 'NoRayTracing']], ['Performance', ['Preset', 'Cores', 'EmptyLists']],
       ['Shaders and caches', ['WarmPreset', '#plan', 'PipelineThreads', 'DriverCache']], ['Engine copy', ['Build']]] },
   diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "A start's live output, logs, paths and extra settings.",
     groups: [['Logs', ['LogFile', 'FrameTimes', '#logs']], ['Paths', ['Exe', 'Config', 'FidelityFX']],
@@ -498,7 +498,7 @@ const NAMES = {
   Stretch: 'Stretch to the window', NoTearing: 'Tearing', HdrMaxNits: 'HDR peak brightness', HdrPaperWhite: 'HDR menu brightness',
   Sharpening: 'Sharpening', FsrVersion: 'FSR version', TextureDetail: 'Texture detail', Exposure: 'Brightness', HudScale: 'Radar size',
   HudPlacement: 'Radar position', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', VehicleCamera: 'Camera in a car', KeyboardDriving: 'Keyboard driving', DsTriggers: 'Adaptive triggers',
-  DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DriverCache: 'Driver cache preload', DataDir: 'Saves folder',
+  DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DriverCache: 'Driver cache preload', NoRayTracing: 'Card without ray tracing', DataDir: 'Saves folder',
   More: 'Extra settings', Exe: 'Game executable', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's FSR files", LogFile: 'Log file',
 };
 // Rows only for an ultrawide output: a tag on the name says so.
@@ -1325,7 +1325,9 @@ function lastCard() {
     sub = `after ${seconds(last.seconds)}` + (last.code ? `, exit code ${last.code}${last.code === 1 ? ' (nothing started)' : ''}` : '');
   }
   // The game's window never opened: said plainly, with the phase it stopped in.
-  const failed = last.stoppedIn ? tr(`The game did not open: it stopped at "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Its last lines are below; Open log has them all.`) : null;
+  // Exit code 78 is the engine's own stop on a card with no DirectX ray tracing: said in plain words.
+  const failed = last.code === 78 ? tr('This graphics card has no DirectX ray tracing, which the game needs, so the engine did not start it. Advanced > System > Card without ray tracing can start it anyway, with ray tracing off.')
+    : last.stoppedIn ? tr(`The game did not open: it stopped at "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Its last lines are below; Open log has them all.`) : null;
   head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
     h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub),
     failed ? h('div', { class: 'note', id: 'last-failed', style: 'color:var(--bad)' }, failed) : null),
@@ -1360,6 +1362,9 @@ function reportView(r) {
     tile(longest, ' ms', 'Longest frame', longest != null && longest > 100 ? 'var(--warn)' : null),
     tile(menu, ' s', 'To the menu')));
   if (series.length > 1) box.append(fpsLine(series, avg));
+  // The card has no DirectX ray tracing and the game ran without it (System > Card without ray tracing).
+  if (r.noRt) box.append(h('div', { class: 'note', id: 'report-no-rt', style: 'color:var(--warn)' },
+    'This graphics card has no DirectX ray tracing: the game ran with ray tracing off. Not tested: the picture can look wrong and the game can stall or stop in 3D scenes.'));
   const errs = (r.errors || 0) + (r.broke || 0);
   const more = h('button', { class: 'ghost small', id: 'report-more', 'aria-expanded': String(reportOpen), onclick: () => { reportOpen = !reportOpen; render(); } },
     reportOpen ? 'Less' : 'Full report');

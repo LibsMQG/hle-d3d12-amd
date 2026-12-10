@@ -3,6 +3,10 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Night, cards without ray tracing
+- Launcher: on a graphics card with no DirectX ray tracing the game now starts with ray tracing off instead of
+  stopping (System > Card without ray tracing); not tested on such cards yet.
+
 ## 2026-12-10 Evening, a clearer launcher
 - Launcher: clearer labels and descriptions; default entries say their value; regrouped tabs; a new Home, Saves
   and Diagnostics; the game's own values shown in the lists (filled in after the first start).

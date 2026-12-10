@@ -34,6 +34,8 @@ pub(crate) struct Report {
     /// The Lab settings not at their default when the game ended, as `key=value` (filled by the
     /// caller from the game's settings.ini, `lab.rs`).
     pub(crate) lab: Vec<String>,
+    /// The card has no DirectX ray tracing and the engine went on without it (`HLE_ALLOW_NO_RT`).
+    pub(crate) no_rt: bool,
 }
 
 impl Report {
@@ -176,6 +178,9 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
         if t.is_some() && line.get(24..).is_some_and(|rest| rest.trim_start().starts_with("ERROR")) {
             r.errors += 1;
         }
+        if line.contains("host device: no DXR, run anyway") {
+            r.no_rt = true;
+        }
         let lower = line.to_ascii_lowercase();
         if ["panicked", "device_removed", "device removed", "device was lost", "access violation", "crash report"]
             .iter()
@@ -228,7 +233,7 @@ pub(crate) fn markdown(r: &Report, log: &Path, seconds: u64, code: i32) -> Strin
 pub(crate) fn json(r: &Report, file: &Path) -> String {
     let (mean, low) = r.fps_text();
     format!(
-        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{}}}"#,
+        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{},"noRt":{}}}"#,
         r.switches.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         r.lab.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         crate::json_str(&r.menu_text()),
@@ -240,6 +245,7 @@ pub(crate) fn json(r: &Report, file: &Path) -> String {
         crate::json_str(&file.to_string_lossy()),
         series(r).iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(","),
         r.stutter.map_or("null".to_owned(), |(_, l)| format!("{l:.0}")),
+        r.no_rt,
     )
 }
 

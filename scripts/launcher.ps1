@@ -167,6 +167,8 @@ $options = [ordered]@{
     AutoBackup      = @(@('on', 'On (keeps the last 5)'), @('off', 'Off'))
     # Read by the window while it waits on Home: the graphics driver's shader cache for hle.exe.
     DriverCache     = @(@('part', 'Partial'), @('warm', 'Full'), @('cold', 'Off'))
+    # A graphics card with no DirectX ray tracing: the engine stops there (exit code 78) unless told to go on.
+    NoRayTracing    = @(@('auto', 'Start with ray tracing off'), @('stop', 'Do not start'))
 }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
@@ -233,6 +235,7 @@ $help = @{
     LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
     AutoBackup      = "Before each Start, copies the saves in use to the backups; the last 5 are kept. They are in %LOCALAPPDATA%\hle\save-backups, names ending in -auto; Back up now copies are never removed."
     DriverCache     = "Reads AMD's shader cache into memory while you wait on Home: a faster start after a long pause. Without it the driver reads it from the disk in game, about a minute. Partial: a part, the rest in game. Full: as much as the free RAM takes. Start stops it at once; it only reads. HLE_DRIVER_CACHE_WARM=0 in More is Off."
+    NoRayTracing    = 'What a start does on a graphics card with no DirectX ray tracing (GTX 10 and 16 series, RX 5000, many integrated ones). Start with ray tracing off: the game starts and its ray-traced lighting is left out (HLE_ALLOW_NO_RT); not tested, the picture can look wrong and the game can stall or stop in 3D scenes. Do not start: the engine stops at once and says why. A card that has ray tracing is not changed.'
     DataDir         = "Where the game keeps its saves and settings (HLE_DATA_DIR). Empty: found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
     More            = 'Any other engine setting, as NAME=value;NAME=value, over the ones above. docs/environment-variables.md lists them all.'
     LabEngine       = "The Lab's engine tests, as NAME=value;NAME=value. Passed at the start before More, which wins for the same name; empty: every one as in the release."
@@ -1195,6 +1198,9 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.VehicleCamera -ne 'auto') { $more.HLE_VEHICLE_AUTO_CENTER = $S.VehicleCamera }
     if ($S.KeyboardDriving -ne 'auto') { $more.HLE_KEYBOARD_DRIVING = $(if ($S.KeyboardDriving -eq 'on') { '1' } else { '0' }) }
     if ($S.DataDir) { $more.HLE_DATA_DIR = $S.DataDir }
+    # A card with no DirectX ray tracing: the engine goes on with host ray tracing off instead of
+    # stopping (exit code 78). Nothing changes on a card that has it.
+    if ($S.NoRayTracing -ne 'stop') { $more.HLE_ALLOW_NO_RT = '1' }
     # The Lab's engine tests, then the extra settings over them (the same name: More wins).
     foreach ($pair in ($S.LabEngine -split ';' | Where-Object { $_.Trim() })) {
         $k, $v = $pair -split '=', 2
