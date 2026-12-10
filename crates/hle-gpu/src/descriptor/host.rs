@@ -531,7 +531,7 @@ impl HostHeap {
         let mode = std::env::var("HLE_DESCRIPTOR_STRIPES")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
+            .unwrap_or(2);
         let stripes = Stripes::new(count as usize, mode);
         let h = HostHeap {
             heap,
@@ -1434,11 +1434,13 @@ impl HostHeap {
             }
             buffers.remove(&index)
         };
+        // A slot the heap pass itself makes on this thread is one it is
+        // looking at now: naming it for the next pass would only make that
+        // pass look at every slot of a whole walk a second time. A title
+        // write on another thread names its slot as before (PR #2839;
+        // HLE_HEAP_SELF_SKIP=0 names them all, as before).
         if was {
-            self.changed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(index);
+            name_for_next_pass(&self.changed, index);
         }
     }
 
@@ -1749,7 +1751,13 @@ impl HostHeap {
         }
         let stripe = &self.made_locks[self.stripes.at(index)].0;
         #[cfg(not(feature = "diagnostics"))]
+        let asked = crate::cpulever::detail().then(std::time::Instant::now);
+        #[cfg(not(feature = "diagnostics"))]
         let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(feature = "diagnostics"))]
+        if let Some(asked) = asked {
+            crate::cpulever::lock_time(crate::cpulever::LOCK_STRIPE, asked.elapsed(), None);
+        }
         // For a draw, the wait is timed only when another thread holds
         // the lock.
         #[cfg(feature = "diagnostics")]
@@ -5623,5 +5631,85 @@ mod tests {
         // Only dropping the final handle releases the backing buffer.
         drop(stage_side);
         assert!(dropped.load(Ordering::SeqCst));
+    }
+}
+
+thread_local! {
+    /// Whether this thread is inside the heap pass's walk of slots
+    /// (`crate::draw`), see [`HostHeap::note_buffer`].
+    static IN_HEAP_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// HLE_HEAP_SELF_SKIP (read once, default on): the heap pass does not name
+/// the slots it makes itself for the next pass. 0 names them, as before.
+fn self_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_HEAP_SELF_SKIP").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Whether this thread is inside the heap pass's walk of slots.
+fn in_heap_pass() -> bool {
+    IN_HEAP_PASS.with(std::cell::Cell::get)
+}
+
+/// Names title slot `index` for the next heap pass, unless this thread is
+/// the heap pass itself looking at the slot ([`HostHeap::note_buffer`]).
+fn name_for_next_pass(changed: &Mutex<std::collections::HashSet<u32>>, index: u32) {
+    if in_heap_pass() && self_skip() {
+        return;
+    }
+    changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
+}
+
+/// Marks this thread as walking the heap pass's slots until dropped.
+pub(crate) struct HeapPassWalk;
+
+impl HeapPassWalk {
+    pub(crate) fn enter() -> Self {
+        IN_HEAP_PASS.with(|c| c.set(true));
+        Self
+    }
+}
+
+impl Drop for HeapPassWalk {
+    fn drop(&mut self) {
+        IN_HEAP_PASS.with(|c| c.set(false));
+    }
+}
+
+#[cfg(test)]
+mod heap_pass_tests {
+    use super::{HeapPassWalk, in_heap_pass, name_for_next_pass};
+    use std::sync::Mutex;
+
+    #[test]
+    fn the_heap_pass_walk_marks_its_own_thread_until_it_is_dropped() {
+        assert!(!in_heap_pass());
+        {
+            let _walk = HeapPassWalk::enter();
+            assert!(in_heap_pass());
+            let other = std::thread::spawn(in_heap_pass).join().unwrap();
+            assert!(!other);
+        }
+        assert!(!in_heap_pass());
+    }
+
+    #[test]
+    fn a_title_write_during_the_heap_pass_is_still_named_for_the_next_one() {
+        let changed = Mutex::default();
+        {
+            let _walk = HeapPassWalk::enter();
+            // The pass's own write of the slot it is looking at: not named.
+            name_for_next_pass(&changed, 7);
+            // A title thread writes another slot while the pass runs: named.
+            std::thread::scope(|s| {
+                s.spawn(|| name_for_next_pass(&changed, 9));
+            });
+        }
+        // After the pass, this thread's writes are named again.
+        name_for_next_pass(&changed, 11);
+        let mut named: Vec<u32> = changed.into_inner().unwrap().into_iter().collect();
+        named.sort_unstable();
+        assert_eq!(named, [9, 11]);
     }
 }

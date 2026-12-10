@@ -30,6 +30,14 @@
 //! [`LIKE_DRAWS`]), as the title's load moves with the camera. Deferring is
 //! kept only if it wins by [`MARGIN`] in most pairs; a tie keeps the title's
 //! threads, which costs less processor time.
+//!
+//! Learned (`HLE_DEFER_LEARN=0` turns it
+//! off): every pair compared is also added to a tally of this PC's
+//! ([`Learned`], kept beside the pipeline cache between runs). A trial
+//! that does not decide (a tie, or too few like windows: the city with the
+//! camera turning, 40% of the time in the 12-10 logs) then keeps the way
+//! the tally favours instead of always the title's threads. A trial the
+//! title's threads win outright still wins: fresh frames over old ones.
 
 use std::time::{Duration, Instant};
 
@@ -59,6 +67,79 @@ const MARGIN: f64 = 0.03;
 const UNEVEN: f64 = 0.5;
 /// The weight of the longest frame's distance above the mean.
 const TAIL: f64 = 0.25;
+/// Pairs the tally needs before it decides a trial that does not.
+const LEARNED_MIN: u64 = 12;
+/// At most this many pairs are taken from the tally kept on disk, so that a
+/// run's own pairs soon outweigh the runs before (a new driver, a new
+/// setting).
+pub(super) const LEARNED_PRIOR: u64 = 24;
+
+/// Every pair compared so far on this PC: how many, how many deferring won,
+/// and the sum of the natural logs of the score ratios (ours over the
+/// title's), whose mean gives the tally's geometric mean ratio.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Learned {
+    pub(super) pairs: u64,
+    pub(super) wins: u64,
+    pub(super) sum_log: f64,
+}
+
+impl Learned {
+    fn add(&mut self, ratio: f64) {
+        if !(ratio.is_finite() && ratio > 0.0) {
+            return;
+        }
+        self.pairs += 1;
+        if ratio < 1.0 - MARGIN {
+            self.wins += 1;
+        }
+        self.sum_log += ratio.ln();
+    }
+
+    /// The geometric mean of the ratios (below 1: deferring better).
+    pub(super) fn ratio(&self) -> f64 {
+        if self.pairs == 0 { 1.0 } else { (self.sum_log / self.pairs as f64).exp() }
+    }
+
+    /// The way the tally favours: `Some(true)` deferring, `Some(false)` the
+    /// title's threads, `None` too few pairs or no clear way.
+    pub(super) fn way(&self) -> Option<bool> {
+        if self.pairs < LEARNED_MIN {
+            return None;
+        }
+        let r = self.ratio();
+        if r < 1.0 - MARGIN && self.wins * 2 > self.pairs {
+            Some(true)
+        } else if r > 1.0 + MARGIN && self.wins * 2 < self.pairs {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// The same tally weighed as `most` pairs at most.
+    pub(super) fn capped(self, most: u64) -> Self {
+        if self.pairs <= most || self.pairs == 0 {
+            return self;
+        }
+        let k = most as f64 / self.pairs as f64;
+        Learned { pairs: most, wins: (self.wins as f64 * k).round() as u64, sum_log: self.sum_log * k }
+    }
+
+    /// One line: `pairs wins sum_log`.
+    pub(super) fn to_text(self) -> String {
+        format!("{} {} {:.6}\n", self.pairs, self.wins, self.sum_log)
+    }
+
+    /// What [`Learned::to_text`] wrote; `None` for anything else.
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let mut it = text.split_whitespace();
+        let pairs = it.next()?.parse().ok()?;
+        let wins: u64 = it.next()?.parse().ok()?;
+        let sum_log: f64 = it.next()?.parse().ok()?;
+        (wins <= pairs && sum_log.is_finite()).then_some(Learned { pairs, wins, sum_log })
+    }
+}
 
 /// A window's frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -113,18 +194,26 @@ pub(super) struct Verdict {
     /// Median over the pairs of the score with our threads over the score
     /// without (below 1: deferring better).
     pub(super) ratio: f64,
+    /// Whether the way came from this PC's tally ([`Learned`]), the trial
+    /// itself deciding nothing.
+    pub(super) learned: bool,
 }
 
-/// Decides from pairs of (deferring, not) windows.
-pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
-    let mut ratios: Vec<f64> = pairs
+/// The score ratios (ours over the title's) of the pairs of like load.
+fn ratios(pairs: &[(Window, Window)]) -> Vec<f64> {
+    pairs
         .iter()
         .filter_map(|(on, off)| {
             let (a, b) = (on.score()?, off.score()?);
             let (da, db) = (on.draws(), off.draws());
             ((da - db).abs() <= LIKE_DRAWS * da.max(db)).then_some(a / b)
         })
-        .collect();
+        .collect()
+}
+
+/// Decides from pairs of (deferring, not) windows.
+pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
+    let mut ratios = ratios(pairs);
     let wins = ratios.iter().filter(|&&r| r < 1.0 - MARGIN).count();
     ratios.sort_by(f64::total_cmp);
     let n = ratios.len();
@@ -132,7 +221,13 @@ pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
     // Most pairs, and at least half the trial's (a trial of few usable
     // pairs keeps the title's threads).
     let defer = n * 2 >= PAIRS && wins * 2 > n && ratio < 1.0 - MARGIN;
-    Verdict { defer, pairs: n, wins, ratio }
+    Verdict { defer, pairs: n, wins, ratio, learned: false }
+}
+
+/// Whether the title's threads won the trial outright (enough pairs, most
+/// of them, by [`MARGIN`]): then the tally does not overrule it.
+fn titles_won(v: &Verdict) -> bool {
+    v.pairs * 2 >= PAIRS && v.wins * 2 < v.pairs && v.ratio > 1.0 + MARGIN
 }
 
 #[derive(Debug)]
@@ -153,6 +248,8 @@ pub(super) struct Adapt {
     last: Option<Instant>,
     last_ms: Option<f64>,
     drawn: Option<u64>,
+    /// This PC's tally, when learning ([`Learned`]).
+    learned: Option<Learned>,
 }
 
 impl Adapt {
@@ -164,7 +261,18 @@ impl Adapt {
             last: None,
             last_ms: None,
             drawn: None,
+            learned: None,
         }
+    }
+
+    /// As [`Adapt::new`], learning from `prior` on ([`Learned`]).
+    pub(super) fn learning(now: Instant, prior: Learned) -> Self {
+        Adapt { learned: Some(prior), ..Adapt::new(now) }
+    }
+
+    /// The tally, when learning.
+    pub(super) fn learned(&self) -> Option<Learned> {
+        self.learned
     }
 
     /// Whether threads of ours translate now.
@@ -220,7 +328,16 @@ impl Adapt {
                 if pairs.len() < PAIRS {
                     return None;
                 }
-                let v = verdict(pairs);
+                let mut v = verdict(pairs);
+                if let Some(learned) = &mut self.learned {
+                    for r in ratios(pairs) {
+                        learned.add(r);
+                    }
+                    if !v.defer && !titles_won(&v) && learned.way() == Some(true) {
+                        v.defer = true;
+                        v.learned = true;
+                    }
+                }
                 self.defer = v.defer;
                 let next = if v.pairs * 2 < PAIRS { RETRY } else { HOLD };
                 self.phase = Phase::Keeping { until: now + next };
@@ -335,6 +452,61 @@ mod tests {
         let v = verdict(&[(on, off); PAIRS]);
         assert_eq!(v.pairs, 0);
         assert!(!v.defer);
+    }
+
+    #[test]
+    fn a_tie_keeps_the_way_this_pc_learned() {
+        // A PC where ours won before: a trial at a frame-rate cap (a tie)
+        // keeps deferring.
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let prior = Learned { pairs: 24, wins: 20, sum_log: 24.0 * 0.85f64.ln() };
+        let mut a = Adapt::learning(at, prior);
+        let v = run(&mut a, &mut at, &mut drawn, 14.0, |_, _| (16.7, 7000));
+        assert!(v[0].defer && v[0].learned, "{v:?}");
+        assert!(a.defer());
+        assert_eq!(a.learned().unwrap().pairs, 24 + PAIRS as u64);
+    }
+
+    #[test]
+    fn too_few_like_windows_keep_the_way_this_pc_learned() {
+        // The city with the camera turning: draws a frame jump between
+        // windows, few pairs are of like load.
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let prior = Learned { pairs: 24, wins: 20, sum_log: 24.0 * 0.85f64.ln() };
+        let mut a = Adapt::learning(at, prior);
+        let v = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 30.0 } else { 36.0 }, if defer { 4000 } else { 9000 }));
+        assert_eq!(v[0].pairs, 0, "{v:?}");
+        assert!(v[0].defer && v[0].learned, "{v:?}");
+    }
+
+    #[test]
+    fn a_trial_the_titles_threads_win_outright_overrules_the_tally() {
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let prior = Learned { pairs: 24, wins: 20, sum_log: 24.0 * 0.85f64.ln() };
+        let mut a = Adapt::learning(at, prior);
+        let v = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 52.0 } else { 40.0 }, 11_700));
+        assert!(!v[0].defer && !v[0].learned, "{v:?}");
+        assert!(!a.defer());
+    }
+
+    #[test]
+    fn with_no_tally_a_tie_keeps_the_titles_threads_as_before() {
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let mut a = Adapt::learning(at, Learned::default());
+        let v = run(&mut a, &mut at, &mut drawn, 14.0, |_, _| (16.7, 7000));
+        assert!(!v[0].defer && !v[0].learned, "{v:?}");
+    }
+
+    #[test]
+    fn the_tally_reads_back_what_it_wrote_and_is_capped() {
+        let l = Learned { pairs: 100, wins: 70, sum_log: -8.5 };
+        assert_eq!(Learned::parse(&l.to_text()), Some(l));
+        assert_eq!(Learned::parse("garbage"), None);
+        assert_eq!(Learned::parse("3 5 0.0"), None);
+        let c = l.capped(LEARNED_PRIOR);
+        assert_eq!(c.pairs, LEARNED_PRIOR);
+        assert!((c.ratio() - l.ratio()).abs() < 1e-9);
+        assert_eq!(Learned::default().way(), None);
     }
 
     #[test]

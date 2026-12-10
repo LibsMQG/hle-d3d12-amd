@@ -66,6 +66,27 @@ struct FenceDesc {
     compare: usize,
 }
 
+/// Safety-net `WaitOnAddress` timeout in `fence_wait_detour`. `fence::set()`
+/// wakes waiters immediately via `WakeByAddressAll`, so this ceiling only
+/// bounds recovery from an unexpected missed wake; 25 ms avoids 1 ms OS timer
+/// wakeups on every 16-35 ms GPU-bound frame.
+const FENCE_WAIT_TIMEOUT_MS: u32 = 25;
+
+/// The timeout used: [`FENCE_WAIT_TIMEOUT_MS`], or `HLE_FENCE_WAIT_MS` (1-100;
+/// `1` is the timeout before). Read once.
+fn fence_wait_ms() -> u32 {
+    static MS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = std::env::var("HLE_FENCE_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|v| (1..=100).contains(v))
+            .unwrap_or(FENCE_WAIT_TIMEOUT_MS);
+        tracing::info!(ms, "hook: the title's fence wait wakes at most every {ms} ms without a signal (HLE_FENCE_WAIT_MS)");
+        ms
+    })
+}
+
 fn fence_reached(observed: u64, expected: u64) -> bool {
     observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
 }
@@ -128,7 +149,9 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
     }
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
-        let woken = unsafe { hle_system::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1) };
+        let woken = unsafe {
+            hle_system::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, fence_wait_ms())
+        };
         observed = value.load(Ordering::Acquire);
         if observed == u64::MAX {
             return fallback();
@@ -3296,7 +3319,7 @@ pub fn speech(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fence_reached, map_upscaler_mode, should_report_audio_change};
+    use super::{FENCE_WAIT_TIMEOUT_MS, fence_reached, map_upscaler_mode, should_report_audio_change};
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -3305,6 +3328,14 @@ mod tests {
         assert!(!fence_reached(41, 42));
         assert!(fence_reached(1, u64::MAX - 1));
         assert!(!fence_reached(0x0080_0000_0000_0000, 0));
+    }
+
+    #[test]
+    fn fence_wait_timeout_avoids_1ms_timer_polling_and_stays_bounded() {
+        const {
+            assert!(FENCE_WAIT_TIMEOUT_MS >= 16);
+            assert!(FENCE_WAIT_TIMEOUT_MS <= 100);
+        }
     }
 
     #[test]

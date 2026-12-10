@@ -119,10 +119,31 @@ pub(crate) fn frame(now: std::time::Instant) {
     let mut adapt = held(&ADAPT);
     let adapt = adapt.get_or_insert_with(|| {
         tracing::info!("deferred lists (auto): trying threads of ours and the title's own in turn");
-        adapt::Adapt::new(now)
+        if learn() {
+            let prior = learned_file()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|t| adapt::Learned::parse(&t))
+                .unwrap_or_default();
+            tracing::info!(
+                pairs = prior.pairs,
+                ours_better_in = prior.wins,
+                score_ours_over_titles = format_args!("{:.3}", prior.ratio()),
+                "deferred lists (auto): this PC's tally from the runs before (HLE_DEFER_LEARN=0 turns it off)"
+            );
+            adapt::Adapt::learning(now, prior.capped(adapt::LEARNED_PRIOR))
+        } else {
+            adapt::Adapt::new(now)
+        }
     });
     let verdict = adapt.frame(now, crate::draw::drawn());
     DEFERRING.store(adapt.defer(), Relaxed);
+    if verdict.is_some()
+        && let Some(learned) = adapt.learned()
+        && let Some(path) = learned_file()
+    {
+        // Small, once a trial (12 s at least); a failure only loses the tally.
+        let _ = std::fs::write(path, learned.to_text());
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     if let Some(v) = verdict
         && hle_core::logging::report_on(&ON, "HLE_LOG_DEFER_LISTS")
@@ -132,11 +153,28 @@ pub(crate) fn frame(now: std::time::Instant) {
             pairs = v.pairs,
             ours_better_in = v.wins,
             score_ours_over_titles = format_args!("{:.3}", v.ratio),
+            from_this_pcs_tally = v.learned,
             "deferred lists (auto): {} translate for the next {} s",
             if v.defer { "threads of ours" } else { "the title's threads" },
             adapt::HOLD.as_secs(),
         );
     }
+}
+
+/// `HLE_DEFER_LEARN`: on unless `0` (or `off`/`false`/`no`): `auto` keeps a
+/// tally of this PC's trials ([`adapt::Learned`]) and follows it where a trial
+/// decides nothing. Read once.
+fn learn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("HLE_DEFER_LEARN")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Where the tally is kept: beside the pipeline cache (this PC's), if one is used.
+fn learned_file() -> Option<std::path::PathBuf> {
+    crate::pipeline::cache_folder().map(|d| d.join("defer-lists-learned.txt"))
 }
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -433,7 +471,16 @@ impl Recording {
                 (chunk, inner.back as This)
             };
             // (A global table is read under [`reading`], at each draw.)
+            let t = crate::cpulever::detail().then(std::time::Instant::now);
+            crate::cpulever::IN_LIST.with(|c| c.set(true));
             let (_calls, closed) = translate(back, &chunk, &self.abandoned);
+            crate::cpulever::IN_LIST.with(|c| c.set(false));
+            if let Some(t) = t {
+                let us = t.elapsed().as_micros() as u64;
+                crate::cpulever::TRANSLATE[0].fetch_add(1, Relaxed);
+                crate::cpulever::TRANSLATE[1].fetch_add(us, Relaxed);
+                crate::cpulever::TRANSLATE[2].fetch_max(us, Relaxed);
+            }
             let mut inner = held(&self.inner);
             inner.kept.push(chunk);
             self.translated.fetch_add(1, Release);

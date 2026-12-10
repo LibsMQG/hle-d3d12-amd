@@ -323,12 +323,13 @@ mod tests {
         }
         let mut code = String::new();
         sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("crates"), &mut code);
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("apps"), &mut code);
         let tests = engine_tests();
         assert!(tests.len() >= 10, "engine-tests.json read: {}", tests.len());
         assert_eq!(tests[0].0, "HLE_LEGACY_MUL", "the ghosting test comes first");
         for (i, (key, values)) in tests.iter().enumerate() {
             assert!(key.starts_with("HLE_"), "{key}");
-            assert!(code.contains(&format!("\"{key}\"")), "{key} is not read by the engine (crates/)");
+            assert!(code.contains(&format!("\"{key}\"")), "{key} is not read by the engine (crates/, apps/)");
             assert!(!values.is_empty(), "{key} has no values");
             assert!(!tests[..i].iter().any(|(k, _)| k == key), "{key} twice");
         }

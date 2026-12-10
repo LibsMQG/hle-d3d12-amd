@@ -157,6 +157,117 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_DEFER_LEARN",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Learned way of translating lists (off)",
+  "about": "Who translates the game's command lists (the engine's threads or the game's own) is tried in turn while you play. On, this PC remembers which way won, across runs, and keeps it when a trial cannot decide (the city with the camera turning). Off, an undecided trial goes back to the game's threads.",
+  "look": "frame rate in the city while you look around; in the log, the deferred lists lines say from_this_pcs_tally.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_LONG_CHANGE_LOGS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Long heap change logs (off)",
+  "about": "The pass over the game's descriptor heap keeps a much longer list of what changed. A streaming burst no longer overflows it into a pass over every slot, which took about a second.",
+  "look": "stutters of about a second while you drive or turn in the city.",
+  "cost": "About 10 MB of memory once the lists are full.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_REAP_SMALL_LISTS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Finished lists released off the submit thread (off)",
+  "about": "The small and copy command lists whose work the card has finished give back their memory on a helper thread, not on the thread that sends the frame's work to the card.",
+  "look": "frame rate in busy scenes.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_MIRROR_SLAB",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Small mirrored copies in shared heaps (off)",
+  "about": "The engine's copies of small game buffers that the CPU reads are placed together in big shared blocks of memory instead of being made one at a time.",
+  "look": "short stutters while new areas stream in.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_FENCE_WAIT_MS",
+  "values": ["1"],
+  "labels": ["1 ms (as before)"],
+  "label": "Game threads wait for the card more calmly (off)",
+  "about": "While the game waits for the graphics card, its threads now sleep until the card signals, waking on their own at most every 25 ms instead of every 1 ms. Fewer wakeups leave more processor time for the game's frame work.",
+  "look": "frame rate in the city; any frame that hangs briefly.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_HEAP_WATCH_INDEX",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Heap pass finds changed buffers through an index (off)",
+  "about": "Before going over the heap's slots, the engine finds the ones whose buffers the game changed. On, it looks only near the changes, through an index of the watched buffers by address, instead of at every watched buffer each frame.",
+  "look": "frame rate and dips in the dense city; any texture or object missing or wrong for a moment.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_HEAP_SELF_SKIP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Heap pass skips the slots it made itself (off)",
+  "about": "When the heap pass makes a view for a slot, it used to put that slot back on the list for the next frame, so the next pass looked at almost all of them again and found them the same. On, only the game's own writes put a slot on the list.",
+  "look": "frame rate and two long frames in a row in the dense city when a new part of it comes in; any texture or object missing or wrong for a moment.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_DESCRIPTOR_STRIPES",
+  "values": ["0"],
+  "labels": ["Off (64 locks, as before)"],
+  "label": "Many locks on the descriptor heap (off)",
+  "about": "The threads that make views in the game's descriptor heap take a lock per slot. On, the slots are spread by a hash over up to 16384 locks instead of 64, so threads making views at the same time seldom wait on each other.",
+  "look": "frame rate and dips in the dense city; any texture or object missing or wrong for a moment.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_HEAP_PASS_THREADS",
+  "values": ["4"],
+  "labels": ["On (4 threads)"],
+  "release": "Off",
+  "label": "Heap pass split among threads",
+  "about": "Once a frame the engine goes over the slots of the game's descriptor heap that changed. On, the slots are looked at on up to 4 threads at once instead of one, when there are many (a new part of the city coming in). Off by default after one graphics card hang at a world load whose cause is not known.",
+  "look": "frame rate and dips in the dense city; the world loads (a hang there); any texture or object missing or wrong for a moment. Turn on Graphics card crash report (DRED) with it.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_HEAP_CLAIM_EARLY",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Recording threads do not wait for the heap pass (off)",
+  "about": "Once a frame, one of the engine's recording threads goes over the game's descriptor heap. On, the other recording threads of that frame go on at once instead of waiting for it to finish.",
+  "look": "frame rate in the city; any picture that looks wrong after a heap pass (textures or objects missing for a frame).",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_CARD_SWEEP_HINTS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Card copies checked only when something changed (off)",
+  "about": "At each submission the engine looks over its copies in the card's memory. On, it skips the look when none of them changed, without taking any lock.",
+  "look": "frame rate in busy scenes; any object with old data in it.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_LOG_REPORTS",
   "values": ["1"],
   "labels": ["On"],
@@ -165,6 +276,26 @@
   "about": "Every periodic and diagnostic line of the log, for a test run. Errors and warnings are always in it.",
   "look": "nothing in game; the log is longer.",
   "cost": "",
+  "group": "Logs and crash report"
+},
+{
+  "key": "HLE_CPU_REPORT",
+  "values": ["1"],
+  "labels": ["On"],
+  "label": "CPU time of each thread, in the log (on)",
+  "about": "Every 5 seconds, how much processor time each thread of the game and the engine used, and at exit the average from the first heavy scene. Shows which thread holds the frame back.",
+  "look": "nothing in game; the log has cpu: lines.",
+  "cost": "About 0.1 ms every 5 seconds.",
+  "group": "Logs and crash report"
+},
+{
+  "key": "HLE_CARD_TIMES",
+  "values": ["1"],
+  "labels": ["On"],
+  "label": "Graphics card times and the game's frame chain, in the log (on)",
+  "about": "Times on the graphics card at each pipeline change, and how long the game's update, render and submit threads wait for each other each frame.",
+  "look": "nothing in game; the log is longer.",
+  "cost": "Lower frame rate while on: the card writes a timestamp at every change and empty lists are no longer left out. For a measuring run, not for playing.",
   "group": "Logs and crash report"
 },
 {

@@ -4700,6 +4700,28 @@ fn record_plane_pass(
     }
 }
 
+/// The subresources of a depth plane of `mips` by `slices` that a twin
+/// copy of `sub` (a barrier's range, as the title gave it) names: an
+/// index, every one for `u32::MAX`, or each mip and slice of a range. A
+/// range's count may be `u32::MAX` (all that remain), so its end is
+/// clamped to the shape, not added past it, as in `HostTexture::stated`;
+/// an index or range outside the shape names none.
+fn twin_copy_indices(sub: [u32; 6], mips: u32, slices: u32) -> Vec<u32> {
+    let Some(count) = mips.checked_mul(slices) else {
+        return Vec::new();
+    };
+    if sub[1] == 0 {
+        return match sub[0] {
+            u32::MAX => (0..count).collect(),
+            index if index < count => vec![index],
+            _ => Vec::new(),
+        };
+    }
+    let mip_end = sub[0].saturating_add(sub[1]).min(mips);
+    let slice_end = sub[2].saturating_add(sub[3]).min(slices);
+    (sub[2]..slice_end).flat_map(|slice| (sub[0]..mip_end).map(move |mip| mip + slice * mips)).collect()
+}
+
 /// Records into `list` the copy of the subresources `sub` (a barrier's
 /// range) of depth texture `depth` into its colour twin (`colour`) or of
 /// the twin's into the depth texture, each side where a copy may read or
@@ -4744,14 +4766,9 @@ fn record_twin_copy(
         unsafe {
             if whole {
                 list.CopyResource(to, from);
-            } else if sub[1] == 0 {
-                list.CopyTextureRegion(&subresource(to, sub[0]), 0, 0, 0, &subresource(from, sub[0]), None);
             } else {
-                for slice in sub[2]..(sub[2] + sub[3]).min(slices) {
-                    for mip in sub[0]..(sub[0] + sub[1]).min(mips) {
-                        let index = mip + slice * mips;
-                        list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &subresource(from, index), None);
-                    }
+                for index in twin_copy_indices(sub, mips, slices) {
+                    list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &subresource(from, index), None);
                 }
             }
         }
@@ -4795,6 +4812,53 @@ fn record_twin_copy(
             list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None);
         }
         list.ResourceBarrier(&[transition(through, source, common)]);
+    }
+}
+
+#[cfg(test)]
+mod twin_copy_indices_tests {
+    use super::twin_copy_indices;
+
+    /// What the copy named before the range was clamped, for a range whose
+    /// sums do not overflow.
+    fn unclamped(sub: [u32; 6], mips: u32, slices: u32) -> Vec<u32> {
+        let mut indices = Vec::new();
+        for slice in sub[2]..(sub[2] + sub[3]).min(slices) {
+            for mip in sub[0]..(sub[0] + sub[1]).min(mips) {
+                indices.push(mip + slice * mips);
+            }
+        }
+        indices
+    }
+
+    #[test]
+    fn a_range_inside_the_shape_names_what_it_named_before() {
+        for sub in [[0, 1, 0, 1, 0, 1], [1, 2, 0, 3, 0, 1], [0, 4, 2, 1, 0, 1], [2, 5, 1, 9, 0, 1]] {
+            assert_eq!(twin_copy_indices(sub, 4, 3), unclamped(sub, 4, 3), "{sub:?}");
+        }
+        assert_eq!(twin_copy_indices([1, 2, 1, 2, 0, 1], 4, 3), [5, 6, 9, 10]);
+    }
+
+    #[test]
+    fn all_that_remain_after_a_first_mip_or_slice_is_clamped_to_the_shape() {
+        assert_eq!(twin_copy_indices([1, u32::MAX, 0, 1, 0, 1], 4, 3), [1, 2, 3]);
+        assert_eq!(twin_copy_indices([0, 1, 1, u32::MAX, 0, 1], 4, 3), [4, 8]);
+        assert_eq!(twin_copy_indices([3, u32::MAX, 2, u32::MAX, 0, 1], 4, 3), [11]);
+    }
+
+    #[test]
+    fn an_index_names_itself_inside_the_shape_and_none_outside_it() {
+        assert_eq!(twin_copy_indices([11, 0, 0, 0, 0, 0], 4, 3), [11]);
+        assert!(twin_copy_indices([12, 0, 0, 0, 0, 0], 4, 3).is_empty());
+        assert_eq!(twin_copy_indices([u32::MAX, 0, 0, 0, 0, 0], 2, 2), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_range_starting_past_the_shape_or_of_no_slices_names_none() {
+        assert!(twin_copy_indices([4, 1, 0, 1, 0, 1], 4, 3).is_empty());
+        assert!(twin_copy_indices([0, 1, 3, 1, 0, 1], 4, 3).is_empty());
+        assert!(twin_copy_indices([0, 1, 0, 0, 0, 1], 4, 3).is_empty());
+        assert!(twin_copy_indices([0, 1, 0, 1, 0, 1], u32::MAX, u32::MAX).is_empty());
     }
 }
 
@@ -8795,25 +8859,69 @@ impl Host {
         Some(clock)
     }
 
+    /// Collects leases and held shadows from every finished entry in `pool`
+    /// (`submission <= finished`) and removes at most one finished list for
+    /// immediate reuse. Draining finished `held` vectors out of `pool` avoids
+    /// pinning retired shadows until their list slot happens to be popped
+    ///.
+    fn take_finished_small<Le, Li, H>(
+        pool: &mut Vec<(u64, Option<Le>, Li, Vec<H>)>,
+        finished: u64,
+    ) -> (Option<Li>, Vec<Le>, Vec<H>) {
+        let mut dropped_leases = Vec::new();
+        let mut dropped_held = Vec::new();
+        let mut reusable_idx = None;
+        for (i, (n, lease, _, held)) in pool.iter_mut().enumerate() {
+            if *n <= finished {
+                if let Some(l) = lease.take() {
+                    dropped_leases.push(l);
+                }
+                if !held.is_empty() {
+                    dropped_held.append(held);
+                }
+                if reusable_idx.is_none() {
+                    reusable_idx = Some(i);
+                }
+            }
+        }
+        let kept = reusable_idx.map(|i| pool.swap_remove(i).2);
+        (kept, dropped_leases, dropped_held)
+    }
+
+    /// Sums the byte footprint of finished `held` shadows for `hle-reaper`
+    /// budget accounting (`REAPER_BYTE_BUDGET`). Saturates on overflow so an
+    /// oversized batch always takes the over-budget inline drop path
+    ///.
+    fn held_shadow_bytes<S>(held: &[S], len_of: impl Fn(&S) -> u64) -> usize {
+        held.iter().fold(0usize, |acc, s| acc.saturating_add(usize::try_from(len_of(s)).unwrap_or(usize::MAX)))
+    }
+
     /// A list for the sends ahead of a submission ([`Host::small_send`]
     /// and the others), open on one of this thread's allocators: one whose
     /// submission has finished, or a new one. [`keep_small`] keeps it once
     /// it is closed and sent.
     fn small_list(&self) -> Option<Small> {
         let finished = FINISHED.load(Ordering::Acquire);
-        let mut released_leases = Vec::new();
-        let kept = {
+        let (kept, released_leases, released_held) = {
             let mut pool = SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner());
             // Those whose submission has finished give their allocators back
-            // outside `SMALL_LISTS` (allocator drop resets the allocator).
-            for (_, lease, ..) in pool.iter_mut().filter(|(n, ..)| *n <= finished) {
-                if let Some(l) = lease.take() {
-                    released_leases.push(l);
-                }
-            }
-            pool.iter().position(|(n, ..)| *n <= finished).map(|i| pool.swap_remove(i).2)
+            // outside `SMALL_LISTS` (allocator drop resets the allocator), and
+            // the copies they held with them.
+            Self::take_finished_small(&mut pool, finished)
         };
-        drop(released_leases);
+        // On `hle-reaper` (`HLE_REAP_SMALL_LISTS=0` drops them here):
+        // the allocators' resets and the copies' releases leave the submit thread.
+        if crate::perf_flags::reap_small_lists() {
+            if !released_held.is_empty() {
+                reap_now(Self::held_shadow_bytes(&released_held, |s| s.span().1), released_held);
+            }
+            if !released_leases.is_empty() {
+                reap_now(0, released_leases);
+            }
+        } else {
+            drop(released_leases);
+            drop(released_held);
+        }
         let list = match kept {
             Some(list) => list,
             None => self.closed_list(crate::allocators::DIRECT)?,
@@ -9108,7 +9216,11 @@ impl Host {
             }
             pool.iter().position(|(n, ..)| *n <= finished).map(|i| pool.swap_remove(i).2)
         };
-        drop(dropped_leases);
+        if crate::perf_flags::reap_small_lists() && !dropped_leases.is_empty() {
+            reap_now(0, dropped_leases);
+        } else {
+            drop(dropped_leases);
+        }
         let list = match kept {
             Some(list) => list,
             None => self.closed_list(crate::allocators::COPY)?,
@@ -16049,6 +16161,9 @@ impl Meter {
             // Of every second since the last line, not the last one alone.
             let (fps, ms, [cpu, gpu, copy_ms, copy_mb, back_ms, back_mb, draws, dropped, indirect], busy) =
                 std::mem::take(&mut self.headline).figures();
+            if draws >= 3000.0 {
+                crate::HEAVY_SCENE_SEEN.store(true, Ordering::Relaxed);
+            }
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
@@ -19414,6 +19529,48 @@ impl Host {
             }
         }
     }
+
+    /// A buffer as [`Host::shared_buffer`]'s of `size` bytes placed at byte
+    /// `from` (a multiple of 64 KiB) of `heap`, mapped for CPU access.
+    pub(crate) fn shared_buffer_from(
+        &self,
+        heap: &ID3D12Heap,
+        from: u64,
+        size: u64,
+    ) -> Option<(ID3D12Resource, *mut u8)> {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: plain placed creation in a live WRITE_BACK L0 heap and full map.
+        let made = unsafe {
+            self.device
+                .CreatePlacedResource(heap, from, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+                .and_then(|()| {
+                    let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+                    b.Map(0, None, Some(&mut data))
+                })
+        };
+        match made {
+            Ok(()) => buffer.map(|b| (b, data.cast())),
+            Err(e) => {
+                tracing::warn!(error = %e, from, size, "host buffers: no shared buffer placed in its heap");
+                None
+            }
+        }
+    }
 }
 
 /// For adapters without device-removed data (the software one): the last
@@ -20817,6 +20974,50 @@ mod fault_address_tests {
         assert!(fault_in(raw, source).ends_with("below its source)"));
         let va = sign_extended_fault(raw).unwrap_or(raw);
         assert_eq!(fault_in(va, source), " (fault at source +0x40000)");
+    }
+
+    #[test]
+    fn take_finished_small_drains_all_finished_leases_and_held_while_reusing_one_list() {
+        let mut pool = vec![
+            (10u64, Some("lease-10"), "list-10", vec!["shadow-10a", "shadow-10b"]),
+            (12u64, Some("lease-12"), "list-12", vec!["shadow-12"]),
+            (15u64, Some("lease-15"), "list-15", vec!["shadow-15"]),
+        ];
+
+        // When nothing has finished yet, pool is untouched.
+        let (kept0, leases0, held0) = Host::take_finished_small(&mut pool, 9);
+        assert_eq!(kept0, None);
+        assert!(leases0.is_empty());
+        assert!(held0.is_empty());
+        assert_eq!(pool.len(), 3);
+
+        let (kept, leases, held) = Host::take_finished_small(&mut pool, 12);
+        assert_eq!(kept, Some("list-10"));
+        assert_eq!(leases, vec!["lease-10", "lease-12"]);
+        assert_eq!(held, vec!["shadow-10a", "shadow-10b", "shadow-12"]);
+
+        // Entry 12 remains in pool for future list reuse, with lease and held already drained.
+        // In-flight entry 15 is untouched.
+        assert_eq!(pool.len(), 2);
+        let e12 = pool.iter().find(|(n, ..)| *n == 12).expect("entry 12 kept for list reuse");
+        assert!(e12.1.is_none());
+        assert!(e12.3.is_empty());
+        let e15 = pool.iter().find(|(n, ..)| *n == 15).expect("in-flight entry 15 untouched");
+        assert_eq!(e15.1, Some("lease-15"));
+        assert_eq!(e15.3, vec!["shadow-15"]);
+    }
+
+    #[test]
+    fn held_shadow_bytes_sums_and_saturates_for_reaper_budget() {
+        assert_eq!(Host::held_shadow_bytes::<u64>(&[], |&b| b), 0);
+        assert_eq!(
+            Host::held_shadow_bytes(&[4096u64, 16 << 20, 8 << 20], |&b| b),
+            4096 + (24 << 20)
+        );
+        assert_eq!(
+            Host::held_shadow_bytes(&[u64::MAX, 16u64], |&b| b),
+            usize::MAX
+        );
     }
 }
 

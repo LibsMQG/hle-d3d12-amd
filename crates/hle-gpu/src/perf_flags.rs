@@ -57,6 +57,32 @@ pub(crate) fn opt_release_held() -> bool {
     )
 }
 
+/// Finished small and copy lists' allocator leases and held copies released on
+/// `hle-reaper`, off the submit thread.
+/// `HLE_REAP_SMALL_LISTS=0` drops them inline as before.
+#[inline]
+pub(crate) fn reap_small_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "HLE_REAP_SMALL_LISTS", "finished small/copy lists released on the reaper")
+}
+
+/// The card copies' sweep skips when no copy changed.
+/// `HLE_CARD_SWEEP_HINTS=0`: every copy swept at every submission as before.
+#[inline]
+pub(crate) fn card_sweep_hints() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "HLE_CARD_SWEEP_HINTS", "card copies' sweep skipped when nothing changed")
+}
+
+/// The heap pass claims its frame before it waits for the whole pass:
+/// sibling recording threads go on at once.
+/// `HLE_HEAP_CLAIM_EARLY=0`: they wait for the pass as before.
+#[inline]
+pub(crate) fn heap_claim_early() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "HLE_HEAP_CLAIM_EARLY", "heap pass claimed before the whole-pass lock")
+}
+
 /// Whether to install the title's native fence wait detour on supported builds.
 /// `HLE_FENCE_WAIT=0` turns it off; `HLE_OPT_FENCE_WAIT=0` too.
 pub fn opt_fence_wait() -> bool {

@@ -3,6 +3,17 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Night, less waiting on the processor
+- Engine: less processor time per frame in busy places: the descriptor heap pass finds watched ranges through an
+  index, skips the slots it makes itself, and its locks are spread over up
+  to 16384 stripes; long change logs, small heap writes coalesced, thread-affine allocators, small lists released off
+  the submit thread, mirrored copies in shared heaps, list translation that learns this PC's way. Community work.
+- Engine: the title's fence wait is 25 ms (1 ms as before with HLE_FENCE_WAIT_MS=1); card copies are swept without
+  locks when nothing changed; the heap pass claims its frame early.
+- Lab, Try something new: the heap pass on 4 threads (off by default after one graphics card hang at a world load,
+  cause not known).
+- Each one can be turned off in the launcher's Lab. A CPU detail line in the log only with HLE_CPU_REPORT=1.
+
 ## 2026-12-10 Night, cards without ray tracing
 - Launcher: on a graphics card with no DirectX ray tracing the game now starts with ray tracing off instead of
   stopping (System > Card without ray tracing); not tested on such cards yet.

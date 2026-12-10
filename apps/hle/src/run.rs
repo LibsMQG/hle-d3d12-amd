@@ -248,6 +248,8 @@ pub fn run(
     hle_system::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
     hle_system::modules::d3d12x::stacks_at_stall(hle_loader::dump_stacks);
+    // Where the CPU goes, per thread (`HLE_CPU_REPORT=1`; unset: nothing).
+    hle_system::cpureport::install(image.base(), image.info().size_of_image as usize);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.

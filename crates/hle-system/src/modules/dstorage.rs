@@ -656,7 +656,7 @@ pub fn use_cache(dir: std::path::PathBuf) {
 }
 
 /// Requests waiting for a worker and running, over every queue.
-#[cfg(feature = "diagnostics")]
+#[allow(dead_code)]
 fn depth_now() -> (usize, usize) {
     let Some(scheduler) = scheduler() else {
         return (0, 0);

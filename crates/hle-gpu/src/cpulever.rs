@@ -34,6 +34,82 @@ pub static LIST_WAITS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// jobs handed over, handovers that found the queue full.
 pub static AUDIO: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// `HLE_CPU_REPORT=1` only (read once): the heap pass's time by part and the
+/// translation's time on our threads, for the `cpu detail` line. Off: no clock
+/// is read for these.
+pub fn detail() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_CPU_REPORT").ok().as_deref().map(str::trim) == Some("1"))
+}
+/// The heap pass's microseconds (with [`detail`]): views made, the copy each
+/// slot shows looked up, the kept maps updated, the copies refreshed, the
+/// whole pass, the whole pass when it ran inside a translation of a deferred
+/// list, and the passes.
+pub static HEAP_US: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+pub const HEAP_MIRROR: usize = 0;
+pub const HEAP_LOOK: usize = 1;
+pub const HEAP_UPDATE: usize = 2;
+pub const HEAP_REFRESH: usize = 3;
+pub const HEAP_TOTAL: usize = 4;
+pub const HEAP_IN_LIST: usize = 5;
+pub const HEAP_PASSES: usize = 6;
+/// From the pass's start to its walk over the slots: the kept maps' lock, the
+/// slots named since the last pass gathered and sorted.
+pub const HEAP_GATHER: usize = 7;
+/// The walk over the slots, whole.
+pub const HEAP_WALK: usize = 8;
+/// The gathering's parts: the kept maps' lock taken, the changes and the slots written read,
+/// the watched ranges met by the changes found, the slots sorted.
+pub const HEAP_G_LOCK: usize = 9;
+pub const HEAP_G_READ: usize = 10;
+pub const HEAP_G_MATCH: usize = 11;
+pub const HEAP_G_SORT: usize = 12;
+/// The walk's looks at slots on several threads: their time summed over the threads.
+pub const HEAP_LOOK_SUM: usize = 13;
+/// Of the looks summed: the host views made (`HostHeap::mirror`, its striped locks and the
+/// texture events' registry) and the copies found (`buffer_copy_watched`, the copies' map).
+pub const HEAP_MIRROR_SUM: usize = 14;
+pub const HEAP_COPY_SUM: usize = 15;
+/// Per pass (with [`detail`]): the watched ranges kept, the copy changes read, those joined,
+/// the watched ranges the index looked at.
+pub static HEAP_N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Deferred lists' chunks translated (with [`detail`]): chunks, their
+/// microseconds, the longest one's.
+pub static TRANSLATE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Locks on the heap pass's way (with [`detail`]): the texture events' registry
+/// (`crate::texevents`), its freed slots, the host heap's striped locks. Per lock: microseconds
+/// waited on all threads, of them on the heap pass's threads, microseconds held, takes.
+pub static LOCKS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+pub const LOCK_REGISTRY: usize = 0;
+pub const LOCK_FREED: usize = 1;
+pub const LOCK_STRIPE: usize = 2;
+/// A lock `k` taken: `waited` before it was had, `held` while it was (if known).
+#[inline]
+pub fn lock_time(k: usize, waited: std::time::Duration, held: Option<std::time::Duration>) {
+    let w = waited.as_micros() as u64;
+    LOCKS[4 * k].fetch_add(w, Relaxed);
+    if IN_HEAP_PASS.with(|c| c.get()) {
+        LOCKS[4 * k + 1].fetch_add(w, Relaxed);
+    }
+    if let Some(h) = held {
+        LOCKS[4 * k + 2].fetch_add(h.as_micros() as u64, Relaxed);
+    }
+    LOCKS[4 * k + 3].fetch_add(1, Relaxed);
+}
+thread_local! {
+    /// Looking at the heap pass's slots on this thread.
+    pub static IN_HEAP_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Inside a deferred list's translation on this thread.
+    pub static IN_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Microseconds since `t`, added to `HEAP_US[i]` (nothing without a `t`).
+#[inline]
+pub fn add_us(i: usize, t: Option<std::time::Instant>) {
+    if let Some(t) = t {
+        HEAP_US[i].fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+    }
+}
+
 /// Set once the deferred lists are on (`crate::list::thin`): read by the line
 /// without asking `thin::on`, which needs (and would wait for) the host.
 pub static LISTS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -85,6 +161,61 @@ pub(crate) fn line(frames: f64) {
     } else {
         "off"
     };
+    if detail() {
+        let h = take(&HEAP_US);
+        let lk = take(&LOCKS);
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) locks per frame, waited (of it on the heap pass's threads) / held / takes: texture \
+             registry {:.2} ({:.2}) / {:.2} ms / {:.0}; freed slots {:.2} ({:.2}) ms / {:.0}; heap stripes {:.2} ({:.2}) ms / {:.0}",
+            n(lk[0]) / 1e3,
+            n(lk[1]) / 1e3,
+            n(lk[2]) / 1e3,
+            n(lk[3]),
+            n(lk[4]) / 1e3,
+            n(lk[5]) / 1e3,
+            n(lk[7]),
+            n(lk[8]) / 1e3,
+            n(lk[9]) / 1e3,
+            n(lk[11]),
+        );
+        let hn = take(&HEAP_N);
+        let passes = h[HEAP_PASSES].max(1) as f64;
+        let [chunks, t_us, t_long] = take(&TRANSLATE);
+        let slots = looked.max(1) as f64;
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) per frame: heap pass {:.2} ms in {:.2} passes ({:.2} ms of it inside a list's \
+             translation), {:.2} us a slot; slots gathered {:.2} ms (lock {:.2}, changes read {:.2}, watched ranges met {:.2}, \
+             sorted {:.2}; per pass {:.0} watched ranges, {:.0} changes, {:.0} joined, {:.0} looked at by the index), the walk \
+             over them {:.2} ms ({} threads at most, their looks summed {:.2} ms: views {:.2}, copies {:.2}): views made \
+             {:.2} ms, copies looked up {:.2} ms, kept maps {:.2} ms, copies refreshed {:.2} ms; deferred lists on threads of \
+             ours: {:.1} chunks, {:.2} ms, longest chunk since the last line {:.2} ms",
+            n(h[HEAP_TOTAL]) / 1e3,
+            n(h[HEAP_PASSES]),
+            n(h[HEAP_IN_LIST]) / 1e3,
+            h[HEAP_TOTAL] as f64 / slots,
+            n(h[HEAP_GATHER]) / 1e3,
+            n(h[HEAP_G_LOCK]) / 1e3,
+            n(h[HEAP_G_READ]) / 1e3,
+            n(h[HEAP_G_MATCH]) / 1e3,
+            n(h[HEAP_G_SORT]) / 1e3,
+            hn[0] as f64 / passes,
+            hn[1] as f64 / passes,
+            hn[2] as f64 / passes,
+            hn[3] as f64 / passes,
+            n(h[HEAP_WALK]) / 1e3,
+            crate::draw::heap_pass_threads(),
+            n(h[HEAP_LOOK_SUM]) / 1e3,
+            n(h[HEAP_MIRROR_SUM]) / 1e3,
+            n(h[HEAP_COPY_SUM]) / 1e3,
+            n(h[HEAP_MIRROR]) / 1e3,
+            n(h[HEAP_LOOK]) / 1e3,
+            n(h[HEAP_UPDATE]) / 1e3,
+            n(h[HEAP_REFRESH]) / 1e3,
+            n(chunks),
+            n(t_us) / 1e3,
+            t_long as f64 / 1e3,
+        );
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !hle_core::logging::report_on(&ON, "HLE_LOG_CPU_LEVER") {
         return;

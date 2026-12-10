@@ -834,8 +834,16 @@ impl Registry {
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
 fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
+    // With the CPU report's detail: the wait for the lock and the time it is held.
+    let asked = crate::cpulever::detail().then(std::time::Instant::now);
     let mut g = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(Registry::default))
+    let had = asked.map(|asked| (asked.elapsed(), std::time::Instant::now()));
+    let r = f(g.get_or_insert_with(Registry::default));
+    drop(g);
+    if let Some((waited, had)) = had {
+        crate::cpulever::lock_time(crate::cpulever::LOCK_REGISTRY, waited, Some(had.elapsed()));
+    }
+    r
 }
 
 /// An upload waiting for a drain.
@@ -2526,7 +2534,12 @@ static FREED_COUNT: AtomicU64 = AtomicU64::new(0);
 static FREED_MOST: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 fn freed() -> std::sync::MutexGuard<'static, BTreeMap<u64, Freed>> {
-    FREED.lock().unwrap_or_else(|e| e.into_inner())
+    let asked = crate::cpulever::detail().then(std::time::Instant::now);
+    let g = FREED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(asked) = asked {
+        crate::cpulever::lock_time(crate::cpulever::LOCK_FREED, asked.elapsed(), None);
+    }
+    g
 }
 
 /// Whether the host slot of the title slot at `handle` keeps showing what

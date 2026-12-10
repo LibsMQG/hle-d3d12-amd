@@ -964,6 +964,12 @@ pub(crate) fn blobs_writer_line() {
     blobs::writer_line();
 }
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
+
+/// The pipeline cache's folder on this PC, if one is used (also where
+/// `crate::list::thin`'s learned way is kept).
+pub(crate) fn cache_folder() -> Option<&'static std::path::PathBuf> {
+    blobs::dir()
+}
 mod created;
 pub(crate) mod host;
 mod known;
