@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Morning, engine tests in the Lab, launcher choices start each game
+
+- Launcher: the Lab tab has an "Engine tests" group, the engine's test switches (HLE_...) to turn on and off
+  there instead of typing them in Extra settings (Extra settings still win for the same name).
+- Launcher: Sharpening, frame rate, frame generation, Anti-Lag 2, brightness, texture detail and the radar are
+  passed at their default too, so each start begins from the launcher's choice (before, the F10 menu's saved
+  value stood in, and Sharpening chosen off did not reach the game). A change in F10 lasts until the game closes.
+
 ## 2026-12-10 Morning, Warm start
 
 - Launcher: Warm start (Game tab) reads the graphics driver's shader cache ahead while you are on Home, so the

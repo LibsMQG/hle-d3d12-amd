@@ -229,6 +229,8 @@ const SPEC = /*SPEC*/null;
 const IT = /*LANG_IT*/null;
 // The Lab's settings (launcher/src/lab.rs, ui/lab.json): key, label, about, group, values.
 const LAB = /*LAB*/null;
+// The Lab's engine tests (launcher/src/lab.rs, ui/engine-tests.json): key, values, labels, label, about, look, cost.
+const ENGINE = /*ENGINE*/null;
 const IT_PATTERNS = IT ? IT.patterns.map(([r, to]) => [new RegExp(r), to]) : [];
 let LANG = 'en';
 function tr(t) {
@@ -381,7 +383,7 @@ const TABS = {
       ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies', 'DriverCache']], ['Testing', ['#logpack']]] },
   saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
   updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens and when the game closes, downloaded only when you say so. Uninstall is at the bottom.' },
-  lab: { title: 'Lab', icon: 'lab', desc: "The game's settings whose effect on this engine is not measured yet. Change one, play, and the game's report says what it did; Make the log pack (Game tab, Testing) puts it in a zip to send us. With the game closed only." },
+  lab: { title: 'Lab', icon: 'lab', desc: "Engine tests (switches of the engine, at the top) and the game's settings whose effect on this engine is not measured yet. Change one, play, and the game's report says what it did; Make the log pack (Game tab, Testing) puts it in a zip to send us. With the game closed only." },
   system: { title: 'System', icon: 'engine', expert: true, desc: "This PC: the engine's build and preset, processor cores, the shaders and their caches, and the page file the game needs.",
     groups: [['Engine', ['#pc', 'Build', 'Preset', 'Cores', 'EmptyLists']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
   diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "What a start prints, live; the logs, the paths of the game and its files, the start line and the extra settings.",
@@ -1878,15 +1880,74 @@ function labValue(k) { return (lab && lab.values && lab.values[k]) || 'default';
 function labChanged() { return (LAB || []).filter(s => labValue(s.key) !== 'default'); }
 function labSet(k, v) { post('labSet\n' + k + '\n' + v); }
 function labReset() {
-  const n = lab ? labChanged().length : 0;
-  return h('button', { class: 'ghost small', id: 'reset-lab', disabled: !n || (lab && lab.running), title: "Every Lab setting back to the game's own",
-    onclick: () => ask(`Put the ${n} changed Lab settings back to the game's own?`, 'Reset', 'Not now', () => { for (const s of labChanged()) labSet(s.key, 'default'); }) },
-    "Back to the game's own");
+  const games = lab ? labChanged().length : 0;
+  const n = games + engineChanged().length;
+  return h('button', { class: 'ghost small', id: 'reset-lab', disabled: !n || !!run || (games && lab && lab.running), title: "Every Lab setting back to the game's own, every engine test back to the release's default",
+    onclick: () => ask(`Put the ${n} changed Lab settings back to their defaults?`, 'Reset', 'Not now', () => {
+      if (S.LabEngine) { S.LabEngine = ''; changed(); }
+      if (lab && !lab.running) for (const s of labChanged()) labSet(s.key, 'default');
+    }) },
+    'Back to the defaults');
+}
+
+// The engine tests: HLE_ switches kept as the choice LabEngine (NAME=value;...), which launcher.ps1
+// passes at Start before the extra settings (More); More wins for the same name. Unset: the release's
+// default, never passed.
+function enginePairs(text) {
+  const m = {};
+  for (const p of String(text || '').split(';')) {
+    const i = p.indexOf('=');
+    if (i > 0) m[p.slice(0, i).trim().toUpperCase()] = p.slice(i + 1).trim();
+  }
+  return m;
+}
+function engineValue(k) {
+  const v = enginePairs(S.LabEngine)[k];
+  const t = (ENGINE || []).find(e => e.key === k);
+  return t && t.values.includes(v) ? v : '';
+}
+function engineChanged() { return (ENGINE || []).filter(e => engineValue(e.key)); }
+function engineSet(k, v) {
+  const m = enginePairs(S.LabEngine);
+  delete m[k];
+  if (v) m[k] = v;
+  S.LabEngine = (ENGINE || []).filter(e => m[e.key]).map(e => e.key + '=' + m[e.key]).join(';');
+  changed();
+}
+function engineInMore(k) {
+  const m = enginePairs(S.More);
+  return has(m, k) ? m[k] : null;
+}
+function renderEngineTests(q) {
+  const list = (ENGINE || []).filter(e => !q || (e.label + ' ' + e.key + ' ' + e.about).toLowerCase().includes(q));
+  if (!list.length) return null;
+  const rows = list.map(e => {
+    const now = engineValue(e.key);
+    const more = engineInMore(e.key);
+    const ctl = h('select', { id: 'lab-engine-' + e.key, 'aria-label': e.label, disabled: !!run, onchange: ev => engineSet(e.key, ev.target.value) },
+      h('option', { value: '', selected: !now }, 'Release default'),
+      e.values.map((v, i) => h('option', { value: v, selected: now === v }, e.labels[i] || v)));
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' },
+        h('div', { class: 'name' }, e.label, now ? h('span', { class: 'tag changed' }, 'Changed') : null),
+        h('div', { class: 'note' }, e.about),
+        h('div', { class: 'note' }, h('b', null, 'What to look for in game:'), ' ', e.look),
+        e.cost ? h('div', { class: 'note', style: 'color:var(--warn)' }, e.cost) : null,
+        more != null ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The extra settings (Diagnostics, More) have ' + e.key + '=' + more + ': that one counts, not this choice.') : null,
+        h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))),
+      h('div', { class: 'ctl' }, ctl));
+  });
+  return h('section', null, h('h2', { class: 'lbl' }, 'Engine tests'),
+    h('div', { class: 'note', style: 'margin:0 0 8px' }, "Engine switches for a test, chosen here instead of typed in More. Each one starts at the release's default; set one, Start, play where it should show, close: Home's report lists it. If the extra settings (More) name the same switch, More wins. Changed with the game closed."),
+    h('div', { class: 'card' }, rows));
 }
 function renderLab() {
   if (!labAsked) { labAsked = true; post('labGet'); }
   const q = query.trim().toLowerCase();
   const out = [];
+  const engine = renderEngineTests(q);
+  if (engine) out.push(engine);
+  const before = out.length;
   if (!lab) {
     out.push(h('div', { class: 'note none' }, 'Reading the game’s settings file…'));
   } else if (lab.why) {
@@ -1917,7 +1978,7 @@ function renderLab() {
       });
       out.push(h('section', null, h('h2', { class: 'lbl' }, g), h('div', { class: 'card' }, rows)));
     }
-    if (out.length === 1 && q) out.push(h('div', { class: 'note none' }, 'No Lab setting matches that.'));
+    if (out.length === before + 1 && q && !engine) out.push(h('div', { class: 'note none' }, 'No Lab setting matches that.'));
   }
   return h('div', { class: 'scroll', 'data-scroll': 'tab-lab' }, out);
 }
@@ -2285,6 +2346,8 @@ function report() {
   for (const t of Object.values(TABS)) for (const [, keys] of t.groups || []) for (const k of keys) placed.add(k.replace(/\*$/, ''));
   // The Saves tab's own: the backup before each start, and the folder its Play with these picks.
   for (const k of TABS.saves.keys) placed.add(k);
+  // The Lab's engine tests.
+  placed.add('LabEngine');
   const lost = ORDER.filter(k => !placed.has(k));
   if (lost.length) lines.push('not on any tab: ' + lost.join(', '));
   const head = `page=${page} expert=${expert} size=${W}x${H} facts=${facts ? 'ok' : factsError ? 'failed: ' + factsError : 'none'}`

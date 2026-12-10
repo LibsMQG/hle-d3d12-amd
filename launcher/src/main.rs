@@ -48,10 +48,13 @@ const LANG_IT: &str = include_str!("ui/lang-it.json");
 const LANG_IT_MARK: &str = "/*LANG_IT*/null";
 /// Where the page takes the Lab's settings (`lab.rs`).
 const LAB_MARK: &str = "/*LAB*/null";
+/// Where the page takes the Lab's engine tests (`lab.rs`, `ui/engine-tests.json`).
+const ENGINE_MARK: &str = "/*ENGINE*/null";
 
 /// The page with the choices, the Italian words and the Lab's settings in it.
 fn page() -> String {
     PAGE.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1).replacen(LAB_MARK, lab::LAB.trim(), 1)
+        .replacen(ENGINE_MARK, lab::ENGINE.trim(), 1)
 }
 
 /// What the program was started with.
@@ -436,6 +439,8 @@ mod tests {
         assert!(!lab::LAB.to_ascii_lowercase().contains("</script"));
         let p = page();
         assert!(!p.contains(LAB_MARK));
+        assert_eq!(PAGE.matches(ENGINE_MARK).count(), 1);
+        assert!(!p.contains(ENGINE_MARK));
         assert!(!p.contains(SPEC_MARK));
         assert!(!p.contains(LANG_IT_MARK));
         assert!(!LANG_IT.to_ascii_lowercase().contains("</script"));
@@ -609,6 +614,59 @@ mod tests {
         assert!(asked.contains("HLE_FSR_VERSION=3.1"), "{asked}");
         assert!(line("4").expect("ran").contains("HLE_FSR_VERSION=4"));
         assert!(!line("auto").expect("ran").contains("HLE_FSR_VERSION"));
+    }
+
+    /// The window's choices the F10 menu also keeps in the game's settings.ini reach the engine at their
+    /// default too, so that file's value does not stand in for them (Sharpening off with
+    /// `upscaler_sharpening = 0.9` saved from F10 ran at 0.9); the Lab's engine tests are passed, and
+    /// the extra settings (More) win over them for the same name.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_choices_and_the_lab_tests_reach_the_engine() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let script = repo.join("scripts").join("launcher.ps1");
+        let line = |choices: &str, tag: &str| -> Option<String> {
+            let file = std::env::temp_dir().join(format!("hle-launcher-lab-{}-{tag}.ini", std::process::id()));
+            std::fs::write(&file, choices).expect("choices file written");
+            let out = powershell()
+                .arg("-File")
+                .arg(&script)
+                .arg("-Settings")
+                .arg(&file)
+                .arg("-PrintArgs")
+                .env_remove("HLE_FSR_VERSION")
+                .output();
+            let _ = std::fs::remove_file(&file);
+            let out = out.ok()?;
+            assert!(out.status.success(), "launcher.ps1 -PrintArgs failed: {}", String::from_utf8_lossy(&out.stderr));
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let Some(defaults) = line("", "defaults") else {
+            eprintln!("no powershell.exe here: not checked");
+            return;
+        };
+        for want in [
+            "HLE_SHARPENING=off",
+            "HLE_ANTILAG2=0",
+            "HLE_EXPOSURE=0",
+            "HLE_TEXTURE_DETAIL=full",
+            "HLE_FRAME_RATE=30",
+            "HLE_FRAME_GENERATION=off",
+            "HLE_HUD_SCALE=100%",
+            "HLE_HUD_PLACEMENT=centered",
+        ] {
+            assert!(defaults.contains(want), "{want} not in {defaults}");
+        }
+        assert!(!defaults.contains("HLE_LEGACY_MUL"), "{defaults}");
+        let set = line(
+            "Sharpening=0.25\r\nAntiLag=on\r\nFrameRate=120\r\nLabEngine=HLE_LEGACY_MUL=exact;HLE_D3D12_DRED=1;not a name=1\r\nMore=HLE_D3D12_DRED=0\r\n",
+            "set",
+        )
+        .expect("ran");
+        for want in ["HLE_SHARPENING=0.25", "HLE_ANTILAG2=1", "HLE_LEGACY_MUL=exact", "HLE_D3D12_DRED=0"] {
+            assert!(set.contains(want), "{want} not in {set}");
+        }
+        assert!(!set.contains("HLE_D3D12_DRED=1") && !set.contains("not a name") && !set.contains("HLE_FRAME_RATE=30"), "{set}");
     }
 
     /// Match this screen takes the screen the game opens on, Windows' main one, whichever side it is on

@@ -856,11 +856,17 @@ fn log_scrub() -> crate::logpack::Scrub {
 /// The note packed with the logs, with the Lab settings the game has now (lab.rs): a tester's
 /// choice goes with what it did.
 fn log_about() -> String {
+    let p = paths();
+    let engine = crate::read_choices(&p.settings, p.settings_given)
+        .map(|s| crate::lab::engine_changed(&format!("{};{}", choice(&s, "LabEngine"), choice(&s, "More"))))
+        .unwrap_or_default();
     let lab = match game_settings_file() {
         Ok(f) => {
-            let changed = crate::lab::changed(&fs::read_to_string(f).unwrap_or_default());
+            let mut changed = crate::lab::changed(&fs::read_to_string(f).unwrap_or_default());
+            changed.extend(engine);
             if changed.is_empty() { "none".to_owned() } else { changed.join("; ") }
         }
+        Err(_) if !engine.is_empty() => format!("no settings file yet; {}", engine.join("; ")),
         Err(_) => "no settings file yet".to_owned(),
     };
     format!(
@@ -2245,6 +2251,10 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
                 if let Ok(file) = game_settings_file() {
                     r.lab = crate::lab::changed(&fs::read_to_string(file).unwrap_or_default());
                 }
+                // The Lab's engine tests the game ran with (its extra settings, the Lab's or More's):
+                // listed with the Lab's, not again with the other switches.
+                r.lab.extend(crate::lab::engine_changed(&r.switches.join(";")));
+                r.switches.retain(|s| !s.split_once('=').is_some_and(|(k, _)| crate::lab::is_engine_test(k)));
                 let file = crate::report::path_beside(log);
                 let _ = fs::write(&file, crate::report::markdown(&r, log, seconds, code));
                 crate::report::json(&r, &file)

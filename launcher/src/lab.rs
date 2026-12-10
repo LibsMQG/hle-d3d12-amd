@@ -33,6 +33,55 @@ pub(crate) fn settings() -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// The Lab's engine tests (`ui/engine-tests.json`): `HLE_...` switches a test turns away from the
+/// release's default. Chosen in the Lab, kept as the choice `LabEngine` (`NAME=value;...`) in the
+/// launcher's choices file, and passed at Start by `launcher.ps1` under the extra settings (`More`),
+/// which win for the same name. The release default is always one more choice: not passed.
+pub(crate) const ENGINE: &str = include_str!("ui/engine-tests.json");
+
+/// The engine tests: name and the values it takes (the release default is not one of them).
+pub(crate) fn engine_tests() -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut rest = ENGINE;
+    while let Some(at) = rest.find("\"key\": \"") {
+        rest = &rest[at + 8..];
+        let Some(end) = rest.find('"') else { break };
+        let key = rest[..end].to_owned();
+        let values = rest
+            .find("\"values\": [")
+            .and_then(|v| {
+                let list = &rest[v + 11..];
+                list.find(']').map(|e| &list[..e])
+            })
+            .map(|list| list.split(',').map(|s| s.trim().trim_matches('"').to_owned()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        out.push((key, values));
+    }
+    out
+}
+
+/// The engine tests in `NAME=value;...` (the `LabEngine` choice, or a start's extra settings) that are
+/// set to one of their test values, as `NAME=value`, in the list's order; anything else is left out.
+pub(crate) fn engine_changed(pairs: &str) -> Vec<String> {
+    let set: Vec<(String, String)> = pairs
+        .split(';')
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().trim_matches(['"', '\'']).to_owned()))
+        .collect();
+    engine_tests()
+        .into_iter()
+        .filter_map(|(key, values)| {
+            let v = set.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(&key)).map(|(_, v)| v.clone())?;
+            values.contains(&v).then(|| format!("{key}={v}"))
+        })
+        .collect()
+}
+
+/// Whether `name` is one of the engine tests.
+pub(crate) fn is_engine_test(name: &str) -> bool {
+    engine_tests().iter().any(|(k, _)| k.eq_ignore_ascii_case(name.trim()))
+}
+
 /// The game's settings that make its renderer again when changed in game (the `When::Reset` rows of
 /// the `[picture]` section of crates/hle-game/src/settings.rs, but the upscaler's, which the
 /// Graphics tab sets already): key, label, about, values. The F10 menu has them too, with a word
@@ -221,6 +270,50 @@ mod tests {
         let page = include_str!("ui/index.html");
         let keys = PICTURE.iter().map(|(k, ..)| format!("'{k}'")).collect::<Vec<_>>().join(", ");
         assert!(page.contains(&format!("const PIC_KEYS = [{keys}];")), "PIC_KEYS in ui/index.html differs from PICTURE");
+    }
+
+    /// Every engine test is a switch the engine reads (its name, quoted, in the code under
+    /// crates/), with values, a label, an about and what to look for; none twice.
+    #[test]
+    fn the_engine_tests_are_switches_the_engine_reads() {
+        fn sources(dir: &std::path::Path, out: &mut String) {
+            for e in std::fs::read_dir(dir).expect("crates readable").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push_str(&std::fs::read_to_string(&p).unwrap_or_default());
+                }
+            }
+        }
+        let mut code = String::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("crates"), &mut code);
+        let tests = engine_tests();
+        assert!(tests.len() >= 10, "engine-tests.json read: {}", tests.len());
+        assert_eq!(tests[0].0, "HLE_LEGACY_MUL", "the ghosting test comes first");
+        for (i, (key, values)) in tests.iter().enumerate() {
+            assert!(key.starts_with("HLE_"), "{key}");
+            assert!(code.contains(&format!("\"{key}\"")), "{key} is not read by the engine (crates/)");
+            assert!(!values.is_empty(), "{key} has no values");
+            assert!(!tests[..i].iter().any(|(k, _)| k == key), "{key} twice");
+        }
+        assert_eq!(ENGINE.matches("\"label\": \"").count(), tests.len());
+        assert_eq!(ENGINE.matches("\"about\": \"").count(), tests.len());
+        assert_eq!(ENGINE.matches("\"look\": \"").count(), tests.len());
+        assert_eq!(ENGINE.matches("\"labels\": [").count(), tests.len());
+        assert!(!ENGINE.to_ascii_lowercase().contains("</script"));
+    }
+
+    #[test]
+    fn engine_changes_are_read_from_pairs() {
+        assert_eq!(engine_changed(""), Vec::<String>::new());
+        assert_eq!(
+            engine_changed("HLE_D3D12_DRED=1; HLE_LEGACY_MUL=exact;HLE_OTHER=1;HLE_RETIRED_NULL=2"),
+            ["HLE_LEGACY_MUL=exact", "HLE_D3D12_DRED=1"]
+        );
+        // The last of a name counts, as in the extra settings.
+        assert_eq!(engine_changed("HLE_LEGACY_MUL=exact;HLE_LEGACY_MUL=data"), Vec::<String>::new());
+        assert!(is_engine_test("hle_stream_aside") && !is_engine_test("HLE_OTHER"));
     }
 
     #[test]

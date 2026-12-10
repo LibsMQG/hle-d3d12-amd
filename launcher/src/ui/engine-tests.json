@@ -1,0 +1,128 @@
+[
+{
+  "key": "HLE_LEGACY_MUL",
+  "values": ["exact"],
+  "labels": ["Exact (first menu rebuilds shaders)"],
+  "label": "Exact legacy multiplies (ghosting test)",
+  "about": "Shader translation: the game's old-style multiplies done the exact way, as before release 2301. For the blocky ghosting or watermark on moving surfaces that FSR 3.1 does not fully take away.",
+  "look": "moving floors, the terrarium glass and other surfaces while the camera moves: the trails or the pattern gone or still there.",
+  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more."
+},
+{
+  "key": "HLE_RETIRED_NULL",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Retired descriptors made empty (off)",
+  "about": "Turns off the fix that empties a retired slot of the card's descriptor heap before it is used again (a community fix, release 0814).",
+  "look": "flickering or pieces of an old picture on surfaces, a lost graphics device.",
+  "cost": ""
+},
+{
+  "key": "HLE_STALE_TAKEN_SKIP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Old slots skipped after a renderer reset (off)",
+  "about": "Turns off the fix that leaves alone the old slots over the card's memory after a renderer reset (a change of motion blur, anti-aliasing or upscaler in F10).",
+  "look": "after a change in F10, errors in the game's report (regions) and a short stall.",
+  "cost": ""
+},
+{
+  "key": "HLE_RT_KEEP_WHOLE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Ray tracing structures kept whole (off)",
+  "about": "Turns off keeping whole the ray tracing structures of moving things (characters, vehicles): they are compacted again.",
+  "look": "ray traced shadows and reflections of characters and vehicles: missing or broken pieces.",
+  "cost": ""
+},
+{
+  "key": "HLE_THICK3D_ADDRLIB",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Volume textures laid out as AMD's (off)",
+  "about": "Turns off the layout of volume textures (clouds, fog) as AMD's address library has it: they are read the old way.",
+  "look": "the sky and the clouds: squares or blocks in them.",
+  "cost": ""
+},
+{
+  "key": "HLE_KILLS_GO_ON",
+  "values": ["0"],
+  "labels": ["Off (first menu rebuilds shaders)"],
+  "label": "Discarded pixels run on (off)",
+  "about": "Shader translation: turns off running discarded pixels to the shader's end (the outlines of tree crowns).",
+  "look": "the edges of leaves and tree crowns: outlines or holes.",
+  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more."
+},
+{
+  "key": "HLE_FLOAT_BITCASTS",
+  "values": ["0"],
+  "labels": ["Off (first menu rebuilds shaders)"],
+  "label": "Float values kept as floats (off)",
+  "about": "Shader translation: turns off keeping as a float a value that only carries a float's bits (smaller shaders, same picture).",
+  "look": "nothing should change in the picture; the first menu's time.",
+  "cost": "The first menu prepares every shader again: 20-45 minutes, once. Going back to the release default costs the same once more."
+},
+{
+  "key": "HLE_AMD_HOLD_WIDE",
+  "values": ["0"],
+  "labels": ["Off (8 workers)"],
+  "label": "More shader workers at the menu on AMD (off)",
+  "about": "Turns off sizing the menu's shader workers to this PC on an AMD card: 8 workers, as before.",
+  "look": "how long the first menu takes when the shaders are prepared again.",
+  "cost": ""
+},
+{
+  "key": "HLE_FSR_KEEP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "FSR kept across a renderer reset (off)",
+  "about": "Turns off keeping AMD FSR when the game makes its renderer again from F10: FSR is made again each time.",
+  "look": "the pause after a change of motion blur or anti-aliasing in F10.",
+  "cost": ""
+},
+{
+  "key": "HLE_STREAM_ASIDE",
+  "values": ["1"],
+  "labels": ["On (test)"],
+  "label": "Texture streaming on its own threads (on)",
+  "about": "Turns on the streamed textures' work off the submission thread. Off since release 2301, after a graphics card hang at a world load.",
+  "look": "the world loads (a hang there), stutter in the dense city. Turn on Graphics card crash report (DRED) with it.",
+  "cost": ""
+},
+{
+  "key": "HLE_LOG_REPORTS",
+  "values": ["1"],
+  "labels": ["On"],
+  "label": "All diagnostic log lines (on)",
+  "about": "Every periodic and diagnostic line of the log, for a test run. Errors and warnings are always in it.",
+  "look": "nothing in game; the log is longer.",
+  "cost": ""
+},
+{
+  "key": "HLE_LOG_PARTS",
+  "values": ["1"],
+  "labels": ["On"],
+  "label": "Which parts are on, in the log (on)",
+  "about": "Lines at the start of the log saying which part is on and why (FSR version, ray tracing, heaps).",
+  "look": "nothing in game.",
+  "cost": ""
+},
+{
+  "key": "HLE_SUBMIT_STAGES",
+  "values": ["1"],
+  "labels": ["On"],
+  "label": "Submission stage times, in the log (on)",
+  "about": "Times each stage of sending the frame's work to the card, in the log at every report.",
+  "look": "nothing in game.",
+  "cost": ""
+},
+{
+  "key": "HLE_D3D12_DRED",
+  "values": ["1"],
+  "labels": ["On"],
+  "label": "Graphics card crash report (DRED) (on)",
+  "about": "If the graphics card hangs or the device is lost, the log names the command it stopped at. A small processor cost; empty command lists are sent again while it is on.",
+  "look": "nothing in game; send the log if the game stops.",
+  "cost": ""
+}
+]

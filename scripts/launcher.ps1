@@ -184,7 +184,7 @@ $warmPresets = [ordered]@{
 # The earlier engine's preload names, read as this one.
 $renamedPresets = @{ played = 'menu'; likely = 'menu'; most = 'menu'; all = 'menu'; base = 'menu'; near5 = 'menu'; near20 = 'menu'; around = 'menu'; complete = 'menu'; none = 'menu'; off = 'menu' }
 # Kept as text: a path, or nothing for the one found by itself.
-$texts = @('Exe', 'Config', 'FidelityFX', 'More', 'DataDir')
+$texts = @('Exe', 'Config', 'FidelityFX', 'More', 'DataDir', 'LabEngine')
 # What each choice does, shown under its name: the first sentence says what changes in the game, the next
 # ones what is recommended and the details (docs/environment-variables.md has every setting).
 $help = @{
@@ -196,12 +196,12 @@ $help = @{
     Console         = "How detailed the game's world is: the game starts as one of two console models (--console). High is the full detail; Lower draws a smaller scene with smaller memory budgets, for graphics cards with 8 to 12 GB. Recommended: Automatic (High from 14 GB of graphics memory)."
     Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160. 3440x1440 (21:9) and 5120x1440 (32:9) are native ultrawide: the game shows more to the sides, without black bars. Match this screen reads Windows' main screen, the one the game opens on, in its real pixels (whatever the text size, 125 % or 150 %), and takes the native ultrawide size on a screen of exactly that size, else the largest 16:9 one that fits (other shapes get black bars). A lower resolution means more frames per second and a softer picture."
     Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN is 0, else borderless fullscreen."
-    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30, as the start's value: the F10 menu can change it in game. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
+    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30, as the start's value: the F10 menu can change it in game. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top. Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
     Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
     Counter         = 'Shows the performance overlay (frame rate, frame time and the engine''s counters) from the first frame (HLE_PERF_OVERLAY). F9 shows and hides it in game at any time.'
     Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Get AMD's DLLs, on the Graphics tab). This is the start's value: the F10 menu can change it in game."
-    FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more. The F10 menu can change it in game."
-    AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu."
+    FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more. Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
+    AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu. Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
     SkipMovies      = 'Skips the logo and intro videos at the start (HLE_SKIP_BINK). Skip all videos also stops the looping menu backgrounds, which then stay dark. Recommended: Skip the intro videos.'
     Controls        = "What you play with (HLE_CONTROLS). Controller: the gamepad only, the mouse is left free. Mouse and keyboard: the PC controls all the time (keys in controls.ini). Automatic: the F10 menu's choice, else mouse and keyboard until a gamepad is used. When set here, it wins over the F10 menu."
     Prompts         = "Which button icons the game shows on screen (HLE_PROMPTS). Automatic: the F10 menu's choice, else they follow what you use: keyboard keys when you type or move the mouse, PlayStation symbols when you press a DualSense or DualShock 4, Xbox ones for an Xbox or any other pad; they change at the next screen that shows icons (HLE_PROMPTS_LIVE=0 in More: chosen once at the start). When set here, it wins over the F10 menu."
@@ -218,11 +218,11 @@ $help = @{
     HdrMaxNits      = "The brightest the screen shows, told to the game in HDR. The screen's own value is read from it; set it by hand when highlights look flat or clipped (HLE_HDR_MAX_NITS)."
     HdrPaperWhite   = 'How bright the menus and the HUD are in HDR, in nits (HLE_HDR_PAPER_WHITE).'
     FsrVersion      = "Which AMD FSR upscaler runs (HLE_FSR_VERSION): FSR 4 or FSR 3.1. Automatic: the newest your card has. On cards before RDNA 4 (an RX 7000 or older), FSR 3.1 can show less blocky ghosting in motion. When set here, it wins over the F10 menu; HLE_FSR_VERSION set in Windows or in Extra settings wins over both. Takes effect at the start: the F10 menu's choice waits for the next one."
-    Sharpening      = "Sharpens the upscaled picture with FSR's own sharpening; nothing with the game's own upscaler (HLE_SHARPENING)."
-    TextureDetail   = 'Textures one or two levels coarser at every distance, for a graphics card whose memory fills up. Recommended: Full (HLE_TEXTURE_DETAIL).'
-    Exposure        = 'How bright the game starts; the F10 menu changes it while you play (HLE_EXPOSURE).'
-    HudScale        = 'Experimental, ultrawide only: the size of the radar, anchored at the bottom left (HLE_HUD_SCALE).'
-    HudPlacement    = 'Experimental, ultrawide only: the radar at the center 16:9 area or at the edges of the screen (HLE_HUD_PLACEMENT).'
+    Sharpening      = "Sharpens the upscaled picture with FSR's own sharpening; nothing with the game's own upscaler (HLE_SHARPENING). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
+    TextureDetail   = 'Textures one or two levels coarser at every distance, for a graphics card whose memory fills up. Recommended: Full (HLE_TEXTURE_DETAIL). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
+    Exposure        = 'How bright the game starts; the F10 menu changes it while you play (HLE_EXPOSURE). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
+    HudScale        = 'Experimental, ultrawide only: the size of the radar, anchored at the bottom left (HLE_HUD_SCALE). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
+    HudPlacement    = 'Experimental, ultrawide only: the radar at the center 16:9 area or at the edges of the screen (HLE_HUD_PLACEMENT). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
     MouseSens       = 'How fast the camera turns with the mouse (HLE_MOUSE_SENS; controls.ini can set it too).'
     MouseInvertY    = 'Moving the mouse up looks down (HLE_MOUSE_INVERT_Y).'
     DsTriggers      = "A PlayStation pad's adaptive triggers, as the game uses them on PS5: resistance, the throttle notch (HLE_DS_TRIGGERS). Automatic turns them on when one is connected; also in F10."
@@ -234,6 +234,7 @@ $help = @{
     DriverCache     = "The first start after a long pause waits about a minute while AMD's graphics driver reads its shader cache for hle.exe from the disk (%LOCALAPPDATA%\AMD\DxcCache, many GB). The launcher can read it ahead while you are on Home, slowly and without getting in the way, so the game finds it in memory: a part of it (the rest the driver reads in game), all of it (as much as the free RAM takes), or none. Start stops the reading at once. Only reads: nothing there is changed. HLE_DRIVER_CACHE_WARM=0 in Extra settings is Cold."
     DataDir         = "The folder the game keeps its saves and settings in (HLE_DATA_DIR). Empty: the one found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
     More            = 'Any other engine setting, as NAME=value;NAME=value (play.ps1 -More), applied over the ones above: docs/environment-variables.md lists them all.'
+    LabEngine       = "The Lab's engine tests (Lab tab, Engine tests), as NAME=value;NAME=value: passed at the start with the extra settings, which win for the same name. Empty: every one at the release's default."
 }
 # The time of this start, for the files it names (frame times).
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -1161,7 +1162,12 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.Preset -ne 'auto') { $a.Preset = $S.Preset }
     $more = @{}
     if ($S.Hdr -eq 'on') { $more.HLE_HDR = '1' }
-    if ($S.AntiLag -eq 'on') { $more.HLE_ANTILAG2 = '1' }
+    # The choices the F10 menu also keeps in the game's settings.ini are passed at their default too:
+    # a variable starts the game's value, so the window's choice is what each start begins from
+    # (unpassed, settings.ini's value stood in: Sharpening off, upscaler_sharpening 0.9 in game).
+    $more.HLE_ANTILAG2 = $(if ($S.AntiLag -eq 'on') { '1' } else { '0' })
+    if ($S.FrameGen -eq 'off') { $more.HLE_FRAME_GENERATION = 'off' }
+    if ($S.FrameRate -eq 'title') { $more.HLE_FRAME_RATE = '30' }
     if ($S.Controls -ne 'auto') { $more.HLE_CONTROLS = $S.Controls }
     if ($S.Prompts -ne 'auto') { $more.HLE_PROMPTS = $S.Prompts }
     if ($S.Language -ne 'auto') { $more.HLE_LANGUAGE = $S.Language }
@@ -1172,13 +1178,13 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.NoTearing -eq 'on') { $more.HLE_NO_TEARING = '1' }
     if ($S.Hdr -eq 'on' -and $S.HdrMaxNits -ne 'auto') { $more.HLE_HDR_MAX_NITS = $S.HdrMaxNits }
     if ($S.Hdr -eq 'on' -and $S.HdrPaperWhite -ne 'auto') { $more.HLE_HDR_PAPER_WHITE = $S.HdrPaperWhite }
-    if ($S.Sharpening -ne 'off') { $more.HLE_SHARPENING = $S.Sharpening }
+    $more.HLE_SHARPENING = $S.Sharpening
     # (HLE_FSR_VERSION already in the environment goes first, as in the engine.)
     if ($S.FsrVersion -ne 'auto' -and -not $env:HLE_FSR_VERSION) { $more.HLE_FSR_VERSION = $S.FsrVersion }
-    if ($S.TextureDetail -ne 'full') { $more.HLE_TEXTURE_DETAIL = $S.TextureDetail }
-    if ($S.Exposure -ne '0') { $more.HLE_EXPOSURE = $S.Exposure }
-    if ($S.HudScale -ne '100%') { $more.HLE_HUD_SCALE = $S.HudScale }
-    if ($S.HudPlacement -eq 'edges') { $more.HLE_HUD_PLACEMENT = 'screen edges' }
+    $more.HLE_TEXTURE_DETAIL = $S.TextureDetail
+    $more.HLE_EXPOSURE = $S.Exposure
+    $more.HLE_HUD_SCALE = $S.HudScale
+    $more.HLE_HUD_PLACEMENT = $(if ($S.HudPlacement -eq 'edges') { 'screen edges' } else { 'centered' })
     if ($S.MouseSens -ne '1.0') { $more.HLE_MOUSE_SENS = $S.MouseSens }
     if ($S.MouseInvertY -eq 'on') { $more.HLE_MOUSE_INVERT_Y = '1' }
     if ($S.DsTriggers -ne 'auto') { $more.HLE_DS_TRIGGERS = $(if ($S.DsTriggers -eq 'on') { '1' } else { '0' }) }
@@ -1186,6 +1192,11 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.VehicleCamera -ne 'auto') { $more.HLE_VEHICLE_AUTO_CENTER = $S.VehicleCamera }
     if ($S.KeyboardDriving -ne 'auto') { $more.HLE_KEYBOARD_DRIVING = $(if ($S.KeyboardDriving -eq 'on') { '1' } else { '0' }) }
     if ($S.DataDir) { $more.HLE_DATA_DIR = $S.DataDir }
+    # The Lab's engine tests, then the extra settings over them (the same name: More wins).
+    foreach ($pair in ($S.LabEngine -split ';' | Where-Object { $_.Trim() })) {
+        $k, $v = $pair -split '=', 2
+        if ($null -ne $v -and $k.Trim() -match '^HLE_[A-Z0-9_]+$') { $more[$k.Trim()] = $v.Trim().Trim("'", '"') }
+    }
     foreach ($pair in ($S.More -split ';' | Where-Object { $_.Trim() })) {
         $k, $v = $pair -split '=', 2
         if ($null -ne $v -and $k.Trim()) { $more[$k.Trim()] = $v.Trim().Trim("'", '"') }
