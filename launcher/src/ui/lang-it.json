@@ -146,7 +146,7 @@
     "The 6 glass pipelines are made at the first menu, once. If the game stops while it prepares the shaders, set this back.": "Le 6 pipeline del vetro si fanno al primo menu, una volta. Se il gioco si ferma mentre prepara gli shader, rimetti il default.",
     "On: the 6 pipelines were made and the game ran with no crash on this PC's driver; the grain in sunlit patches stayed.": "Acceso: le 6 pipeline sono state fatte e il gioco è andato senza crash con il driver di questo PC; la grana nelle chiazze di sole è rimasta.",
     "Low: clean shadow edges indoors; high: blocky, stair-stepped edges.": "Low: bordi delle ombre puliti negli interni; high: bordi a blocchi e a scalini.",
-    "Low (the game's own): the dotted, moving sun shadow edges stayed.": "Low (quello del gioco): i bordi delle ombre del sole a puntini che si muovono sono rimasti.",
+    "Low (the game's own): the dotted, moving sun shadow edges stayed. With the ray traced sun shadow programs left out, the grain in sunlit patches stayed too.": "Low (quello del gioco): i bordi delle ombre del sole a puntini che si muovono sono rimasti. Anche lasciando fuori i programmi delle ombre del sole coi raggi, la grana nelle chiazze di sole è rimasta.",
     "3 and 0 (the game's own): no change to the grain in sunlit patches.": "3 e 0 (quello del gioco): nessun cambio alla grana nelle chiazze di sole.",
     "Medium, low and ultra, changed in F10: no change to the grain in sunlit patches.": "Medium, low e ultra, cambiati dal F10: nessun cambio alla grana nelle chiazze di sole.",
     "Low, medium and ultra, changed in F10: no change to the grain in sunlit patches.": "Low, medium e ultra, cambiati dal F10: nessun cambio alla grana nelle chiazze di sole.",
