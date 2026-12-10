@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Night, NVIDIA shader memory from the launcher
+- Launcher, NVIDIA cards: Home shows the driver's shader memory for the game while it is the driver's own 512 MB,
+  with one button that sets it (1024 MB up to 8 GB cards, 2048 MB above) after Windows' administrator question;
+  System > This PC has the same row and can take it away. A start the driver stopped with the memory still small
+  says so. Nothing changes on AMD and Intel cards. Not tested on an NVIDIA card yet.
+
 ## 2026-12-10 Night, less waiting on the processor
 - Engine: less processor time per frame in busy places: the descriptor heap pass finds watched ranges through an
   index, skips the slots it makes itself, and its locks are spread over up

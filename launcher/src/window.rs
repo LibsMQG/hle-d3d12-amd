@@ -130,6 +130,7 @@ static RUN: Mutex<Run> = Mutex::new(Run { pid: 0, log: None, temp_log: None });
 static FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
 static MEMORY: Mutex<Job> = Mutex::new(Job::IDLE);
 static CACHES: Mutex<Job> = Mutex::new(Job::IDLE);
+static NV_HEAP: Mutex<Job> = Mutex::new(Job::IDLE);
 static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
 static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
 static SETUP_FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
@@ -730,6 +731,9 @@ fn on_message(text: &str) {
         }
         "memory" => run_job(&MEMORY, memory_now),
         "caches" => run_job(&CACHES, caches_now),
+        "nvHeap" => run_job(&NV_HEAP, nv_heap_now),
+        "nvHeapSet" => nv_heap_change(true),
+        "nvHeapRemove" => nv_heap_change(false),
         // Not while a start runs (the count runs hle.exe too), nor for a photograph: answered with
         // no count.
         "plan" => {
@@ -1089,9 +1093,9 @@ fn pc_values() -> String {
     let (camera, keys) = crate::sysinfo::controls_values(&controls);
     let opt = |v: Option<String>| v.as_deref().map_or("null".to_string(), json_str);
     let (hdr, nits) = crate::sysinfo::hdr_screen().map_or(("null".to_string(), 0), |(h, n)| (h.to_string(), n));
+    let (vendor, card_mb) = crate::sysinfo::card();
     format!(
-        r#"{{"cardMB":{},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{}}}"#,
-        crate::sysinfo::card_mb(),
+        r#"{{"cardMB":{card_mb},"vendor":{vendor},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{}}}"#,
         json_str(&crate::sysinfo::ui_language()),
         json_str(&crate::sysinfo::locale()),
         opt(camera),
@@ -1758,6 +1762,66 @@ fn facts_now() -> String {
         Ok(j) => format!(r#"{{"kind":"facts","facts":{j}}}"#),
         Err(e) => format!(r#"{{"kind":"factsFailed","text":{}}}"#, json_str(&e)),
     }
+}
+
+/// NVIDIA's shader heap for hle.exe as the driver has it now (`nvheap`): whether the first card is
+/// NVIDIA's, the size set (`None`: the driver's own 512 MiB) or why it is not known, and the size to set.
+fn nv_heap_read() -> (bool, u32, std::result::Result<Option<u32>, String>) {
+    let (vendor, card_mb) = crate::sysinfo::card();
+    let want = crate::nvheap::wanted_mb(card_mb);
+    if vendor != crate::nvheap::NVIDIA {
+        return (false, want, Ok(None));
+    }
+    let now = match paths().repo.as_deref().and_then(crate::nvheap::engine_exe) {
+        Some(exe) => crate::nvheap::status(&exe),
+        None => Err("hle.exe is not in this copy yet".to_owned()),
+    };
+    (true, want, now)
+}
+
+/// The page's `nvHeap`: what was read, and how a change went (`say`: its level and words).
+fn nv_heap_json(read: &(bool, u32, std::result::Result<Option<u32>, String>), say: Option<(&str, &str)>) -> String {
+    let (nvidia, want, now) = read;
+    let (mb, error) = match now {
+        Ok(mb) => (mb.map_or("null".to_string(), |m| m.to_string()), "null".to_string()),
+        Err(e) => ("null".to_string(), json_str(e)),
+    };
+    let say = say.map_or("null".to_string(), |(level, text)| format!(r#"{{"level":{},"text":{}}}"#, json_str(level), json_str(text)));
+    format!(
+        r#"{{"kind":"nvHeap","nvidia":{nvidia},"mb":{mb},"want":{want},"enough":{},"error":{error},"say":{say}}}"#,
+        crate::nvheap::ENOUGH_MB
+    )
+}
+
+fn nv_heap_now() -> String {
+    nv_heap_json(&nv_heap_read(), None)
+}
+
+/// Sets the shader heap (`set`) or takes our profile away, as an administrator: Windows asks the user
+/// first. Then the driver is read again, and the page told what it has now.
+fn nv_heap_change(set: bool) {
+    thread::spawn(move || {
+        let (_, card_mb) = crate::sysinfo::card();
+        let want = crate::nvheap::wanted_mb(card_mb);
+        let Some(exe) = paths().repo.as_deref().and_then(crate::nvheap::engine_exe) else {
+            send(nv_heap_json(&nv_heap_read(), Some(("bad", "Not changed: hle.exe is not in this copy yet."))));
+            return;
+        };
+        let args = if set { format!("--mb {want}") } else { "--remove".to_owned() };
+        let done = crate::nvheap::change(&exe, &args);
+        let read = nv_heap_read();
+        let say = match (&done, &read.2) {
+            (Err(crate::nvheap::Refused::Cancelled), _) => ("warn", "Not changed: Windows' administrator question was answered No.".to_owned()),
+            (Err(crate::nvheap::Refused::Failed(why)), _) => ("bad", format!("Not changed: {why}.")),
+            (Ok(()), Ok(Some(mb))) if set && *mb >= want => ("ok", "Set: it applies from the next start of the game.".to_owned()),
+            (Ok(()), Ok(None)) if !set => ("ok", "Taken away: the driver's own 512 MB again.".to_owned()),
+            (Ok(()), Ok(Some(_))) if !set => {
+                ("warn", "hle.exe is in another profile of the driver's: the setting stays there.".to_owned())
+            }
+            (Ok(()), _) => ("bad", "hle.exe nv-profile ran, but the driver does not show the setting.".to_owned()),
+        };
+        send(nv_heap_json(&read, Some((say.0, &say.1))));
+    });
 }
 
 /// The Memory tab (`launcher.ps1 -Memory`: the page file, what the starts measured).

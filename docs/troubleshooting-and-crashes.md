@@ -21,7 +21,7 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 
 ### A. Device removed (`0x887A0005`) or device hung (`0x887A0006`)
 - **On NVIDIA GPUs:** Almost always caused by NVIDIA's default **512 MiB shader heap** filling up once ~2,200+ ray-tracing/compute pipelines are loaded right after the loading screen.
-  - **Fix:** Open **PowerShell as Administrator** and run one command:
+  - **Fix:** In the launcher, the **NVIDIA shader memory** card on Home (or Advanced > System > This PC) sets it with one click; Windows asks for an administrator. By hand: open **PowerShell as Administrator** and run one command:
     ```powershell
     & "C:\path\to\Hle\bin\hle.exe" nv-profile --mb 2048
     ```

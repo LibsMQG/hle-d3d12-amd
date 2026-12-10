@@ -432,6 +432,9 @@ let planWanted = true;    // counted with the next facts: at the opening, after 
 let ffxGet = null;        // Get AMD's DLLs: { busy, text, level }
 let ffxFromStart = false;
 let shortcutSay = null;   // { text, level }
+let nvHeap = null;        // the last `nvHeap`: NVIDIA's shader memory for hle.exe { nvidia, mb, want, enough, error }
+let nvHeapBusy = false;   // a change runs: Windows' administrator question is up
+let nvHeapSay = null;     // how the last change went: { text, level }
 let shortcutThere = null; // the desktop shortcut's path when it is there (init, then each answer)
 let shortcutBusy = false;
 let iconThere = null;     // the icon picked on this PC (%LOCALAPPDATA%\hle\icon.ico), when there is one
@@ -475,7 +478,7 @@ const TABS = {
   updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
   lab: { title: 'Lab', icon: 'lab', desc: 'Change one, play, close. The report says what it did.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
-    groups: [['This PC', ['#pc', 'NoRayTracing']], ['Performance', ['Preset', 'Cores', 'EmptyLists']],
+    groups: [['This PC', ['#pc', 'NoRayTracing', '#nvheap']], ['Performance', ['Preset', 'Cores', 'EmptyLists']],
       ['Shaders and caches', ['WarmPreset', '#plan', 'PipelineThreads', 'DriverCache']], ['Engine copy', ['Build']]] },
   diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "A start's live output, logs, paths and extra settings.",
     groups: [['Logs', ['LogFile', 'FrameTimes', '#logs']], ['Paths', ['Exe', 'Config', 'FidelityFX']],
@@ -1073,6 +1076,7 @@ function profilesRow() {
 function rowShown(k) {
   if (k === 'HdrMaxNits' || k === 'HdrPaperWhite') return S.Hdr === 'on';
   if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
+  if (k === '#nvheap') return !!(nvHeap && nvHeap.nvidia);
   return true;
 }
 
@@ -1146,7 +1150,7 @@ function renderHome() {
   // there is one; the shaders while a start runs; else the last start.
   const e = facts && facts.exe;
   const gameOk = e && e.path && e.level === 'ok' && !factsAsked;
-  const right = [gameOk ? null : gameCard(), updateTile(), continueCard(), preloadCard(), run ? null : lastCard()];
+  const right = [gameOk ? null : gameCard(), nvHeapTile(), updateTile(), continueCard(), preloadCard(), run ? null : lastCard()];
   return h('div', { class: 'home' }, hero,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
       h('div', { class: 'col right' }, right)),
@@ -1296,6 +1300,27 @@ function shortcutButton(id) {
     there ? '✓ Made' : shortcutBusy ? 'Making it…' : 'Make it');
 }
 
+// NVIDIA's shader memory for hle.exe (the exe's `nvHeap`): still too small while it is the driver's
+// own 512 MB. Home shows a card with the button then; Advanced > System > This PC has it always.
+function nvHeapLow() { return !!(nvHeap && nvHeap.nvidia && !nvHeap.error && (nvHeap.mb == null || nvHeap.mb < nvHeap.enough)); }
+function nvHeapChange(what) { nvHeapBusy = true; nvHeapSay = null; render(); post(what); }
+function nvHeapButton(id) {
+  const done = nvHeap.mb != null && nvHeap.mb >= nvHeap.want;
+  return h('button', { class: 'ghost' + (done ? ' small' : ''), id, disabled: done || nvHeapBusy || !!run,
+    title: 'Windows asks for an administrator: answer Yes', onclick: () => nvHeapChange('nvHeapSet') },
+    done ? '✓ Set' : nvHeapBusy ? 'Waiting for Windows…' : `Set it to ${nvHeap.want} MB`);
+}
+function nvHeapTile() {
+  if (!nvHeapLow() && !(nvHeap && nvHeap.nvidia && nvHeapSay)) return null;
+  const low = nvHeapLow();
+  return h('div', { class: 'card tile', id: 'nvheap-home', style: 'flex:none' + (low ? ';border-color:#5A4A2A' : '') },
+    h('div', { class: 'round', style: low ? 'background:#2A2414;color:var(--warn)' : 'background:#15291E;color:var(--ok)' }, icon('engine')),
+    h('div', { class: 'body' }, h('div', { class: 'title' }, 'NVIDIA shader memory'),
+      low ? h('div', { class: 'note' }, "Still the driver's 512 MB: the game can close as it enters the world. One click sets it; Windows asks for an administrator.") : null,
+      nvHeapSay ? h('div', { class: 'note', id: 'nvheap-say-home', style: 'color:' + (LEVEL[nvHeapSay.level] || 'var(--soft)') }, nvHeapSay.text) : null),
+    nvHeapButton('nvheap-set-home'));
+}
+
 function shortcutCard() {
   const there = !!shortcutThere;
   return h('div', { class: 'card tile', id: 'shortcut-home', style: 'flex:none' },
@@ -1327,6 +1352,7 @@ function lastCard() {
   // The game's window never opened: said plainly, with the phase it stopped in.
   // Exit code 78 is the engine's own stop on a card with no DirectX ray tracing: said in plain words.
   const failed = last.code === 78 ? tr('This graphics card has no DirectX ray tracing, which the game needs, so the engine did not start it. Advanced > System > Card without ray tracing can start it anyway, with ray tracing off.')
+    : (last.code === -2005270523 || last.code === 2289696773) && nvHeapLow() ? tr("The graphics driver stopped the game (device removed). On NVIDIA the first thing to try is the shader memory, still the driver's 512 MB: the card above sets it.")
     : last.stoppedIn ? tr(`The game did not open: it stopped at "${tr(LAUNCH_WORDS[last.stoppedIn] || last.stoppedIn)}". Its last lines are below; Open log has them all.`) : null;
   head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
     h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub),
@@ -1953,6 +1979,7 @@ function matches(k, q) {
   if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
   if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
   if (k === '#pc') text = 'this pc cards threads ram screen preset';
+  if (k === '#nvheap') text = 'nvidia shader memory heap cache 512 device removed crash administrator geforce';
   if (k.startsWith('#pic:')) {
     const r = picRow(k.slice(5));
     text = k.slice(5).replace('_', ' ') + ' ' + (r ? r.label + ' ' + r.about : '') + ' rebuilds shaders anti-aliasing taa motion blur render scale sync';
@@ -2105,6 +2132,20 @@ function factRow(k) {
   if (k === '#pc') {
     return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'This PC'),
       h('div', { class: 'fact selectable', style: 'margin-top:4px' }, pcLine())));
+  }
+  if (k === '#nvheap') {
+    if (!nvHeap || !nvHeap.nvidia) return null;
+    const now = nvHeap.error ? { level: 'warn', text: `Not read: ${nvHeap.error}` }
+      : nvHeap.mb == null ? { level: 'warn', text: "Now: the driver's 512 MB (not set)." }
+      : { level: nvHeapLow() ? 'warn' : 'ok', text: `Now: ${nvHeap.mb} MB.` };
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'NVIDIA shader memory'),
+        h('div', { class: 'note' }, "NVIDIA's driver keeps 512 MB for the shaders it compiled for a program. This game needs more: with it full the driver stops the game as it enters the world (device removed, 0x887A0005). Set it makes a driver profile for hle.exe only, of the size for this card; Windows asks for an administrator. It applies from the next start."),
+        say(now), say(nvHeapSay)),
+      h('div', { style: 'display:flex;gap:8px;flex:none;align-items:center' },
+        nvHeap.mb != null && !nvHeap.error ? h('button', { class: 'ghost small', id: 'nvheap-remove', disabled: nvHeapBusy || !!run,
+          title: 'Takes away the driver profile made here; Windows asks for an administrator', onclick: () => nvHeapChange('nvHeapRemove') }, 'Take it away') : null,
+        nvHeap.error ? h('button', { class: 'ghost small', id: 'nvheap-again', onclick: () => post('nvHeap') }, 'Read again') : nvHeapButton('nvheap-set')));
   }
   if (k === '#play') {
     return h('div', { class: 'row stack' },
@@ -3019,6 +3060,8 @@ function onMessage(m) {
         // Updates: checked at the opening and again when the game closes (no account; nothing
         // changes until Update now). Something new: a dot on the Version tab's icon, a tile on Home.
         if (!m.shot) checkUpdates();
+        // An NVIDIA card: what its driver keeps for hle.exe's shaders (read only; a few tenths of a second).
+        if (m.pc && m.pc.vendor === 0x10de && !m.shot) post('nvHeap');
         // Home's Continue: the saves of the folder in use (the Saves tab asks again when shown).
         if (!m.shot || page === 'home') askSaves();
         if (page === 'system') askCaches();
@@ -3093,6 +3136,11 @@ function onMessage(m) {
       render();
       break;
     }
+    case 'nvHeap':
+      nvHeap = m;
+      if (m.say) { nvHeapSay = m.say; nvHeapBusy = false; }
+      render();
+      break;
     case 'caches':
       caches = m.caches || null;
       cachesError = '';

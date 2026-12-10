@@ -5,13 +5,14 @@
 //! Read only: one DXGI factory, no device; a few milliseconds.
 
 /// The first hardware adapter by high-performance preference (the one the engine makes its device
-/// on, `hle_gpu::cardscan::first_card`): its own memory in MiB, or 0 when none is described.
+/// on, `hle_gpu::cardscan::first_card`): its maker (`0x10de` NVIDIA, `0x1002` AMD, `0x8086` Intel) and its own memory in MiB;
+/// zeros when none is described.
 #[cfg(windows)]
-pub(crate) fn card_mb() -> u64 {
+pub(crate) fn card() -> (u32, u64) {
     use windows::Win32::Graphics::Dxgi::*;
     // SAFETY: plain DXGI calls on objects this function owns.
     unsafe {
-        let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) else { return 0 };
+        let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) else { return (0, 0) };
         let mut index = 0u32;
         while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
             index += 1;
@@ -19,9 +20,9 @@ pub(crate) fn card_mb() -> u64 {
             if d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
                 continue;
             }
-            return (d.DedicatedVideoMemory as u64) >> 20;
+            return (d.VendorId, (d.DedicatedVideoMemory as u64) >> 20);
         }
-        0
+        (0, 0)
     }
 }
 

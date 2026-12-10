@@ -32,6 +32,7 @@ mod setup;
 mod logpack;
 mod pad;
 mod drivercache;
+mod nvheap;
 mod sysinfo;
 #[cfg(windows)]
 mod window;
