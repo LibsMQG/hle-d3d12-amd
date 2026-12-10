@@ -1581,6 +1581,7 @@ pub unsafe fn applying(block: *mut u8) {
         unsafe { frame_interval_ahead(block, o.def.target, at) };
     }
     if first {
+        write_title_values(s);
         println!(
             "settings       the title's first settings apply: {}",
             if ours.is_empty() {
@@ -1589,6 +1590,27 @@ pub unsafe fn applying(block: *mut u8) {
                 format!("ours put in: {}", ours.join(", "))
             }
         );
+    }
+}
+
+/// The title's own values, read at its first apply, written beside `settings.ini` as
+/// `title-values-<console>.ini` (`key = value`, one a line): the launcher shows each option's
+/// default as the value it comes to (the Lab's and the picture rows' "Game's own"). They depend
+/// on the console the title runs as, hence one file each. Written once a run; a failure is said
+/// and changes nothing else.
+fn write_title_values(s: &State) {
+    let console = if crate::console::current() == crate::console::Console::SeriesS { "series-s" } else { "series-x" };
+    let mut text = format!("# The title's own values as {console}, written by the engine at its first settings apply.
+");
+    for o in &s.opts {
+        if let Some(v) = o.title {
+            text.push_str(&format!("{} = {}
+", o.def.key, o.number(v)));
+        }
+    }
+    let Some(dir) = s.path.parent() else { return };
+    if let Err(e) = std::fs::write(dir.join(format!("title-values-{console}.ini")), text) {
+        println!("settings       title-values-{console}.ini not written ({e})");
     }
 }
 

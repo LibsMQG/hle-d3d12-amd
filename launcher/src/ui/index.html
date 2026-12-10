@@ -101,7 +101,45 @@ main{flex:1;min-width:0;height:100%;position:relative}
 .changes .vh{font-weight:600;color:var(--text);margin:6px 0 2px}.changes .vh:first-child{margin-top:0}
 .changes ul{margin:0;padding-left:18px}
 .lastcard{flex:1;min-height:0;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.report{display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
+.report{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:auto}
+.profiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.profiles button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:7px 10px;border-radius:10px;border:1px solid var(--cardline);background:#151920;text-align:left}
+.profiles button b{font-size:13px;color:var(--text)}
+.profiles button span{font-size:11px;color:var(--mute)}
+.profiles button.on{border-color:var(--accent);background:#2A1B12}
+.profiles button:hover{border-color:#3A4150}
+.keys{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--mute)}
+kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#1D222B;border:1px solid #323A46;border-bottom-width:2px;border-radius:5px;padding:1px 6px;margin-right:5px}
+.saverow{display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:10px;background:rgba(255,255,255,0.035)}
+.saverow.top{padding:14px 16px;background:rgba(255,107,44,.09);box-shadow:inset 3px 0 0 var(--accent)}
+.savename{font-size:14px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.saverow.top .savename{font-size:17px}
+.savedate{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
+.ftable{padding:4px 0;overflow:hidden}
+.fthead,.ftmain{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.4fr) minmax(0,.9fr) auto;gap:12px;align-items:center;padding:8px 14px}
+.fthead{font-size:11px;color:var(--mute);letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid var(--cardline)}
+.ftrow+.ftrow{border-top:1px solid var(--cardline)}
+.ftmain{cursor:pointer}
+.ftmain:hover{background:#151920}
+.ftname{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ftsave{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.ftdate{color:var(--mute2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ftn{color:var(--mute2);font-size:12px;white-space:nowrap;text-align:right}
+.ftmore{padding:4px 14px 12px;display:flex;flex-direction:column;gap:8px}
+.savetag{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.06em;padding:1px 7px;border-radius:999px;vertical-align:1px}
+.savetag.auto{background:#3A4150;color:#ECEFF4}
+.savetag.slot{background:var(--accent);color:#120a05}
+.shnums{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--mute)}
+.shnums b{color:var(--text);font-weight:600}
+.rtiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.rtile{padding:2px 4px;min-width:0}
+.rnum{font-family:var(--disp);font-stretch:semi-condensed;font-size:26px;font-weight:600;line-height:1.1;color:var(--text);white-space:nowrap}
+.rnum small{font-family:var(--sans,inherit);font-size:12px;font-weight:500;color:var(--mute);margin-left:2px}
+.rlab{font-size:11px;color:var(--mute);letter-spacing:.04em}
+.fpswrap{display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;border-radius:8px}
+.fpswrap:hover{background:#151920}
+.fpsline{display:block;width:100%;height:110px}
+.rfull{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--cardline);padding-top:8px}
 .rstats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .rstat{background:#1A1F27;border-radius:8px;padding:6px 8px;min-width:0}
 .rval{font-family:var(--mono);font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -127,7 +165,7 @@ main{flex:1;min-width:0;height:100%;position:relative}
   border:1px solid var(--wellline);border-radius:10px;color:var(--mute)}
 .search:focus-within{border-color:#4A5262}
 .search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:13px}
-.scroll{flex:1;min-height:0;overflow:auto;padding:0 28px 24px;display:flex;flex-direction:column;gap:18px}
+.scroll{flex:1;min-height:0;overflow:auto;padding:0 28px 24px;display:flex;flex-direction:column;gap:26px}
 section h2{margin:0 0 8px 4px}
 .row{display:flex;gap:24px;padding:13px 18px;align-items:center}
 .row+.row{border-top:1px solid var(--rowline)}
@@ -136,6 +174,25 @@ section h2{margin:0 0 8px 4px}
 .name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tag{font-size:10.5px;font-weight:600;color:var(--warn);border:1px solid #5A4318;border-radius:6px;padding:0 6px;line-height:16px}
 .tag.changed{color:#7DD3FC;border-color:#1E4A5E}
+.tag.f10{color:var(--mute2);border-color:var(--wellline);cursor:help}
+.sublbl{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:600;color:var(--soft);padding:14px 16px 4px;border-top:1px solid var(--cardline)}
+.sublbl::after{content:'';flex:1;height:1px;background:var(--cardline)}
+.sublbl:first-child{border-top:0}
+section.sec{display:flex;flex-direction:column;gap:8px;scroll-margin-top:52px}
+.sechead{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:4px 4px 2px;color:var(--text);border-radius:8px}
+.sechead:hover .secname{color:var(--accent)}
+.sechead .ico{color:var(--accent);width:20px;height:20px}
+.secname{font-family:var(--disp);font-stretch:semi-condensed;font-size:17px;font-weight:600;letter-spacing:.02em;text-transform:uppercase}
+.secdesc{font-size:12px;color:var(--mute);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sechead .chev{transition:transform .15s;color:var(--mute)}
+section.sec.shut .chev{transform:rotate(-90deg)}
+section.sec.shut>:not(.sechead){display:none}
+.secnav{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 10px;background:var(--bg)}
+.secnav button{font-size:12px;padding:4px 11px;border-radius:999px;border:1px solid var(--cardline);color:var(--soft);background:var(--card)}
+.secnav button:hover{color:var(--text);border-color:var(--accent)}
+.secnav .n{margin-left:5px;color:var(--accent);font-weight:600}
+.navcount{position:absolute;top:3px;right:9px;min-width:15px;height:15px;border-radius:8px;background:#1E4A5E;color:#BEE7FA;font-size:10px;line-height:15px;text-align:center;padding:0 4px}
+.labbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
 .what .note{margin-top:3px}
 .more{font-size:12px;color:var(--mute2);text-decoration:underline dotted;text-underline-offset:2px;margin-left:4px}
 .more:hover{color:var(--text)}
@@ -184,7 +241,24 @@ select:hover,select:focus{border-color:#4A5262}
 .btnrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .say{font-size:12px;line-height:16px;color:var(--soft)}
 .outbody{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:0 28px 18px}
-.outtext{flex:1;min-height:0;margin:0;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:15px;color:#C9D1DC;white-space:pre-wrap;
+.outpanel{flex:none;display:flex;flex-direction:column;border-top:1px solid var(--cardline);background:#0B0E12}
+.outpanel.open{flex:0 0 42%;min-height:160px}
+.outhead{display:flex;align-items:center;gap:10px;padding:8px 28px}
+.outtoggle{display:flex;align-items:center;gap:8px;color:var(--text)}
+.outtoggle:hover .secname{color:var(--accent)}
+.outpanel .outtext{margin:0 28px 12px}
+.outtext span.w{color:#FFB547}
+.outtext span.e{color:#F87171}
+.outtext.only span.l{display:none}
+.outpanel.open{flex-basis:55%}
+.probs{flex:0 0 auto;max-height:42%;overflow:auto;margin:0 28px 12px;display:flex;flex-direction:column;gap:6px}
+.prob{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-radius:10px;background:var(--card);border:1px solid var(--cardline)}
+.ptitle{font-size:13px;color:var(--text)}
+.lvl{flex:none;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px}
+.lvl.e{background:#3A1717;color:#F87171}
+.lvl.w{background:#3A2A12;color:#FFB547}
+.lvl.ok{background:#1A1F27;color:var(--mute)}
+.outtext{flex:1;min-height:0;margin:0;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:15px;color:#C9D1DC;white-space:pre;
   overflow-wrap:anywhere;background:var(--well);border:1px solid var(--cardline);border-radius:10px;padding:10px 12px}
 .banner{margin:0 28px 12px;padding:6px 8px 6px 12px;border-radius:10px;background:#1C1510;border:1px solid #4A3218;display:flex;gap:10px;
   align-items:center;font-size:12.5px;color:var(--soft)}
@@ -370,6 +444,15 @@ const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idl
 // The game's settings that rebuild its shaders when changed in game (launcher/src/lab.rs PICTURE), in
 // its own settings.ini like the F10 menu's: chosen here before Start, the last change counts.
 const PIC_KEYS = ['taa', 'motion_blur', 'scaling_mode', 'sync_interval'];
+// The game's own value where it is known (crates/hle-game/src/settings.rs): the title sets taa 2.
+// The game's own values measured on this PC (engine's title-values-<console>.ini), shown before a
+// start with the new engine wrote the file: World detail High (series-x). From the run log of
+// 2026-12-10 15:58 ("the title's first settings apply") and taa from the engine's own words.
+const TITLE_OWN = {
+  'series-x': { taa: '2', motion_blur: 'on', desired_fps: '30', directional_shadow_quality: 'high', rt_directional_shadows: 'low',
+    rt_local_shadows: 'low', shadow_alpha_shadow_quality: 'medium', shadow_grass_shadows: 'medium' },
+  'series-s': {},
+};
 let pic = null;           // as the exe read them: { rows[], file, values{}, why, running, said }
 let picAsked = false;
 let picLast = null;       // the one changed last: how it went is said under it
@@ -378,23 +461,25 @@ let picLast = null;       // the one changed last: how it went is said under it
 // The tabs: which choices, in which groups. The Advanced ones show with the Advanced switch.
 const TABS = {
   home: { title: 'Home', icon: 'home' },
-  graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'The screen, the picture and its smoothness: resolution, AMD FSR, frame rate, frame generation, Anti-Lag 2, HDR and the overlay.',
-    groups: [['Screen', ['Output', 'Window', 'Stretch', 'Hdr', 'HdrMaxNits', 'HdrPaperWhite']],
-      ['Picture', ['Console', 'TextureDetail', 'Fsr', 'FsrVersion', 'Sharpening', '#render', '#ffx', 'Exposure']],
-      ['Smoothness', ['FrameRate', 'FrameGen', 'AntiLag', 'NoTearing']],
-      ['Rebuilds shaders when changed in game', PIC_KEYS.map(k => '#pic:' + k)],
+  graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'Screen, upscaling, frame rate and picture quality.',
+    groups: [['Display', ['Output', 'Window', 'Stretch', 'NoTearing', 'Hdr', 'HdrMaxNits', 'HdrPaperWhite']],
+      ['Upscaling', ['Fsr', 'FsrVersion', 'Sharpening', '#render', '#ffx']],
+      ['Frame rate', ['FrameRate', 'FrameGen', 'AntiLag']],
+      ['Quality', ['Console', 'TextureDetail', 'Exposure', ...PIC_KEYS.map(k => '#pic:' + k)]],
       ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
-  game: { title: 'Game', icon: 'game', reset: true, desc: 'Controller or mouse and keyboard, button icons, the languages and the intro videos.',
-    groups: [['Controls', ['Controls', 'Prompts']], ['Mouse', ['MouseSens', 'MouseInvertY']], ['Driving', ['VehicleCamera', 'KeyboardDriving']], ['PlayStation controller', ['DsTriggers', 'DsHaptics']],
-      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start of the game', ['SkipMovies', 'DriverCache']], ['Testing', ['#logpack']]] },
-  saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: "Your game's saves: where the next start keeps them, what is in each one, other saves found on this PC, a backup, and putting the last backup back." },
-  updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one: checked when this window opens and when the game closes, downloaded only when you say so. Uninstall is at the bottom.' },
-  lab: { title: 'Lab', icon: 'lab', desc: "Engine tests (switches of the engine, at the top) and the game's settings whose effect on this engine is not measured yet. Change one, play, and the game's report says what it did; Make the log pack (Game tab, Testing) puts it in a zip to send us. With the game closed only." },
-  system: { title: 'System', icon: 'engine', expert: true, desc: "This PC: the engine's build and preset, processor cores, the shaders and their caches, and the page file the game needs.",
-    groups: [['Engine', ['#pc', 'Build', 'Preset', 'Cores', 'EmptyLists']], ['Shaders', ['WarmPreset', '#plan', 'PipelineThreads']]] },
-  diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "What a start prints, live; the logs, the paths of the game and its files, the start line and the extra settings.",
+  game: { title: 'Game', icon: 'game', reset: true, desc: 'Controls, languages and the start of the game.',
+    groups: [['Controls', ['Controls', 'Prompts', '§Mouse', 'MouseSens', 'MouseInvertY', '§Driving', 'VehicleCamera', 'KeyboardDriving',
+      '§PlayStation controller', 'DsTriggers', 'DsHaptics']],
+      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start', ['SkipMovies', 'Mods']]] },
+  saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: 'Your saves, other saves on this PC, and backups.' },
+  updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
+  lab: { title: 'Lab', icon: 'lab', desc: 'Change one, play, close. The report says what it did.' },
+  system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
+    groups: [['This PC', ['#pc']], ['Performance', ['Preset', 'Cores', 'EmptyLists']],
+      ['Shaders and caches', ['WarmPreset', '#plan', 'PipelineThreads', 'DriverCache']], ['Engine copy', ['Build']]] },
+  diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "A start's live output, logs, paths and extra settings.",
     groups: [['Logs', ['LogFile', 'FrameTimes', '#logs']], ['Paths', ['Exe', 'Config', 'FidelityFX']],
-      ['The start', ['#play', '#settings', 'More', 'Mods']], ['This launcher', ['#shortcut', '#icon']]] },
+      ['The start', ['#play', '#settings', 'More']], ['This launcher', ['#shortcut', '#icon']]] },
 };
 // The names the tabs had before (-Shot -Page, an old view file): where each went.
 const OLD_TABS = { display: 'graphics', controls: 'game', language: 'game', loading: 'system', engine: 'system', memory: 'system', files: 'diagnostics', output: 'diagnostics' };
@@ -405,17 +490,31 @@ function tabOf(p) {
 }
 
 const NAMES = {
-  Console: 'Detail level', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Frame rate limit', Hdr: 'HDR',
+  Console: 'World detail', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Max frame rate', Hdr: 'HDR',
   Counter: 'Performance overlay', Fsr: 'Upscaling (AMD FSR)', FrameGen: 'Frame generation', AntiLag: 'AMD Anti-Lag 2',
   SkipMovies: 'Intro videos', Controls: 'Controls', Prompts: 'Button icons', Language: 'F10 menu language', GameLanguage: 'Game language',
   Mods: 'Mods', WarmPreset: 'Shader preparation', PipelineThreads: 'Preparation threads',
-  Build: 'Engine build', Preset: 'Hardware preset', Cores: 'Processor cores', EmptyLists: 'Empty GPU work', FrameTimes: 'Frame time log',
-  Stretch: 'Fill a wider window', NoTearing: 'Tearing', HdrMaxNits: 'HDR: brightest highlights', HdrPaperWhite: 'HDR: menus and HUD',
-  Sharpening: 'Sharpening', FsrVersion: 'FSR version', TextureDetail: 'Texture detail', Exposure: 'Brightness at the start', HudScale: 'Radar size (ultrawide)',
-  HudPlacement: 'Radar placement (ultrawide)', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', VehicleCamera: 'Camera in a car', KeyboardDriving: 'Keyboard driving', DsTriggers: 'Adaptive triggers',
-  DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DriverCache: 'Warm start', DataDir: 'Saves folder',
-  More: 'Extra settings', Exe: 'Game executable', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's FSR files", LogFile: 'Keep a log of each start',
+  Build: 'Engine build', Preset: 'Auto-tune for this PC', Cores: 'Processor cores', EmptyLists: 'Skip empty GPU work', FrameTimes: 'Frame time log',
+  Stretch: 'Stretch to the window', NoTearing: 'Tearing', HdrMaxNits: 'HDR peak brightness', HdrPaperWhite: 'HDR menu brightness',
+  Sharpening: 'Sharpening', FsrVersion: 'FSR version', TextureDetail: 'Texture detail', Exposure: 'Brightness', HudScale: 'Radar size',
+  HudPlacement: 'Radar position', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', VehicleCamera: 'Camera in a car', KeyboardDriving: 'Keyboard driving', DsTriggers: 'Adaptive triggers',
+  DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DriverCache: 'Driver cache preload', DataDir: 'Saves folder',
+  More: 'Extra settings', Exe: 'Game executable', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's FSR files", LogFile: 'Log file',
 };
+// Rows only for an ultrawide output: a tag on the name says so.
+const WIDE_ONLY = ['HudScale', 'HudPlacement'];
+// Choices the F10 menu has too, and what that means (a tag on the name, its words on hover).
+const F10_ROWS = { FrameRate: 'start', FrameGen: 'start', AntiLag: 'start', Sharpening: 'start', TextureDetail: 'start', Exposure: 'start',
+  HudScale: 'start', HudPlacement: 'start', Fsr: 'start', EmptyLists: 'also', Language: 'also', DsTriggers: 'also', DsHaptics: 'also',
+  Controls: 'wins', Prompts: 'wins', FsrVersion: 'wins' };
+const F10_WORDS = {
+  start: 'Also in the F10 menu. Each start begins from this choice; a change in F10 lasts until the game closes.',
+  also: 'Also in the F10 menu.',
+  wins: 'Also in the F10 menu. Set here, this choice wins over it.',
+};
+// Choices shown in the order of their values (the default among them), not with the default first:
+// only how the list is shown, the file keeps the same values.
+const SHOWN_IN_ORDER = ['HdrPaperWhite', 'Exposure', 'HudScale', 'MouseSens'];
 
 function nameOf(k) {
   if (has(SPEC.tuning, k)) return SPEC.tuning[k].name;
@@ -445,12 +544,167 @@ function helpOf(k) {
 }
 
 // What an option is called on the page.
-function optLabel(k, o) {
+function optLabel(k, o, plain) {
   if (o[0] === 'preset' && has(SPEC.tuning, k)) {
     const shown = facts && facts.tuneShown ? facts.tuneShown[k] : '';
     return shown ? `Preset's (${shown})` : "Preset's";
   }
-  return cap(o[1]);
+  const opts = SPEC.options[k];
+  const first = opts && opts[0] && opts[0][0] === o[0];
+  const live = first ? liveValue(k) : '';
+  let t = tr(cap(o[1]));
+  if (live) t = tr(o[1].replace(/\s*\(.*\)$/, '')) + ' (' + tr(live) + ')';
+  // The default shown as the fixed entry it comes to here: "Borderless fullscreen (automatic, default)".
+  const twin = first ? twinOf(k) : '';
+  const twinOpt = twin && opts.find(x => x[0] === twin);
+  if (twinOpt) {
+    const word = k === 'Language' || k === 'GameLanguage' ? tr('same as Windows') : k === 'HdrMaxNits' ? tr('from the screen') : tr('automatic');
+    const base = tr(cap(twinOpt[1]));
+    t = /\)$/.test(base) ? base.slice(0, -1) + ', ' + word + ')' : base + ' (' + word + ')';
+  }
+  // A label that says it already ("30 fps (game default)") gets no second mark.
+  return first && !plain && !/default/i.test(o[1]) ? markDefault(t) : t;
+}
+
+// "(default)" on a list's default entry, inside its brackets when it has some: "Automatic (borderless, default)".
+function markDefault(t) {
+  if (/default|predefinit/i.test(t)) return t;
+  const d = tr('default');
+  return /\)$/.test(t) ? t.slice(0, -1) + ', ' + d + ')' : t + ' (' + d + ')';
+}
+
+// A language tag as its own name says it: it-IT -> Italiano.
+function languageName(tag) {
+  if (!tag) return '';
+  try { return cap(new Intl.DisplayNames([tag], { type: 'language' }).of(tag.split('-')[0])); } catch (e) { return tag; }
+}
+
+// The engine's workers for shaders by default (crates/hle-gpu/src/pipeline/make.rs): by logical
+// processors and RAM, at most 24 at the menu; on an AMD card 8 in play. [at the menu, in play].
+function autoThreads(threads, ramGB, amd) {
+  const cap = ramGB <= 0 ? 8 : ramGB <= 16 ? 4 : ramGB <= 24 ? 6 : ramGB <= 32 ? 12 : ramGB <= 64 ? 16 : 24;
+  const play = Math.max(2, Math.min(Math.min(Math.max(Math.floor(threads * 3 / 4), 2), 24), cap));
+  let hold = Math.max(Math.min(Math.min(Math.max(threads, 2), 24), cap), play);
+  if (!amd) return [hold, play];
+  const inPlay = Math.min(play, 8);
+  return [Math.max(Math.min(hold, 24), inPlay), inPlay];
+}
+
+// The fixed entry of k that its default (Automatic) comes to on this PC, when there is one and the
+// window knows it: the list then shows that entry once, as the default ("Borderless fullscreen
+// (automatic, default)"). The choices file keeps the default's own value, so it still follows the PC.
+function twinOf(k) {
+  const pc = init && init.pc;
+  const f = facts;
+  const lang = tag => { const l = String(tag || '').slice(0, 2).toLowerCase(); return ['it', 'en'].includes(l) ? l : ''; };
+  switch (k) {
+    case 'Window': return f && f.autoWindow ? (f.autoWindow === 'window' ? 'window' : 'borderless') : '';
+    case 'Build': return f && f.autoBuild ? (f.autoBuild === 'diag' ? 'diag' : 'release') : '';
+    case 'Fsr': return f && f.ffx ? (f.ffx.path ? 'performance' : 'off') : '';
+    case 'Console': {
+      if (S.Preset === 'off') return 'series-x';
+      return pc && pc.cardMB > 0 ? (pc.cardMB < 14 * 1024 ? 'series-s' : 'series-x') : '';
+    }
+    case 'Language': return pc ? lang(pc.ui) : '';
+    case 'GameLanguage': return pc ? lang(pc.locale) : '';
+    case 'VehicleCamera': {
+      if (!pc) return '';
+      const v = String(pc.camera || '').toLowerCase();
+      return ['auto', 'delay', 'pc'].includes(v) ? 'pc' : ['0', 'off', 'false', 'no'].includes(v) ? 'off' : 'on';
+    }
+    case 'KeyboardDriving': {
+      if (!pc || pc.keyDriving == null || pc.keyDriving === '') return '';
+      return ['1', 'on', 'true'].includes(String(pc.keyDriving).toLowerCase()) ? 'on' : 'off';
+    }
+    case 'HdrMaxNits': return pc && pc.hdr && (SPEC.options.HdrMaxNits || []).some(o => o[0] === String(pc.nits)) ? String(pc.nits) : '';
+    default: return '';
+  }
+}
+
+// The console the game runs as at the next start, for its own values: 'series-x' or 'series-s'.
+function consoleNext() {
+  if (S.Console === 'series-x' || S.Console === 'series-s') return S.Console;
+  return twinOf('Console') || 'series-x';
+}
+
+// The game's own value of a game setting (Lab, picture rows): the engine's file of the last start
+// as that console, else the table measured here, else ''.
+function ownValue(m, key) {
+  const c = consoleNext();
+  const fromFile = m && m.own && m.own[c] ? m.own[c][key] : undefined;
+  if (fromFile != null && fromFile !== '') return String(fromFile);
+  const t = TITLE_OWN[c];
+  return t && t[key] != null ? String(t[key]) : '';
+}
+
+// A game setting's list: its values with the game's own one as the default ("high (game's own,
+// default)", value 'default' in the file), or a first "Game's own" entry while the value is not known.
+function ownOptions(m, key, values, now) {
+  const own = ownValue(m, key);
+  const same = v => own !== '' && (v === own || (!isNaN(parseFloat(v)) && parseFloat(v) === parseFloat(own)));
+  const mark = v => v + ' (' + tr("game's own") + ', ' + tr('default') + ')';
+  const listed = values.some(same);
+  const out = [];
+  if (!listed) {
+    out.push(h('option', { value: 'default', selected: now === 'default' },
+      own !== '' ? mark(own) : tr("Game's own") + ' (' + tr('known after the first start') + ')'));
+  }
+  for (const v of values) {
+    if (same(v)) {
+      out.push(h('option', { value: 'default', selected: now === 'default' }, mark(v)));
+      if (now === v) out.push(h('option', { value: v, selected: true }, v));
+    } else {
+      out.push(h('option', { value: v, selected: now === v }, v));
+    }
+  }
+  return out;
+}
+
+// What a default (Automatic) entry comes to on this PC, when the window knows: '' when it does not.
+function liveValue(k) {
+  const pc = init && init.pc;
+  const f = facts;
+  switch (k) {
+    case 'Fsr': return f && f.ffx ? (f.ffx.path ? 'FSR Performance, 50 %' : 'off: AMD files missing') : '';
+    case 'Window': return f && f.autoWindow ? (f.autoWindow === 'window' ? 'windowed' : 'borderless') : '';
+    case 'Build': return f && f.autoBuild ? (f.autoBuild === 'diag' ? 'Diagnostic' : 'Release') : '';
+    case 'Console':
+      if (S.Preset === 'off') return 'High';
+      return pc && pc.cardMB > 0 ? (pc.cardMB < 14 * 1024 ? 'Lower on this PC' : 'High on this PC') : '';
+    case 'PipelineThreads': {
+      const p = f && f.pc;
+      if (!p || !(p.threads > 0)) return '';
+      const [menu, play] = autoThreads(Number(p.threads), Number(p.ramGB) || 0, (p.cards || []).some(c => /AMD|Radeon/i.test(c)));
+      return menu === play ? String(menu) : `${menu} at the menu, ${play} in play`;
+    }
+    case 'HdrMaxNits':
+      if (!pc || pc.hdr == null) return '';
+      return pc.hdr ? pc.nits + ' nits' : 'HDR off in Windows';
+    case 'Language': return pc && pc.ui ? languageName(pc.ui) : '';
+    case 'GameLanguage': return pc && pc.locale ? languageName(pc.locale) : '';
+    case 'VehicleCamera': {
+      if (!pc) return '';
+      const v = String(pc.camera || '').toLowerCase();
+      return ['auto', 'delay', 'pc'].includes(v) ? 'After a short pause' : ['0', 'off', 'false', 'no'].includes(v) ? 'Stays where you turn it' : 'Always';
+    }
+    case 'KeyboardDriving': {
+      if (!pc) return '';
+      const v = String(pc.keyDriving == null ? '' : pc.keyDriving).toLowerCase();
+      return v === '' ? 'by key profile' : ['1', 'on', 'true'].includes(v) ? 'On' : 'Off';
+    }
+    default: return '';
+  }
+}
+
+// The choices of k as the list shows them: in the order of their values for SHOWN_IN_ORDER.
+function shownOptions(k) {
+  let opts = offered(k);
+  // The fixed entry the default comes to on this PC is the default's own words (twinOf): shown once.
+  const twin = twinOf(k);
+  if (twin && S[k] !== twin) opts = opts.filter(o => o[0] !== twin);
+  if (!SHOWN_IN_ORDER.includes(k) && !(k === 'HdrMaxNits' && twin)) return opts;
+  const num = o => parseFloat(o[0] === 'auto' ? (k === 'HdrMaxNits' ? twin : '150') : o[0]);
+  return opts.slice().sort((a, b) => num(a) - num(b));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -490,6 +744,11 @@ const ICONS = {
   language: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>',
   update: '<path d="M20 12a8 8 0 11-2.34-5.66M20 4v5h-5"/><path d="M12 8v5l3 2"/>',
   lab: '<path d="M9 3h6M10 3v6L4.5 18.5A1.6 1.6 0 006 21h12a1.6 1.6 0 001.5-2.5L14 9V3"/><path d="M7 15h10"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>',
+  gauge: '<path d="M4 17a8 8 0 1116 0"/><path d="M12 17l4-5"/>',
+  play: '<path d="M8 5l11 7-11 7z"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
+  chart: '<path d="M4 19V5M4 19h16"/><path d="M7 15l4-4 3 3 5-6"/>',
   save: '<path d="M5 3h11l3 3v13a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><path d="M7 3v6h8V3M7 21v-7h10v7"/>',
 };
 
@@ -608,13 +867,21 @@ function render() {
   padHint();
 }
 
+// How many choices of a tab are away from their default (the Lab: its changed settings and tests).
+function navCount(p) {
+  if (p === 'lab') return (lab ? labChanged().length : 0) + engineChanged().length;
+  if (!TABS[p] || !TABS[p].groups) return 0;
+  return changedOn(p).length;
+}
+
 function renderNav() {
   const nav = document.getElementById('nav');
   const item = p => h('button', { class: 'nav' + (page === p ? ' on' : ''), id: 'nav-' + p, 'aria-current': page === p ? 'page' : null,
     title: p === 'updates' && updateAvailable() ? 'Update available' : null,
     onclick: () => go(p) }, icon(TABS[p].icon), TABS[p].nav || TABS[p].title,
     // Something new to install: a dot on the Version tab's icon (Home has its tile).
-    p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null);
+    p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null,
+    navCount(p) ? h('span', { class: 'navcount', id: 'nav-count-' + p, title: navCount(p) + ' changed from the default' }, String(navCount(p))) : null);
   const basic = Object.keys(TABS).filter(p => !TABS[p].expert);
   const more = Object.keys(TABS).filter(p => TABS[p].expert);
   nav.replaceChildren(
@@ -677,7 +944,8 @@ function pcLine() {
 function chips() {
   if (!facts) return [];
   const out = [];
-  const chip = (level, text, title) => h('span', { class: 'chip', title: title || null }, h('span', { class: 'dot', style: 'background:' + (LEVEL[level] || 'var(--mute)') }), text);
+  const levels = [], texts = [];
+  const chip = (level, text, title) => { levels.push(level); texts.push(text); return h('span', { class: 'chip', title: title || null }, h('span', { class: 'dot', style: 'background:' + (LEVEL[level] || 'var(--mute)') }), text); };
   const e = facts.exe || {};
   out.push(chip(e.level, e.level === 'ok' ? 'Game found' : e.level === 'warn' ? 'Game: check it' : e.path ? 'Not the game' : 'Game not found', e.path));
   out.push(chip(facts.built ? 'ok' : 'bad', facts.built ? 'Engine built' : 'Engine not built'));
@@ -685,6 +953,8 @@ function chips() {
   if (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) {
     out.push(chip(f.level, f.level === 'ok' ? 'AMD FSR files ready' : f.level === 'warn' ? (f.path ? 'AMD FSR files: check them' : 'No AMD FSR files') : 'AMD FSR files refused'));
   }
+  // All well: one chip says so, the parts in its tooltip; a part not right shows itself.
+  if (out.length && levels.every(l => l === 'ok')) return [chip('ok', 'All ready', texts.map(t => tr(t)).join(' · '))];
   return out;
 }
 
@@ -697,7 +967,7 @@ function summaryValue(k) {
     if (v === 'screen') return m ? m[1] + ' (screen)' : 'Match this screen';
     return v;
   }
-  if (k === 'Fsr') return v === 'auto' ? 'Automatic' : v === 'off' ? "Off (game's own)" : 'FSR ' + cap(v);
+  if (k === 'Fsr') return v === 'auto' ? 'Automatic' : v === 'off' ? "Off (game's upscaler)" : 'FSR ' + cap(v);
   if (k === 'FrameRate') return v === 'title' ? '30 fps (default)' : v === 'unlimited' ? 'Unlimited' : v + ' fps';
   const o = (SPEC.options[k] || []).find(x => x[0] === v);
   return o ? cap(o[1].replace(/\s*\(.*\)$/, '')) : v;
@@ -719,7 +989,7 @@ function isBlocking(w) {
 
 // A choice of the start, changed right on Home.
 function homeChoice(label, k) {
-  const opts = offered(k);
+  const opts = shownOptions(k);
   return h('label', { class: 'sum', title: short(helpOf(k)) },
     h('span', { class: 'lbl' }, label),
     h('select', { id: 'home-' + k, 'aria-label': label, onchange: e => setChoice(k, e.target.value) },
@@ -771,7 +1041,33 @@ function getThing(what) {
 }
 
 // The four choices changed most, on Home; the others on their tabs.
-const QUICK = [['Resolution', 'Output'], ['Frame rate', 'FrameRate'], ['Upscaling', 'Fsr'], ['Controls', 'Controls']];
+const QUICK_DEFAULT = ['Output', 'FrameRate', 'Fsr', 'Controls'];
+// The choices Home may show, and which four it shows (picked with Edit, kept in this window's storage).
+const QUICK_CAN = ['Output', 'FrameRate', 'Fsr', 'Console', 'Controls', 'Window', 'Hdr', 'FrameGen', 'AntiLag', 'Counter', 'GameLanguage', 'Exposure', 'SkipMovies', 'TextureDetail'];
+let quickKeys = QUICK_DEFAULT;
+try { const q = JSON.parse(localStorage.getItem('hle-quick') || 'null'); if (Array.isArray(q) && q.length && q.every(k => QUICK_CAN.includes(k))) quickKeys = q.slice(0, 6); } catch (e) { quickKeys = QUICK_DEFAULT; }
+let quickEdit = false;
+let QUICK = quickKeys.map(k => [nameOf(k), k]);
+function setQuick(keys) {
+  quickKeys = keys.slice(0, 6);
+  QUICK = quickKeys.map(k => [nameOf(k), k]);
+  try { localStorage.setItem('hle-quick', JSON.stringify(quickKeys)); } catch (e) { /* this window only */ }
+  render();
+}
+// One click for a look: upscaling and world detail together. The frame rate stays yours.
+const PROFILES = [
+  ['quality', 'Quality', 'FSR Quality · High detail', { Fsr: 'quality', Console: 'series-x' }],
+  ['balanced', 'Balanced', 'FSR Balanced · detail by card', { Fsr: 'balanced', Console: 'auto' }],
+  ['performance', 'Performance', 'FSR Performance · Lower detail', { Fsr: 'performance', Console: 'series-s' }],
+];
+function profilesRow() {
+  return h('div', { class: 'profiles', role: 'group', 'aria-label': tr('Profiles') }, PROFILES.map(([id, name, sub, set]) => {
+    const on = Object.keys(set).every(k => S[k] === set[k]);
+    return h('button', { class: on ? 'on' : '', id: 'profile-' + id, 'aria-pressed': String(on), title: sub,
+      onclick: () => { let any = false; for (const k of Object.keys(set)) if (S[k] !== set[k]) { S[k] = set[k]; any = true; } if (any) { planWanted = true; changed(); } } },
+      h('b', null, name), h('span', null, sub));
+  }));
+}
 
 // Rows that count only with another choice: HDR's with HDR on, the radar's at an ultrawide size.
 function rowShown(k) {
@@ -791,11 +1087,11 @@ function changedOn(p, skip) {
 
 function otherChoicesLine() {
   const quick = QUICK.map(q => q[1]);
-  const link = (p, n) => h('button', { class: 'more', id: 'home-to-' + p, style: 'margin-left:0', onclick: () => go(p) }, TABS[p].title + (n ? ` (${n})` : ''));
+  const link = (p, n) => h('button', { class: 'more', id: 'home-to-' + p, style: 'margin-left:0', onclick: () => go(p) }, TABS[p].title + ` (${n})`);
   const g = changedOn('graphics', quick).length, m = changedOn('game', quick).length;
+  if (!g && !m) return null;
   return h('div', { class: 'note', style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
-    h('span', null, g + m ? `${g + m} other choice${g + m === 1 ? '' : 's'} set away from the recommended:` : 'The other choices are the recommended ones:'),
-    link('graphics', g), link('game', m));
+    h('span', null, 'Also changed:'), g ? link('graphics', g) : null, m ? link('game', m) : null);
 }
 
 // Home: the state, what to fix (only when something is), four choices, the last game, Start.
@@ -812,10 +1108,18 @@ function renderHome() {
       h('h1', { class: 'disp' }, st.head),
       h('div', { class: 'pcline', title: pcLine() }, reason)));
 
+  const pickList = quickEdit ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, QUICK_CAN.map(k => {
+    const on = quickKeys.includes(k);
+    return h('button', { class: 'chip', 'aria-pressed': String(on), style: on ? 'border-color:var(--accent);color:var(--text)' : null,
+      disabled: !on && quickKeys.length >= 6,
+      onclick: () => setQuick(on ? quickKeys.filter(x => x !== k) : [...quickKeys, k]) }, (on ? '✓ ' : '+ ') + tr(nameOf(k)));
+  })) : null;
   const quick = h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:none' },
-    h('div', { class: 'cardhead' }, h('h2', { class: 'disp', style: 'font-size:15px' }, 'This start'),
-      h('span', { class: 'note' }, 'Kept for the next starts too.')),
-    h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(label, k))),
+    h('div', { class: 'cardhead', style: 'display:flex;align-items:center' }, h('h2', { class: 'disp', style: 'font-size:15px;flex:1' }, 'Quick settings'),
+      h('button', { class: 'more', id: 'quick-edit', onclick: () => { quickEdit = !quickEdit; render(); } }, quickEdit ? 'Done' : 'Edit')),
+    profilesRow(),
+    pickList,
+    h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(tr(label), k))),
     otherChoicesLine());
 
   const left = [quick];
@@ -842,11 +1146,17 @@ function renderHome() {
   // there is one; the shaders while a start runs; else the last start.
   const e = facts && facts.exe;
   const gameOk = e && e.path && e.level === 'ok' && !factsAsked;
-  const right = [gameOk ? null : gameCard(), updateTile(), continueCard(), run ? preloadCard() : lastCard()];
+  const right = [gameOk ? null : gameCard(), updateTile(), continueCard(), preloadCard(), run ? null : lastCard()];
   return h('div', { class: 'home' }, hero,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
       h('div', { class: 'col right' }, right)),
     bottom());
+}
+
+// A save's kind as a tag: AUTOSAVE (grey) or SLOT N (orange).
+function saveTag(sv) {
+  return sv && sv.auto ? h('span', { class: 'savetag auto' }, tr('AUTOSAVE'))
+    : h('span', { class: 'savetag slot' }, tr(slotText(sv)).toUpperCase());
 }
 
 // Where you left off: the newest save of the folder the next start uses; or, when that folder has
@@ -864,7 +1174,9 @@ function continueCard() {
   if (list.length) {
     const l = latest(list);
     const top = l.auto && (!l.hand || l.auto.when >= l.hand.when) ? l.auto : l.hand;
-    return tile('ok', 'Continue: ' + saveName(top), dateText(top.when) + ' · ' + (top.auto ? 'Autosave' : slotText(top)), toSaves);
+    const t = tile('ok', 'Continue: ' + saveName(top), dateText(top.when), toSaves);
+    t.querySelector('.title').append(' ', saveTag(top));
+    return t;
   }
   const elsewhere = Array.isArray(sv.others) && sv.others.some(o => Array.isArray(o.saves) && o.saves.length);
   if (elsewhere) return tile('warn', 'Your saves are in another folder', 'The next start uses ' + folderName(sv.mine.data, sv) + ', which has none.', toSaves);
@@ -942,17 +1254,27 @@ function preloadCard() {
     return h('div', { class: 'card tile', style: 'flex:none' },
       h('div', { class: 'round', style: 'background:#15291E;color:var(--ok)' }, icon('loading')),
       h('div', { class: 'body' }, h('div', { class: 'title' }, 'Shaders: at the menu'),
-        h('div', { class: 'note' }, run.preload ? 'Ending…' : "The title makes those it has not got while it waits at its menu (the panel at the top of its picture shows how far), then you play. This window waits for it to end, with nothing on a timer.")));
+        h('div', { class: 'note' }, run.preload ? 'Ending…' : 'The game prepares any missing shaders at its menu (its panel shows how far), then you play.')));
   }
-  const pl = planBusy ? ['Counting the shaders in the cache… ' + (planProg ? num(planProg.files) : ''), 'var(--mute)'] : plan && plan.short ? [plan.short, LEVEL[plan.level] || 'var(--mute2)'] : null;
-  return h('div', { class: 'card tile', style: 'flex:none' },
-    h('div', { class: 'round', style: 'background:#15291E;color:var(--ok)' }, icon('loading')),
-    h('div', { class: 'body' },
-      h('div', { class: 'title' }, 'Shaders: prepared ' + (p.name || S.WarmPreset).toLowerCase()),
-      h('div', { class: 'note' }, cap(p.time || '')),
-      pl ? h('div', { class: 'note', id: 'plan-home', style: 'margin-top:2px;color:' + pl[1], title: plan && plan.long ? plan.long : null }, pl[0]) : null),
-    h('button', { class: 'ghost', id: 'plan-home-again', disabled: blocked || !canPlan() || planBusy, title: 'Counts the pipelines in the cache again',
-      onclick: askPlan }, 'Count again'));
+  // The shader cache in numbers (pipelines, size, when made), with what you can do about it.
+  const ready = plan && plan.level === 'ok';
+  const nums = plan && plan.files > 0 ? h('div', { class: 'shnums', id: 'plan-home', title: plan.long || null },
+    h('span', null, h('b', null, num(plan.files) + (plan.more ? '+' : '')), ' ', tr('pipelines')),
+    h('span', null, h('b', null, num((plan.bytes || 0) / 1048576)), ' MB'),
+    plan.made ? h('span', null, tr('made'), ' ', h('b', null, plan.made)) : null,
+    plan.older ? h('span', { style: 'color:var(--warn)' }, tr(`${plan.older} older left aside`)) : null) : null;
+  const say = planBusy ? h('div', { class: 'note', id: 'plan-home' }, tr('Counting the shaders in the cache…') + ' ' + (planProg ? num(planProg.files) : ''))
+    : nums ? h('div', { class: 'note' }, ready ? tr('The next start loads them: no stutter from shaders.') : plan.short)
+      : plan && plan.short ? h('div', { class: 'note', id: 'plan-home', style: 'color:' + (LEVEL[plan.level] || 'var(--mute2)'), title: plan.long || null }, plan.short)
+        : h('div', { class: 'note' }, cap(p.time || ''));
+  return h('div', { class: 'card', style: 'flex:none;padding:12px 14px;display:flex;flex-direction:column;gap:8px' },
+    h('div', { style: 'display:flex;align-items:center;gap:12px' },
+      h('div', { class: 'round', style: 'width:34px;height:34px;background:' + (ready ? '#15291E' : '#2A2112') + ';color:var(--' + (ready ? 'ok' : 'warn') + ')' }, icon('loading', 'width:18px;height:18px')),
+      h('div', { style: 'flex:1;min-width:0' },
+        h('div', { style: 'font-size:14px;font-weight:600' }, planBusy || !plan ? 'Shaders' : ready ? 'Shaders: ready' : 'Shaders: not prepared yet'), say),
+      h('button', { class: 'ghost small', id: 'plan-home-again', disabled: blocked || !canPlan() || planBusy, title: 'Counts the pipelines in the cache again', onclick: askPlan }, 'Count again'),
+      h('button', { class: 'ghost small', id: 'plan-home-settings', onclick: () => go('system') }, 'Settings')),
+    nums);
 }
 
 // Why Start waits a moment: what changes what a start reads.
@@ -1007,8 +1329,8 @@ function lastCard() {
   head.append(h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, what),
     h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: last.log || '' }, sub),
     failed ? h('div', { class: 'note', id: 'last-failed', style: 'color:var(--bad)' }, failed) : null),
-    h('button', { class: 'ghost small', id: 'last-output', onclick: () => go('diagnostics') }, 'Output'),
-    h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log'));
+    h('button', { class: 'ghost small', id: 'last-output', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Output'),
+    h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Open log'));
   box.append(head);
   if (last.report && !last.stoppedIn && !/(^|;)\s*HLE_UI=classic\b/i.test(S.More || '')) {
     box.append(reportView(last.report));
@@ -1019,42 +1341,68 @@ function lastCard() {
   return box;
 }
 
-// How the last game went (launcher/src/report.rs): the switches it ran with and its numbers, in
-// place of the log's last lines. HLE_UI=classic in the extra settings shows the lines as before.
+// How the last game went (launcher/src/report.rs): a line of the frame rate over the game with its
+// average dashed, four numbers, and under a click the full account (switches, Lab, errors, why a
+// number is missing). HLE_UI=classic in the extra settings shows the log's lines as before.
+let reportOpen = false;
 function reportView(r) {
-  // Each figure comes as text: a number (perhaps with where it came from in brackets), or why the
-  // log does not have it. A number shows in its box; the rest goes under the boxes, said in full.
-  const said = [];
-  const stat = (label, text, bad, raw) => {
-    text = String(text == null ? '' : text);
-    const m = raw ? [text, text] : text.match(/^([\d.]+(?: s| fps| ms \/ [\d.]+ ms)?)\s*(?:\((.*)\))?$/);
-    if (!m) said.push(label + ': ' + text);
-    else if (m[2]) said.push(label + ': ' + m[2]);
-    const value = m ? m[1] : 'see below';
-    return h('div', { class: 'rstat', title: text },
-      h('div', { class: 'note' }, label), h('div', { class: 'rval', style: bad ? 'color:var(--bad)' : null }, value));
-  };
+  const n = t => { const m = String(t == null ? '' : t).match(/^([\d.]+)/); return m ? parseFloat(m[1]) : null; };
+  const avg = n(r.fps), low = n(r.low), menu = n(r.menu);
+  const longest = r.longest != null ? Number(r.longest) : null;
+  const series = Array.isArray(r.series) ? r.series.map(Number).filter(v => isFinite(v) && v > 0) : [];
   const box = h('div', { class: 'report' });
-  box.append(h('div', { style: 'font-size:13px;font-weight:600' }, 'How the game went'));
-  box.append(h('div', { class: 'rstats' },
-    stat('To the menu', r.menu),
-    stat('Average', r.fps),
-    stat('Lowest 5 s', r.low),
-    stat('Worst stutter', r.stutter),
-    stat('Errors', String(r.errors || 0) + (r.broke ? ` · ${r.broke} broke` : ''), r.broke > 0, true)));
-  if (said.length) box.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
-  const sw = Array.isArray(r.switches) ? r.switches : [];
-  box.append(h('div', { class: 'note' }, sw.length ? 'Switches on:' : 'No extra switches: the preset and this page only.'));
-  if (sw.length) box.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(s => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, s))));
-  const labOn = Array.isArray(r.lab) ? r.lab : [];
-  if (labOn.length) {
-    box.append(h('div', { class: 'note' }, 'Lab settings changed:'));
-    box.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...labOn.map(s => h('span', { class: 'chip selectable', style: 'font-family:var(--mono);cursor:pointer', onclick: () => go('lab') }, s))));
+  const tile = (value, unit, label, color) => h('div', { class: 'rtile' },
+    h('div', { class: 'rnum', style: color ? 'color:' + color : null }, value == null ? '–' : String(Math.round(value)), value == null ? null : h('small', null, unit)),
+    h('div', { class: 'rlab' }, label));
+  box.append(h('div', { class: 'rtiles' },
+    tile(avg, ' fps', 'Average'),
+    tile(low, ' fps', 'Lowest 5 s', low != null && avg != null && low < avg * 0.6 ? 'var(--warn)' : null),
+    tile(longest, ' ms', 'Longest frame', longest != null && longest > 100 ? 'var(--warn)' : null),
+    tile(menu, ' s', 'To the menu')));
+  if (series.length > 1) box.append(fpsLine(series, avg));
+  const errs = (r.errors || 0) + (r.broke || 0);
+  const more = h('button', { class: 'ghost small', id: 'report-more', 'aria-expanded': String(reportOpen), onclick: () => { reportOpen = !reportOpen; render(); } },
+    reportOpen ? 'Less' : 'Full report');
+  box.append(h('div', { style: 'display:flex;align-items:center;gap:8px' },
+    h('span', { class: 'note', style: 'flex:1;min-width:0;color:' + (r.broke ? 'var(--bad)' : errs ? 'var(--warn)' : 'var(--mute)') },
+      r.broke ? (r.broke === 1 ? '1 line says the game broke' : `${r.broke} lines say the game broke`) : r.errors ? (r.errors === 1 ? '1 error in the log' : `${r.errors} errors in the log`) : 'No errors in the log'),
+    more));
+  if (reportOpen) {
+    const said = [['To the menu', r.menu], ['Average', r.fps], ['Lowest 5 s', r.low], ['Stutters', r.stutter]]
+      .filter(([, t]) => n(t) == null || /\(/.test(String(t))).map(([l, t]) => l + ': ' + t);
+    const full = h('div', { class: 'rfull' });
+    if (said.length) full.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
+    full.append(h('div', { class: 'note' }, 'Stutters (worst 99th percentile / longest frame): ' + (r.stutter || '–')));
+    const sw = Array.isArray(r.switches) ? r.switches : [];
+    full.append(h('div', { class: 'note' }, sw.length ? 'Switches on:' : 'No extra switches: the preset and this page only.'));
+    if (sw.length) full.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, x))));
+    const labOn = Array.isArray(r.lab) ? r.lab : [];
+    if (labOn.length) {
+      full.append(h('div', { class: 'note' }, 'Lab settings changed:'));
+      full.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...labOn.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono);cursor:pointer', onclick: () => go('lab') }, x))));
+    }
+    full.append(h('div', { style: 'display:flex;gap:8px' },
+      h('button', { class: 'ghost small', onclick: () => post('open\nreport') }, 'Open report'),
+      h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Open log')));
+    box.append(full);
   }
-  box.append(h('div', { style: 'display:flex;gap:8px' },
-    h('button', { class: 'ghost small', onclick: () => post('open\nreport') }, 'Open report'),
-    h('button', { class: 'ghost small', onclick: () => post('open\nlog') }, 'Open log')));
   return box;
+}
+
+// The frame rate over the game as a line (one point a five-second stretch), the average dashed, the
+// lowest point marked; a click opens the full report.
+function fpsLine(v, avg) {
+  const W = 400, H = 90, top = Math.max(...v, avg || 0) * 1.1, lowAt = v.indexOf(Math.min(...v));
+  const x = i => (i / (v.length - 1)) * (W - 8) + 4, y = f => H - 6 - (f / top) * (H - 14);
+  const pts = v.map((f, i) => x(i).toFixed(1) + ',' + y(f).toFixed(1)).join(' ');
+  const svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="fpsline" role="img" aria-label="${tr('Frame rate over the game')}">`
+    + (avg ? `<line x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}" stroke="#4ADE80" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : '')
+    + `<polyline points="${pts}" fill="none" stroke="#FF6B2C" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`
+    + `<circle cx="${x(lowAt).toFixed(1)}" cy="${y(v[lowAt]).toFixed(1)}" r="3.5" fill="#FFB547"/></svg>`;
+  const wrap = h('button', { class: 'fpswrap', title: tr('Frame rate over the game: the dashed line is the average, the dot the lowest stretch.'),
+    onclick: () => { reportOpen = !reportOpen; render(); } });
+  wrap.innerHTML = svg;
+  return wrap;
 }
 
 // A log's text without its colour codes.
@@ -1127,7 +1475,8 @@ function bottom() {
       : waiting ? 'Looking at this PC and the choices first (a few seconds).'
       : got ? got.text
       : factsError && !facts ? 'The choices could not be checked; Start still checks them itself.'
-      : 'The game opens in its own window. The first time it waits at its menu while its shaders are prepared. In game: F10 menu, F9 performance overlay, Alt+Enter fullscreen or window.';
+      : h('div', { class: 'keys' }, h('span', null, h('kbd', null, 'F10'), tr('Menu')), h('span', null, h('kbd', null, 'F9'), tr('Performance')),
+        h('span', null, h('kbd', null, 'Alt+Enter'), tr('Window')));
     if (got && !noRepo && !blocked && !waiting) hintColor = LEVEL[got.level] || null;
     const off = !!(noRepo || blocked || waiting || busy || startPending);
     btn = h('button', { class: 'start', id: 'start', disabled: off, 'aria-label': 'Start', onclick: startClick },
@@ -1364,14 +1713,13 @@ function renderUpdates() {
       h('button', { class: 'ghost', id: 'update-check', disabled: updChecking || busy, onclick: checkUpdates }, updChecking ? 'Checking…' : 'Check again'),
       blockedBy && updateAvailable() ? h('span', { class: 'say', style: 'color:var(--warn)' }, blockedBy) : null),
     progressPane(),
-    h('div', { class: 'note' }, 'Update downloads the new version with Git (no account), builds the engine and this launcher with Rust (a few minutes; '
-      + 'longer the first time) and restarts this window. Your choices, saves and caches are not touched. If any step fails, the version you have now stays.'));
+    h('div', { class: 'note' }, 'Update gets the new version, builds it and restarts this window. Your choices, saves and caches stay; if a step fails, this version stays.'));
   const needs = u && Array.isArray(u.needs) ? u.needs : [];
   const right = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'What updating needs'),
     h('div', { class: 'note' }, u && u.mode === 'release'
-      ? 'Nothing to install: this copy is a ready-made one, so updates come already built (no Git, no Rust). Only the internet.'
-      : 'This copy was made from the source, so the update builds it on this PC and needs the same tools as a first build (README.md, Build).'),
+      ? 'Only the internet: this ready-made copy gets updates already built.'
+      : 'This copy is built from the source: an update needs the same tools as a first build (README.md, Build).'),
     needs.length ? needs.map(n => h('div', { class: 'check' }, h('span', { class: 'dot', style: 'background:' + (n.ok ? 'var(--ok)' : 'var(--bad)') }),
       h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-weight:600;color:var(--text)' }, n.name),
         h('div', { class: 'note selectable', style: 'overflow-wrap:anywhere' }, n.ok ? n.text : n.fix))))
@@ -1381,8 +1729,8 @@ function renderUpdates() {
     h('div', { style: 'display:flex;align-items:center;gap:14px' },
       h('div', { style: 'flex:1;display:flex;flex-direction:column;gap:4px' },
         h('h2', { class: 'disp' }, 'Uninstall'),
-        h('div', { class: 'note' }, 'Removes this copy (' + (init.repo || '') + '), its desktop shortcut and its entry in Windows\' installed apps. '
-          + 'Your saves, settings, caches and save backups stay in %LOCALAPPDATA%\\hle, and the game is not touched. Also in Windows: Settings, Apps, Installed apps.')),
+        h('div', { class: 'note' }, 'Removes this copy (' + (init.repo || '') + '), its shortcut and its entry in Windows\' installed apps. '
+          + 'Saves, settings and caches stay in %LOCALAPPDATA%\\hle; the game is not touched.')),
       h('button', { class: 'ghost', id: 'uninstall', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null,
         onclick: () => ask('Uninstall hle-d3d12-amd? This window closes, the copy\'s folder and shortcut are removed; your saves and settings are kept.',
           'Uninstall', 'Not now', () => post('uninstall')) }, 'Uninstall…'))) : null;
@@ -1423,15 +1771,15 @@ function renderSetup() {
     h('div', { class: 'herotext' },
       h('div', { class: 'eyebrow', style: 'color:var(--accent)' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), 'SETUP'),
       h('h1', { class: 'disp' }, s.installed ? 'Already installed' : 'Install hle-d3d12-amd'),
-      h('div', { class: 'pcline' }, 'No Git, no Rust, no administrator rights: a ready-made copy, checked before it is installed.')));
+      h('div', { class: 'pcline' }, 'A ready-made copy, checked before it is installed. No administrator rights needed.')));
   const what = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'What it does'),
     h('ol', { style: 'margin:0;padding-left:20px;font-size:13px;line-height:20px;color:var(--soft)' },
-      h('li', null, 'Reads the newest release of github.com/LibsMQG/hle-d3d12-amd (the source of everything in it is there).'),
-      h('li', null, 'Downloads its zip and checks its size and SHA-256 against the ones the release publishes; a zip that differs is thrown away.'),
-      h('li', null, 'Unpacks it into the folder shown below (Change folder… picks another one). Nothing else on this PC is changed.'),
-      h('li', null, 'Makes the desktop shortcut and opens the launcher, which finds the game (or lets you pick its folder) and gets what a start needs by itself: the Agility SDK, AMD\'s FSR files, the Visual C++ runtime.')),
-    h('div', { class: 'note' }, 'Later updates come the same way, from the launcher: checked, and the version you had kept if anything fails.'));
+      h('li', null, 'Reads the newest release of github.com/LibsMQG/hle-d3d12-amd (its source is there too).'),
+      h('li', null, 'Downloads its zip and checks size and SHA-256 against the release; a zip that differs is thrown away.'),
+      h('li', null, 'Unpacks it into the folder below. Nothing else on this PC changes.'),
+      h('li', null, 'Makes the desktop shortcut and opens the launcher, which finds the game and gets the rest by itself.')),
+    h('div', { class: 'note' }, 'Updates come the same way, from the launcher.'));
   const proof = h('div', { class: 'card pane' },
     h('h2', { class: 'disp' }, 'Check it yourself'),
     h('div', { class: 'facts' },
@@ -1440,8 +1788,8 @@ function renderSetup() {
       fact('Zip SHA-256', f ? f.sha256 : '-'),
       fact('This program', f ? f.self : '-'),
       fact('Its SHA-256', f ? f.selfSha256 : '-')),
-    h('div', { class: 'note' }, 'Compare the two SHA-256 with the ones on the release page (SHA256SUMS.txt). In PowerShell: Get-FileHash <file>. '
-      + 'The program is not signed with a paid certificate, so Windows may say the publisher is unknown.'),
+    h('div', { class: 'note' }, 'Compare both SHA-256 with SHA256SUMS.txt on the release page (PowerShell: Get-FileHash <file>). '
+      + 'The program has no paid signature, so Windows may say the publisher is unknown.'),
     setupError || (f && !f.ok) ? h('div', { class: 'say', style: 'color:var(--bad)' }, setupError || f.text) : null);
   const action = s.installed
     ? h('button', { class: 'primary', id: 'setup-open', onclick: () => post('setupOpen') }, 'Open the launcher')
@@ -1470,38 +1818,44 @@ function renderTab(p) {
   if (p === 'updates') return tabFrame(p, null, renderUpdates(), false);
   if (p === 'lab') return tabFrame(p, labReset(), renderLab(), true);
   if (p === 'saves') {
-    const body = renderSaves();
-    body.append(h('section', null, h('h2', { class: 'lbl' }, 'Before each start'), h('div', { class: 'card' }, row('AutoBackup', false))));
-    return tabFrame(p, null, body, false);
+    return tabFrame(p, null, renderSaves(), false);
   }
   const t = TABS[p];
   const q = query.trim().toLowerCase();
-  const groups = [];
+  const groups = [], names = [], counts = [];
+  const changedHere = changedOn(p);
   for (const [gname, keys] of t.groups) {
     const rows = [];
+    let sub = null;
     for (const k of keys) {
+      if (k.startsWith('§')) { sub = k.slice(1); continue; }
       // Shader preparation is a choice only when there is more than one way.
       if (k === 'WarmPreset' && Object.keys(SPEC.warmPresets).length < 2) continue;
       if (!rowShown(k)) continue;
       if (q && !matches(k, q)) continue;
+      if (sub) { rows.push(h('div', { class: 'sublbl' }, sub)); sub = null; }
       rows.push(row(k, false));
     }
-    if (rows.length) groups.push(h('section', null, h('h2', { class: 'lbl' }, gname), h('div', { class: 'card' }, rows)));
+    if (rows.length) {
+      const n = keys.filter(k => changedHere.includes(k)).length;
+      groups.push(secBox(p, gname, h('div', { class: 'card' }, rows), n));
+      names.push(gname); counts.push(n);
+    }
   }
   if (p === 'system') {
-    if (!q || CACHE_WORDS.includes(q)) groups.push(cachesSection());
-    if (!q || 'memory page file commit ram'.includes(q)) groups.push(h('section', null, h('h2', { class: 'lbl' }, 'Memory'), renderMemory()));
+    if (!q || CACHE_WORDS.includes(q)) { groups.push(secBox(p, 'Caches', cachesSection().lastChild, 0)); names.push('Caches'); counts.push(0); }
+    if (!q || 'memory page file commit ram'.includes(q)) { groups.push(secBox(p, 'Memory', renderMemory(), 0)); names.push('Memory'); counts.push(0); }
   }
+  const nav = secNav(p, names, counts);
+  if (nav) groups.unshift(nav);
   if (!groups.length) groups.push(h('div', { class: 'note none' }, q ? 'No setting on this tab matches that.' : 'Nothing here.'));
   const scroll = h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups);
-  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !changedOn(p).length, title: 'Every choice of this tab back to the recommended one',
-    onclick: () => ask(`Put every choice of ${t.title} back to the recommended one?`, 'Reset', 'Not now', () => { for (const k of changedOn(p)) S[k] = offered(k)[0][0]; planWanted = true; changed(); }) },
-    'Reset to recommended') : null;
+  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !changedOn(p).length, title: 'Every choice of this tab back to its default',
+    onclick: () => ask(`Put every choice of ${t.title} back to its default?`, 'Reset', 'Not now', () => { for (const k of changedOn(p)) S[k] = offered(k)[0][0]; planWanted = true; changed(); }) },
+    'Reset to defaults') : null;
   if (p === 'diagnostics') {
-    // The start's output on top, live; the rest under it.
-    const outView = renderOutput();
-    outView.style.flex = '0 0 46%';
-    return tabFrame(p, reset, h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' }, outView, scroll), true);
+    // The settings on top; the start's output in a panel at the bottom, open when you want it.
+    return tabFrame(p, reset, h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' }, scroll, renderOutput()), true);
   }
   return tabFrame(p, reset, scroll, true);
 }
@@ -1520,14 +1874,61 @@ function tabFrame(p, extra, body, search) {
     body);
 }
 
+// Each section of a tab: its icon and what is in it, in a few words.
+const SEC = {
+  Display: ['display', 'Resolution, window and HDR.'], Upscaling: ['graphics', 'AMD FSR: more fps from a smaller picture.'],
+  'Frame rate': ['gauge', 'How fast, and how smooth.'], Quality: ['tuning', "World detail, textures, brightness and the game's picture settings."],
+  'Overlay and HUD': ['display', 'The F9 counter and the radar.'], Controls: ['game', 'Controller, mouse, driving and the PlayStation pad.'],
+  Language: ['language', 'The game, the F10 menu and this window.'], Start: ['play', 'What happens when the game opens.'],
+  'This PC': ['engine', 'What the launcher found.'], Performance: ['tuning', 'Settings measured for speed.'],
+  'Shaders and caches': ['loading', "Shader preparation and the driver's cache."], 'Engine copy': ['engine', 'Which build starts.'],
+  Caches: ['files', 'What the game keeps between starts.'], Memory: ['memory', 'RAM and the page file.'],
+  Logs: ['log', 'What a start writes down.'], Paths: ['files', 'Where the game and its files are.'],
+  'The start': ['play', 'The start line and extra settings.'], 'This launcher': ['home', 'Shortcut and icon.'],
+  Shadows: ['tuning', 'Sun, local and ray-traced shadows.'], 'Textures and distance': ['display', 'How far detail reaches.'],
+  'Water and air': ['loading', 'Water, fog and particles.'], 'Send a test': ['log', 'The log pack for the developers.'],
+  'Try something new': ['lab', 'New fixes, off in the release.'], 'Turn a fix off': ['tuning', 'Release fixes, to rule one out.'],
+  'Logs and crash report': ['log', 'Extra logs for a report.'],
+  'Other folders with saves': ['files', 'Saves found elsewhere on this PC.'], Backups: ['save', 'Copies of your saves, newest first.'],
+};
+let shut = new Set();
+try { shut = new Set(JSON.parse(localStorage.getItem('hle-shut') || '[]')); } catch (e) { shut = new Set(); }
+function toggleShut(id) {
+  if (shut.has(id)) shut.delete(id); else shut.add(id);
+  try { localStorage.setItem('hle-shut', JSON.stringify([...shut])); } catch (e) { /* kept for this window only */ }
+  render();
+}
+function chevIcon() { const c = icon('chev'); c.classList.add('chev'); return c; }
+// A section with a head you can click to close and open it; while searching every section is open.
+function secBox(p, name, body, count) {
+  const id = p + ':' + name;
+  const [ic, desc] = SEC[name] || ['tuning', ''];
+  const closed = shut.has(id) && !query.trim();
+  return h('section', { class: 'sec' + (closed ? ' shut' : ''), id: 'sec-' + id.replace(/[^a-z0-9]+/gi, '-') },
+    h('button', { class: 'sechead', 'aria-expanded': String(!closed), onclick: () => toggleShut(id) },
+      icon(ic), h('span', { class: 'secname' }, tr(name)), desc ? h('span', { class: 'secdesc' }, desc) : null,
+      count ? h('span', { class: 'tag changed' }, count + ' changed') : null, chevIcon()),
+    body);
+}
+// The row of section names at the top of a tab: a click opens that section and goes to it.
+function secNav(p, names, counts) {
+  if (names.length < 3 || query.trim()) return null;
+  return h('div', { class: 'secnav' }, names.map((n, i) => h('button', {
+    onclick: () => {
+      const id = p + ':' + n;
+      if (shut.has(id)) toggleShut(id);
+      const el = document.getElementById('sec-' + id.replace(/[^a-z0-9]+/gi, '-'));
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } }, tr(n), counts[i] ? h('span', { class: 'n' }, counts[i]) : null)));
+}
+
 // On a tab, while a start runs: what changes count from, and the way to its output and to Stop.
 function runBanner() {
   if (!run) return null;
   const text = run.preload ? 'Preload now is running: the caches are made without starting the title.'
-    : run.cachesDone ? 'The title is running: what you change here counts from the next start.'
-      : 'A start is under way: what you change here counts from the next start.';
+    : 'Game running: changes apply next start.';
   return h('div', { class: 'banner' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), h('span', { style: 'flex:1;min-width:0' }, text),
-    page !== 'diagnostics' ? h('button', { class: 'ghost small', onclick: () => go('diagnostics') }, 'Output') : null,
+    page !== 'diagnostics' ? h('button', { class: 'ghost small', onclick: () => { outOpen = true; go('diagnostics'); } }, 'Output') : null,
     h('button', { class: 'ghost small', onclick: () => go('home') }, 'Home'));
 }
 
@@ -1562,13 +1963,24 @@ function what(k, advanced, extraNote) {
   const handSet = has(SPEC.tuning, k) && S[k] !== SPEC.options[k][0][0];
   return h('div', { class: 'what' },
     h('div', { class: 'name' }, nameOf(k), advanced ? h('span', { class: 'tag' }, 'Expert') : null,
+      WIDE_ONLY.includes(k) ? h('span', { class: 'tag f10' }, 'Ultrawide') : null,
+      has(F10_ROWS, k) ? h('span', { class: 'tag f10', title: F10_WORDS[F10_ROWS[k]] }, 'F10') : null,
       handSet ? h('span', { class: 'tag changed' }, 'Set by hand') : null),
     note || longer ? h('div', { class: 'note' }, note,
       longer ? h('button', { class: 'more', id: 'more-' + k, 'aria-expanded': String(isOpen),
         onclick: () => { if (isOpen) opened.delete(k); else opened.add(k); render(); } }, isOpen ? 'Less' : 'More') : null) : null,
     isOpen && longer ? h('div', { class: 'full selectable' }, help) : null,
     defaultLine(k),
+    k === 'Hdr' && S.Hdr === 'on' && init && init.pc && init.pc.hdr === false
+      ? h('div', { class: 'note', style: 'margin-top:4px;color:var(--warn)' }, 'Windows has HDR off on this screen: the game runs in SDR until you turn it on in Windows display settings.') : null,
+    k === 'Cores' ? coresNote() : null,
     extraNote || null);
+}
+
+// The Cores row: a short note under Fastest cores.
+function coresNote() {
+  if (S.Cores !== 'fast') return null;
+  return h('div', { class: 'note', style: 'margin-top:4px;color:var(--soft)' }, 'Recommended for X3D and similar processors.');
 }
 
 // Under a choice set away from its default: what the default is, and a way back to it.
@@ -1577,7 +1989,7 @@ function defaultLine(k) {
   const opts = offered(k);
   const first = opts[0];
   if (!first || S[k] === first[0]) return null;
-  return h('div', { class: 'note', style: 'margin-top:4px' }, 'Default: ' + tr(optLabel(k, first)) + ' ',
+  return h('div', { class: 'note', style: 'margin-top:4px' }, 'Default: ' + optLabel(k, first, true) + ' ',
     h('button', { class: 'more', id: 'reset-' + k, onclick: () => setChoice(k, first[0]) }, 'Reset'));
 }
 
@@ -1593,7 +2005,7 @@ function row(k, advanced) {
   if (k === 'WarmPreset') return warmRow(advanced);
   if (SPEC.texts.includes(k)) return textRow(k, advanced);
   if (k.startsWith('#')) return factRow(k);
-  const opts = offered(k);
+  const opts = shownOptions(k);
   const labels = opts.map(o => optLabel(k, o));
   const total = labels.reduce((n, l) => n + l.length, 0);
   let ctl;
@@ -1666,12 +2078,12 @@ function picFactRow(key) {
   if (!pic || !r) return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'note' }, pic && pic.why ? pic.why : 'Reading the game’s settings file…')));
   const now = (pic.values && pic.values[key]) || 'default';
   const ctl = h('select', { id: 'pic-' + key, 'aria-label': r.label, disabled: !!pic.running, onchange: e => picSet(key, e.target.value) },
-    h('option', { value: 'default', selected: now === 'default' }, "Game's own"),
-    r.values.map(v => h('option', { value: v, selected: now === v }, v)));
+    ownOptions(pic, key, r.values, now));
   return h('div', { class: 'row' },
-    h('div', { class: 'what' }, h('div', { class: 'name' }, r.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
+    h('div', { class: 'what' }, h('div', { class: 'name' }, r.label, h('span', { class: 'tag f10', title: 'Changed in game, it rebuilds shaders' }, 'Shader rebuild'),
+      now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
       h('div', { class: 'note' }, r.about),
-      h('div', { class: 'note' }, 'Changing it in game rebuilds shaders: the picture pauses a few seconds. Set here, it is ready at Start; the F10 menu has it too, and the last change counts.'),
+      h('div', { class: 'note' }, 'Changed in game (F10), it rebuilds shaders: a pause of a few seconds. Set here, it is ready at Start; the last change counts.'),
       pic.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change it in the F10 menu; it shows here at once. Here it changes with the game closed.') : null,
       key === picLast && pic.said ? h('div', { class: 'say', style: 'margin-top:5px;color:' + (pic.said.level === 'bad' ? 'var(--bad)' : 'var(--ok)') }, pic.said.text) : null),
     h('div', { class: 'ctl' }, ctl));
@@ -1890,20 +2302,25 @@ function dateText(secs) {
 // it, and its slot. The newest autosave and the newest save made by hand stand out ("Latest").
 function saveRows(list, few) {
   if (!list.length) return h('div', { class: 'note' }, 'No saves here yet.');
-  const l = latest(list);
-  const shown = few ? list.filter(s => s === l.auto || s === l.hand) : list;
-  return h('div', { style: 'display:flex;flex-direction:column;gap:4px' }, shown.map(s => {
-    const top = s === l.auto || s === l.hand;
-    return h('div', { style: 'display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:10px;'
-        + (top ? 'background:rgba(255,107,44,.09);box-shadow:inset 3px 0 0 var(--accent)' : 'background:rgba(255,255,255,0.035)') },
-      icon('save', 'width:18px;height:18px;flex:none;' + (top ? 'color:var(--accent)' : 'opacity:.55')),
-      h('div', { style: 'flex:1;min-width:0;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap' },
-        h('span', { style: 'font-size:15px;font-weight:600;color:var(--text)' }, saveName(s)),
-        h('span', { style: 'font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap' }, dateText(s.when))),
-      h('span', { style: 'flex:none;font-size:11px;padding:3px 9px;border-radius:999px;white-space:nowrap;' + (top ? 'background:var(--accent);color:#111;font-weight:700'
-        : s.auto ? 'background:rgba(255,122,48,.15);color:var(--accent)' : 'background:rgba(255,255,255,.07);color:var(--mute2)') },
-        top ? (s.auto ? 'Latest autosave' : 'Latest save · ' + slotText(s)) : slotText(s)));
+  // Newest first, whatever its kind; the newest stands out, each says AUTOSAVE or SLOT N.
+  const sorted = list.slice().sort((x, y) => (y.when || 0) - (x.when || 0));
+  const shown = few ? sorted.slice(0, 2) : sorted;
+  return h('div', { style: 'display:flex;flex-direction:column;gap:4px' }, shown.map((sv, i) => {
+    const top = i === 0;
+    return h('div', { class: 'saverow' + (top ? ' top' : '') },
+      icon('save', 'width:' + (top ? 20 : 16) + 'px;height:' + (top ? 20 : 16) + 'px;flex:none;' + (top ? 'color:var(--accent)' : 'opacity:.55')),
+      h('div', { style: 'flex:1;min-width:0;display:flex;flex-direction:column;gap:1px' },
+        h('span', { class: 'savename' }, saveName(sv)),
+        h('span', { class: 'savedate' }, dateText(sv.when) + (top ? ' · ' + tr('newest') : ''))),
+      saveTag(sv));
   }));
+}
+
+// The newest save of a list (any kind), and when a backup folder was made (from its name).
+function newestSave(list) { return (list || []).reduce((a, x) => (!a || x.when > a.when ? x : a), null); }
+function backupWhen(o, sv) {
+  const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(o.data).slice((sv.backups || '').length));
+  return m ? { text: `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]} · ${m[4]}:${m[5]}`, key: m.slice(1).join('') } : { text: folderName(o.data, sv), key: '' };
 }
 
 // The Lab: the game's untested settings, written into its own settings.ini by the exe (lab.rs).
@@ -1914,7 +2331,7 @@ function labSet(k, v) { post('labSet\n' + k + '\n' + v); }
 function labReset() {
   const games = lab ? labChanged().length : 0;
   const n = games + engineChanged().length;
-  return h('button', { class: 'ghost small', id: 'reset-lab', disabled: !n || !!run || (games && lab && lab.running), title: "Every Lab setting back to the game's own, every engine test back to the release's default",
+  return h('button', { class: 'ghost small', id: 'reset-lab', disabled: !n || !!run || (games && lab && lab.running), title: "Every Lab setting back to the game's own, every engine test back to the release's",
     onclick: () => ask(`Put the ${n} changed Lab settings back to their defaults?`, 'Reset', 'Not now', () => {
       if (S.LabEngine) { S.LabEngine = ''; changed(); }
       if (lab && !lab.running) for (const s of labChanged()) labSet(s.key, 'default');
@@ -1950,24 +2367,28 @@ function engineInMore(k) {
   const m = enginePairs(S.More);
   return has(m, k) ? m[k] : null;
 }
-function renderEngineTests(q) {
-  const list = (ENGINE || []).filter(e => !q || (e.label + ' ' + e.key + ' ' + e.about).toLowerCase().includes(q));
+function renderEngineTests(q, onlyChanged) {
+  const list = (ENGINE || []).filter(e => (!q || (e.label + ' ' + e.key + ' ' + e.about).toLowerCase().includes(q)) && (!onlyChanged || engineValue(e.key)));
   if (!list.length) return null;
   const row = e => {
     const now = engineValue(e.key);
     const more = engineInMore(e.key);
+    const open = opened.has('lab-engine-' + e.key);
     const ctl = h('select', { id: 'lab-engine-' + e.key, 'aria-label': e.label, disabled: !!run, onchange: ev => engineSet(e.key, ev.target.value) },
-      h('option', { value: '', selected: !now }, 'Release default'),
+      h('option', { value: '', selected: !now }, tr(e.release || 'Release') + ' (' + tr('release') + ')'),
       e.values.map((v, i) => h('option', { value: v, selected: now === v }, e.labels[i] || v)));
+    const details = [
+      h('div', { class: 'note' }, h('b', null, 'What to look for in game:'), ' ', e.look),
+      e.cost ? h('div', { class: 'note', style: 'color:var(--warn)' }, e.cost) : null,
+      e.tried ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', e.tried) : null,
+      h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))];
     return h('div', { class: 'row' },
       h('div', { class: 'what' },
         h('div', { class: 'name' }, e.label, now ? h('span', { class: 'tag changed' }, 'Changed') : null),
-        h('div', { class: 'note' }, e.about),
-        h('div', { class: 'note' }, h('b', null, 'What to look for in game:'), ' ', e.look),
-        e.cost ? h('div', { class: 'note', style: 'color:var(--warn)' }, e.cost) : null,
-        e.tried ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', e.tried) : null,
-        more != null ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The extra settings (Diagnostics, More) have ' + e.key + '=' + more + ': that one counts, not this choice.') : null,
-        h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))),
+        h('div', { class: 'note' }, e.about, ' ', h('button', { class: 'more', id: 'more-lab-engine-' + e.key, 'aria-expanded': String(open),
+          onclick: () => { if (open) opened.delete('lab-engine-' + e.key); else opened.add('lab-engine-' + e.key); render(); } }, open ? 'Less' : 'More')),
+        open ? details : null,
+        more != null ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The extra settings (Diagnostics, More) have ' + e.key + '=' + more + ': that one counts, not this choice.') : null),
       h('div', { class: 'ctl' }, ctl));
   };
   // Grouped as the list has them (ui/engine-tests.json "group"): try a new part, turn a fix off, logs.
@@ -1976,32 +2397,51 @@ function renderEngineTests(q) {
     const g = groups.find(x => x.name === (e.group || ''));
     if (g) g.items.push(e); else groups.push({ name: e.group || '', items: [e] });
   }
-  const rows = groups.map(g => [g.name ? h('div', { class: 'lbl', style: 'margin:10px 0 4px' }, g.name) : null, h('div', { class: 'card' }, g.items.map(row))]);
-  return h('section', null, h('h2', { class: 'lbl' }, 'Engine tests'),
-    h('div', { class: 'note', style: 'margin:0 0 8px' }, "Engine switches for a test, chosen here instead of typed in More. Each one starts at the release's default; set one, Start, play where it should show, close: Home's report lists it. If the extra settings (More) name the same switch, More wins. Changed with the game closed."),
+  const rows = groups.map(g => g.name
+    ? secBox('lab', g.name, h('div', { class: 'card' }, g.items.map(row)), g.items.filter(e => engineValue(e.key) !== '').length)
+    : h('div', { class: 'card' }, g.items.map(row)));
+  return h('div', { style: 'display:flex;flex-direction:column;gap:18px' },
+    h('div', { class: 'note' }, 'Engine switches for a test, each as in the release until you set it. Extra settings (More) win for the same switch. Changed with the game closed.'),
     rows);
 }
+// The Lab's view: which part (engine tests or the game's settings), which group, only the changed.
+let labPart = 'engine';
+let labGroup = '';
+let labOnlyChanged = false;
+
 function renderLab() {
   if (!labAsked) { labAsked = true; post('labGet'); }
   const q = query.trim().toLowerCase();
   const out = [];
-  const engine = renderEngineTests(q);
-  if (engine) out.push(engine);
-  const before = out.length;
+  const seg = (id, items, now, set) => h('div', { class: 'seg', role: 'radiogroup', id }, items.map(([v, label]) =>
+    h('button', { class: now === v ? 'on' : null, id: id + '-' + (v || 'all'), role: 'radio', 'aria-checked': String(now === v), onclick: () => { set(v); render(); } }, label)));
+  const nEngine = engineChanged().length, nGame = lab ? labChanged().length : 0;
+  const groupsAll = [...new Set((LAB || []).map(s => s.group))];
+  out.push(h('div', { class: 'labbar' },
+    seg('lab-part', [['engine', 'Engine tests' + (nEngine ? ` (${nEngine})` : '')], ['game', 'Game settings' + (nGame ? ` (${nGame})` : '')]], labPart, v => { labPart = v; }),
+    labPart === 'game' ? seg('lab-group', [['', 'All'], ...groupsAll.map(g => [g, g])], labGroup, v => { labGroup = v; }) : null,
+    h('button', { class: 'ghost small' + (labOnlyChanged ? ' on' : ''), id: 'lab-only-changed', role: 'switch', 'aria-checked': String(labOnlyChanged),
+      onclick: () => { labOnlyChanged = !labOnlyChanged; render(); } }, labOnlyChanged ? '✓ Only changed' : 'Only changed')));
+  if (labPart === 'engine') {
+    const engine = renderEngineTests(q, labOnlyChanged);
+    out.push(engine || h('div', { class: 'note none' }, labOnlyChanged ? 'No engine test changed.' : 'No engine test matches that.'));
+    out.push(h('section', null, h('h2', { class: 'lbl' }, 'Send a test'), h('div', { class: 'card' }, logPackRow())));
+    return h('div', { class: 'scroll', 'data-scroll': 'tab-lab' }, out);
+  }
   if (!lab) {
     out.push(h('div', { class: 'note none' }, 'Reading the game’s settings file…'));
   } else if (lab.why) {
     out.push(h('div', { class: 'note none' }, lab.why));
   } else {
-    const changed = labChanged();
-    out.push(h('div', { class: 'card', style: 'padding:12px 14px;display:flex;flex-direction:column;gap:6px' },
-      h('div', { style: 'font-size:13px;font-weight:600' }, changed.length ? `${changed.length} changed: they go with each game's report` : 'Nothing changed: every setting is the game’s own'),
-      h('div', { class: 'note' }, 'How to test one: change it, start, play a few minutes where it should show, close. Home then says how the game went, with these settings listed. Make the log pack (Game tab, Testing) then puts the report and the log in a zip on the Desktop: send it to us and we study it without asking you to test again.'),
-      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, "The game is running: the shadow rows are in its F10 menu (Shadows), and what you change there shows here at once; the others are in F10 only with the classic menu style. Here they change with the game closed, for its next start.") : null,
+    out.push(h('div', { class: 'card', style: 'padding:10px 14px;display:flex;flex-direction:column;gap:4px' },
+      h('div', { class: 'note' }, "The game's own settings, written into its settings file for the next start. Make the log pack (below) sends us the result."),
+      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change them in its F10 menu; they show here at once.') : null,
       lab.said ? h('div', { class: 'note', style: lab.said.level === 'bad' ? 'color:var(--bad)' : 'color:var(--ok)' }, lab.said.text) : null,
       h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, lab.file || '')));
     const groups = {};
     for (const s of LAB || []) {
+      if (labGroup && s.group !== labGroup) continue;
+      if (labOnlyChanged && labValue(s.key) === 'default') continue;
       if (q && !(s.label + ' ' + s.key + ' ' + s.about).toLowerCase().includes(q)) continue;
       (groups[s.group] = groups[s.group] || []).push(s);
     }
@@ -2009,25 +2449,25 @@ function renderLab() {
       const rows = list.map(s => {
         const now = labValue(s.key);
         const ctl = h('select', { id: 'lab-' + s.key, 'aria-label': s.label, disabled: !!lab.running, onchange: e => labSet(s.key, e.target.value) },
-          h('option', { value: 'default', selected: now === 'default' }, "Game's own"),
-          s.values.map(v => h('option', { value: v, selected: now === v }, v)));
+          ownOptions(lab, s.key, s.values, now));
+        const where = !s.live ? 'Applies from the next start.'
+          : F10_KEYS.includes(s.key) ? 'Also in the F10 menu (Shadows), at once; the last change counts.'
+            : 'Also in the classic F10 menu style; the last change counts.';
         return h('div', { class: 'row' },
           h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
-            h('div', { class: 'note' }, s.about + ' ' + (!s.live
-              ? 'Set here or in the F10 menu, it applies from the next start.'
-              : F10_KEYS.includes(s.key)
-                ? 'Set here, it is there at the next start; the F10 menu (Shadows) changes it in game at once, and the last change counts (here or there). Compare the same place with it on and off.'
-                : 'Set here, it is there at the next start; in game only the classic F10 menu style has it, and the last change counts (here or there).')),
+            h('div', { class: 'note' }, s.about + ' ' + where),
             TRIED && TRIED[s.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[s.key]) : null),
           h('div', { class: 'ctl' }, ctl));
       });
-      out.push(h('section', null, h('h2', { class: 'lbl' }, g), h('div', { class: 'card' }, rows)));
+      out.push(secBox('lab', g, h('div', { class: 'card' }, rows), list.filter(x => labValue(x.key) !== 'default').length));
     }
-    if (out.length === before + 1 && q && !engine) out.push(h('div', { class: 'note none' }, 'No Lab setting matches that.'));
+    if (!Object.keys(groups).length) out.push(h('div', { class: 'note none' }, labOnlyChanged ? 'No game setting changed.' : 'No Lab setting matches that.'));
   }
+  out.push(h('section', null, h('h2', { class: 'lbl' }, 'Send a test'), h('div', { class: 'card' }, logPackRow())));
   return h('div', { class: 'scroll', 'data-scroll': 'tab-lab' }, out);
 }
 
+let savesQuery = '';
 function renderSaves() {
   const sv = saves;
   if (!sv) return h('div', { class: 'scroll' }, h('div', { class: 'card pane' }, h('div', { class: 'note' }, savesAsked ? 'Looking for your saves…' : '')));
@@ -2037,7 +2477,7 @@ function renderSaves() {
   const mineName = folderName(m.data, sv);
   const mineIn = mineName.replace(/^This /, 'this ');  // in the middle of a sentence
   const useFolder = o => { S.DataDir = o.data; S.More = moreWithData(''); changed(); askSaves(); };
-  const copyIn = o => ask(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first, so nothing is lost.`, 'Copy them', 'Not now',
+  const copyIn = o => ask(`Copy the saves of "${folderName(o.data, sv)}" into "${mineName}"? What is there now is backed up first.`, 'Copy them', 'Not now',
     () => { savesBusy = true; render(); post(`savesCopy\n${o.data}\n${m.data}\n${o.title}`); });
   const count = n => `${n} save${n === 1 ? '' : 's'}`;
   // The last backup Back up now made, and Restore, which puts it back (what is there now is backed
@@ -2048,10 +2488,10 @@ function renderSaves() {
   const lastTop = last && last.saves.length ? last.saves[0] : null;
   const restore = () => ask(`Restore your last backup, made ${lastText}?`
       + (lastTop ? ` Its newest save is "${saveName(lastTop)}", ${dateText(lastTop.when)}.` : '')
-      + (m.saves.length ? ` The saves in "${mineName}" now are backed up first, so nothing is lost.` : ''),
+      + (m.saves.length ? ` The saves in "${mineName}" now are backed up first.` : ''),
     'Restore it', 'Not now', () => { savesBusy = true; render(); post(`savesRestore\n${last.data}\n${m.data}\n${last.title}`); });
   const restoreButton = () => h('button', { class: 'ghost', disabled: busy || !last, onclick: restore,
-    title: notWhile || (last ? `${folderName(last.data, sv)} · ${count(last.saves.length)}` : 'No backup yet: Back up now makes one.') }, 'Restore last backup');
+    title: notWhile || (last ? `${folderName(last.data, sv)} · ${count(last.saves.length)}` : 'No backup yet: Back up now makes one.') }, icon('undo', 'width:15px;height:15px'), ' ', 'Restore last backup');
   const lastLine = () => h('div', { class: 'note' }, last
     ? `Last backup: ${lastText} · ${count(last.saves.length)}` + (lastTop ? `, the newest "${saveName(lastTop)}" (${dateText(lastTop.when)})` : '')
     : 'No backup yet: Back up now makes one, and Restore last backup puts it back.');
@@ -2064,12 +2504,12 @@ function renderSaves() {
   const main = found
     ? h('div', { class: 'card pane', style: 'border-color:var(--accent)' },
       h('h2', { class: 'disp' }, 'Your saves'),
-      h('div', { class: 'say' }, `They are in another folder than the one the next start uses (${mineIn}, empty). One click and the game loads these:`),
+      h('div', { class: 'say' }, `They are not in the folder the next start uses (${mineIn}, empty). One click and the game loads these:`),
       where(`${folderName(found.data, sv)} · ${count(found.saves.length)}`, found.data),
       saveRows(found.saves),
       h('div', { class: 'btnrow' },
-        h('button', { class: 'primary', disabled: busy, title: notWhile, onclick: () => useFolder(found) }, 'Play with these saves'),
-        h('button', { class: 'ghost', disabled: busy, title: notWhile, onclick: () => copyIn(found) }, `Copy them into ${mineIn}`),
+        h('button', { class: 'primary', disabled: busy, title: notWhile, onclick: () => useFolder(found) }, 'Use these saves'),
+        h('button', { class: 'ghost', disabled: busy, title: notWhile, onclick: () => copyIn(found) }, 'Copy to my saves'),
         last ? restoreButton() : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
       last ? lastLine() : null)
@@ -2081,50 +2521,76 @@ function renderSaves() {
       m.saves.length ? saveRows(m.saves) : h('div', { class: 'say' }, 'No saves yet: the game makes them here the first time it saves.'),
       h('div', { class: 'btnrow' },
         h('button', { class: 'primary', disabled: busy || !m.saves.length, title: notWhile,
-          onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, savesBusy ? 'Working…' : 'Back up now'),
+          onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, icon('save', 'width:15px;height:15px'), ' ', savesBusy ? 'Working…' : 'Back up now'),
         restoreButton(),
-        h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, 'Open the folder'),
+        h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, icon('files', 'width:15px;height:15px'), ' ', 'Open the folder'),
         /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
           onclick: () => { S.DataDir = ''; S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
       lastLine());
   const said = sv.said ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[sv.said.level] || 'var(--soft)') }, sv.said.text) : null;
 
-  // 2. The other folders, newest first: closed they show their two latest saves, opened all of them.
-  const folder = o => {
-    const open = savesOpen.has(o.data);
-    const toggle = () => { if (open) savesOpen.delete(o.data); else savesOpen.add(o.data); render(); };
-    return h('div', { class: 'card', style: 'padding:12px 14px;display:flex;flex-direction:column;gap:8px' },
-      h('div', { title: o.data, style: 'display:flex;align-items:center;gap:10px;cursor:pointer', onclick: toggle },
-        icon(o.backup ? 'files' : 'save', 'width:16px;height:16px;opacity:.7;flex:none'),
-        h('span', { style: 'flex:1;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, folderName(o.data, sv)),
-        h('span', { style: 'font-size:12px;color:var(--mute2);flex:none' }, (open ? 'Hide' : `Show all ${count(o.saves.length)}`) + (open ? ' ▴' : ' ▾'))),
-      saveRows(o.saves, !open),
-      h('div', { class: 'btnrow' },
-        h('button', { class: 'ghost small', disabled: busy, title: notWhile,
-          onclick: () => ask(`Play with the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, 'Play with these', 'Not now', () => useFolder(o)) }, 'Play with these'),
-        h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile, onclick: () => copyIn(o) }, `Copy into ${mineIn}`),
-        h('button', { class: 'ghost small', title: o.data, onclick: () => post('savesOpen\n' + o.data) }, 'Open the folder')));
-  };
+  // 2. The other folders as one table, newest save first: a search, the first five, a row opens its saves.
   const rest = sv.others.filter(o => o !== found);
-  const games = rest.filter(o => !o.backup);
-  const backups = rest.filter(o => o.backup);
+  const games = rest.filter(o => !o.backup).sort((x, y) => ((newestSave(y.saves) || {}).when || 0) - ((newestSave(x.saves) || {}).when || 0));
+  const backups = rest.filter(o => o.backup).sort((x, y) => backupWhen(y, sv).key.localeCompare(backupWhen(x, sv).key));
+  const q = savesQuery.trim().toLowerCase();
+  const hit = o => !q || (folderName(o.data, sv) + ' ' + o.saves.map(saveName).join(' ')).toLowerCase().includes(q);
+  const listed = games.filter(hit);
   const FEW = 5;
-  const section = (title, list, none) => {
-    const all = savesAll.has(title) || list.length <= FEW + 1;
-    return h('section', null,
-      h('h2', { class: 'lbl' }, `${title}${list.length ? ' · ' + list.length : ''}`),
-      list.length ? h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, (all ? list : list.slice(0, FEW)).map(folder),
-        all ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start',
-          onclick: () => { savesAll.add(title); render(); } }, `Show ${list.length - FEW} more`)) : h('div', { class: 'note' }, none));
+  const all = savesAll.has('others') || !!q || listed.length <= FEW + 1;
+  const folderRow = o => {
+    const open = savesOpen.has(o.data);
+    const n = newestSave(o.saves);
+    const toggle = () => { if (open) savesOpen.delete(o.data); else savesOpen.add(o.data); render(); };
+    return h('div', { class: 'ftrow' + (open ? ' open' : '') },
+      h('div', { class: 'ftmain', title: o.data, onclick: toggle },
+        h('span', { class: 'ftname' }, folderName(o.data, sv)),
+        h('span', { class: 'ftsave' }, n ? saveName(n) : '-', ' ', n ? saveTag(n) : null),
+        h('span', { class: 'ftdate' }, n ? dateText(n.when) : '-'),
+        h('span', { class: 'ftn' }, count(o.saves.length), ' ', open ? '▴' : '▾')),
+      open ? h('div', { class: 'ftmore' }, saveRows(o.saves),
+        h('div', { class: 'btnrow' },
+          h('button', { class: 'ghost small', disabled: busy, title: notWhile,
+            onclick: () => ask(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, 'Use these saves', 'Not now', () => useFolder(o)) }, 'Use these saves'),
+          h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile, onclick: () => copyIn(o) }, 'Copy to my saves'),
+          h('button', { class: 'ghost small', title: o.data, onclick: () => post('savesOpen\n' + o.data) }, 'Open the folder'))) : null);
   };
+  const others = secBox('saves', 'Other folders with saves', h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+    games.length > 3 ? h('label', { class: 'search', style: 'align-self:flex-start;width:300px' }, icon('search', 'width:16px;height:16px'),
+      h('input', { id: 'saves-search', 'aria-label': 'Search the folders', placeholder: 'Search folders and saves', value: savesQuery, spellcheck: 'false',
+        oninput: e => { savesQuery = e.target.value; render(); } })) : null,
+    listed.length ? h('div', { class: 'card ftable' },
+      h('div', { class: 'fthead' }, h('span', null, 'Folder'), h('span', null, 'Newest save'), h('span', null, 'Date'), h('span', null, '')),
+      (all ? listed : listed.slice(0, FEW)).map(folderRow))
+      : h('div', { class: 'note' }, q ? 'No folder matches that.' : 'None found on this PC.'),
+    all ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('others'); render(); } }, `Show all ${listed.length}`)), 0);
+
+  // 3. Backups by date, newest first, each with its own Restore; the automatic backup's switch on top.
+  const restoreOne = o => {
+    const w = backupWhen(o, sv), n = newestSave(o.saves);
+    ask(`Restore the backup of ${w.text}?` + (n ? ` Its newest save is "${saveName(n)}", ${dateText(n.when)}.` : '')
+      + (m.saves.length ? ` The saves in "${mineName}" now are backed up first.` : ''),
+    'Restore it', 'Not now', () => { savesBusy = true; render(); post(`savesRestore\n${o.data}\n${m.data}\n${o.title}`); });
+  };
+  const allB = savesAll.has('backups') || backups.length <= FEW + 1;
+  const backupList = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+    h('div', { class: 'card' }, row('AutoBackup', false)),
+    backups.length ? h('div', { class: 'card ftable' }, (allB ? backups : backups.slice(0, FEW)).map(o => {
+      const w = backupWhen(o, sv), n = newestSave(o.saves);
+      return h('div', { class: 'ftrow' }, h('div', { class: 'ftmain', style: 'cursor:default', title: o.data },
+        h('span', { class: 'ftname' }, w.text, /-auto$/i.test(o.data) ? h('span', { class: 'note', style: 'margin-left:8px' }, tr('before a start')) : null),
+        h('span', { class: 'ftsave' }, n ? saveName(n) : '-', ' ', n ? saveTag(n) : null),
+        h('span', { class: 'ftdate' }, count(o.saves.length)),
+        h('span', { class: 'ftn' }, h('button', { class: 'ghost small', disabled: busy || !m.data, title: notWhile,
+          onclick: e => { e.stopPropagation(); restoreOne(o); } }, icon('undo', 'width:14px;height:14px'), ' ', 'Restore'))));
+    })) : h('div', { class: 'note' }, 'None yet: Back up now makes one, and copying saves in or restoring makes one first.'),
+    allB ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('backups'); render(); } }, `Show all ${backups.length}`));
 
   return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' },
-    main, said,
-    section('Other folders with saves', games, 'None found on this PC.'),
-    section('Backups', backups, 'None yet: Back up now makes one, and copying saves in or restoring makes one first.'),
-    h('div', { class: 'note', style: 'margin-top:4px' }, 'Names, dates and times are read from each save as the game shows them. '
-      + "The completion percentage is inside the save's game data, which the game encrypts with its own key, so it shows only in the game. "
+    main, said, others,
+    secBox('saves', 'Backups', backupList, 0),
+    h('div', { class: 'note', style: 'margin-top:4px' }, 'Names and dates as the game shows them; the completion percentage shows only in the game. '
       + 'Nothing here deletes a save.'));
 }
 
@@ -2223,18 +2689,79 @@ function resetOutput(log) {
   out.skipped = 0;
   out.idle = false;
   outPre.textContent = '';
+  outOpenLine = null;
 }
 
+let outOpenLine = null;
+function lineClass(t) {
+  const m = /^\S+\s+(ERROR|WARN)\s/.exec(t);
+  if ((m && m[1] === 'ERROR') || /panicked at|DEVICE_REMOVED|access violation/.test(t)) return 'e';
+  return m ? 'w' : 'l';
+}
+
+// The output's warnings and errors in plain words: each kind once, how many times, what it means
+// and whether to do something. Kinds we know get their own words; the rest their message.
+const PROBLEMS = [
+  [/no controls\.ini found/, 'ok', 'No controls.ini: the default keys are in use.', 'Normal. Only for custom keys: copy controls.example.ini to controls.ini.'],
+  [/host DLL: outside the host policy, refused/, 'ok', 'The game asked for a Windows DLL the engine keeps out.', 'Normal so far: the game goes on without it.'],
+  [/SDL3\.dll not loaded/, 'ok', 'No SDL3.dll: pads are read through XInput.', 'Normal. PlayStation pads have the engine\'s own reader; SDL3 is only for other pads (Switch Pro, 8BitDo).'],
+  [/Windows display is not in HDR mode/, 'act', 'HDR is on here, but Windows has HDR off: the game ran in SDR.', 'Turn HDR on in Windows display settings, or HDR off on the Graphics tab.', 'graphics'],
+  [/host view heap: title slots past/, 'ok', 'An engine detail of the card\'s view heap.', 'Said once a start; nothing to do.'],
+  [/a submission waited for title threads still copying/, 'ok', 'A short engine wait (a few ms), said once.', 'Nothing to do.'],
+];
+function problemsOf(spans) {
+  const kinds = new Map();
+  for (const sp of spans) {
+    const line = sp.textContent.trim();
+    const lvl = sp.className === 'e' ? 'e' : 'w';
+    const known = PROBLEMS.find(p => p[0].test(line));
+    const msg = (/^\S+\s+(?:ERROR|WARN)\s+([\w:]+):\s*(.*)$/.exec(line) || [null, '', line]);
+    const key = known ? known[2] : msg[2].replace(/\s+\w+=\S.*$/, '').replace(/\d+/g, '#').slice(0, 120);
+    const k = kinds.get(key) || { lvl, known, module: (msg[1] || '').split('::').pop(), text: msg[2], count: 0, line };
+    k.count++;
+    if (lvl === 'e') k.lvl = 'e';
+    kinds.set(key, k);
+  }
+  return [...kinds.values()].sort((a, b) => (a.lvl === 'e' ? 0 : a.known && a.known[1] === 'act' ? 1 : a.known ? 3 : 2)
+    - (b.lvl === 'e' ? 0 : b.known && b.known[1] === 'act' ? 1 : b.known ? 3 : 2));
+}
+function problemsView() {
+  const spans = outPre.querySelectorAll ? [...outPre.querySelectorAll('span.e, span.w')] : [];
+  if (!spans.length) return h('div', { class: 'probs' }, h('div', { class: 'note' }, out.log ? 'No warnings or errors in this output.' : ''));
+  return h('div', { class: 'probs', 'data-scroll': 'probs' }, problemsOf(spans).map(p => {
+    const act = p.lvl === 'e' || (p.known && p.known[1] === 'act');
+    const color = p.lvl === 'e' ? 'var(--bad)' : act ? 'var(--warn)' : 'var(--mute)';
+    return h('div', { class: 'prob', title: p.line },
+      h('span', { class: 'dot', style: 'background:' + color + ';margin-top:5px' }),
+      h('div', { style: 'flex:1;min-width:0' },
+        h('div', { class: 'ptitle' }, p.known ? p.known[2] : p.text, p.count > 1 ? h('span', { class: 'note' }, ' ×' + p.count) : null),
+        h('div', { class: 'note' }, p.known ? p.known[3] : (p.lvl === 'e' ? 'An error: the log pack (Lab) sends it to us with its context.' : 'A warning of the engine (' + p.module + ').'))),
+      p.known && p.known[4] ? h('button', { class: 'ghost small', onclick: () => go(p.known[4]) }, tr(TABS[p.known[4]].title)) : null,
+      h('span', { class: 'lvl ' + (p.lvl === 'e' ? 'e' : act ? 'w' : 'ok') }, p.lvl === 'e' ? 'Error' : act ? 'Check' : 'Fine'));
+  }));
+}
 function appendOutput(text) {
   const atEnd = outPre.scrollTop + outPre.clientHeight >= outPre.scrollHeight - 8;
-  outPre.append(text);
+  text = plain(text);
+  const parts = text.split('\n');
+  parts.forEach((part, i) => {
+    const last = i === parts.length - 1;
+    if (last && part === '') return;
+    let span = outOpenLine;
+    if (!span) { span = document.createElement('span'); outPre.append(span); }
+    span.append(part + (last ? '' : '\n'));
+    span.className = lineClass(span.textContent);
+    outOpenLine = last ? span : null;
+  });
   out.len += text.length;
   if (out.len > OUT_KEEP) {
     let keep = outPre.textContent.slice(-OUT_KEEP / 2);
     const nl = keep.indexOf('\n');
     if (nl >= 0) keep = keep.slice(nl + 1);
-    outPre.textContent = keep;
-    out.len = keep.length;
+    outPre.textContent = '';
+    outOpenLine = null;
+    out.len = 0;
+    appendOutput(keep);
     out.skipped = Math.max(out.skipped, 1);
   }
   if (atEnd) outPre.scrollTop = outPre.scrollHeight;
@@ -2269,19 +2796,40 @@ function onOutput(m) {
   shoot();
 }
 
+// The start's output: a panel at the bottom of Diagnostics, closed until you open it (kept as you
+// leave it); lines coloured by level, no wrapping, and a filter for warnings and errors only.
+let outOpen = false, outOnlyBad = false;
+try { outOpen = localStorage.getItem('hle-out-open') === '1'; } catch (e) { outOpen = false; }
+function setOutOpen(v) {
+  outOpen = v;
+  try { localStorage.setItem('hle-out-open', v ? '1' : '0'); } catch (e) { /* this window only */ }
+  render();
+  if (v) requestAnimationFrame(() => { outPre.scrollTop = outPre.scrollHeight; });
+}
 function renderOutput() {
   const name = out.log ? out.log.split(/[\\/]/).pop() : '';
   const status = !out.got ? 'Reading…'
     : !out.log ? (run ? 'Starting…' : "No start yet: a start's output shows here as it prints it.")
       : (out.running ? 'Live: ' : 'The last start: ') + name + (out.skipped ? ' (its beginning is in the file: Open the log)' : '');
-  return h('div', { class: 'outbody' },
-    h('div', { class: 'note', 'data-cut': 'ok', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', title: out.log || null }, status),
-    outPre,
-    h('div', { class: 'btnrow' },
-      run ? h('button', { class: 'ghost', id: 'out-stop', onclick: stopClick }, stopArmed ? 'Stop it?' : 'Stop') : null,
-      h('button', { class: 'ghost', id: 'out-open', disabled: !out.log, onclick: () => post('open\nlog') }, 'Open the log'),
-      h('button', { class: 'ghost', id: 'out-copy', disabled: !out.len, onclick: () => copyText(outPre.textContent) }, 'Copy all'),
-      h('button', { class: 'ghost', id: 'out-clear', disabled: !out.len, onclick: () => { outPre.textContent = ''; out.len = 0; render(); } }, 'Clear')));
+  outPre.classList.toggle('only', outOnlyBad);
+  const bad = outPre.querySelectorAll ? outPre.querySelectorAll('span.e').length : 0;
+  const warn = outPre.querySelectorAll ? outPre.querySelectorAll('span.w').length : 0;
+  const head = h('div', { class: 'outhead' },
+    h('button', { class: 'outtoggle', id: 'out-toggle', 'aria-expanded': String(outOpen), onclick: () => setOutOpen(!outOpen) },
+      (() => { const c = chevIcon(); c.style.transform = outOpen ? 'none' : 'rotate(180deg)'; return c; })(),
+      h('span', { class: 'secname', style: 'font-size:14px' }, tr('Output')),
+      out.running ? h('span', { class: 'chip', style: 'margin-left:4px' }, h('span', { class: 'dot', style: 'background:var(--accent)' }), tr('Live')) : null),
+    h('span', { class: 'note', 'data-cut': 'ok', style: 'flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', title: out.log || null }, status),
+    bad ? h('button', { class: 'note', style: 'color:var(--bad)', onclick: () => setOutOpen(true) }, tr(bad === 1 ? '1 error' : `${bad} errors`)) : null,
+    warn ? h('button', { class: 'note', style: 'color:var(--warn)', onclick: () => setOutOpen(true) }, tr(warn === 1 ? '1 warning' : `${warn} warnings`)) : null,
+    outOpen ? h('button', { class: 'ghost small', id: 'out-only', 'aria-pressed': String(outOnlyBad), onclick: () => { outOnlyBad = !outOnlyBad; render(); } },
+      outOnlyBad ? 'All lines' : 'Only warnings and errors') : null,
+    run ? h('button', { class: 'ghost small', id: 'out-stop', onclick: stopClick }, stopArmed ? 'Stop it?' : 'Stop') : null,
+    outOpen ? h('button', { class: 'ghost small', id: 'out-file', disabled: !out.log, title: out.log || null, onclick: () => post('open\nlog') }, 'Open the file')
+      : h('button', { class: 'ghost small', id: 'out-open', disabled: !out.log, onclick: () => setOutOpen(true) }, 'Open the log'),
+    outOpen ? h('button', { class: 'ghost small', id: 'out-copy', disabled: !out.len, onclick: () => copyText(outPre.textContent) }, 'Copy all') : null,
+    outOpen ? h('button', { class: 'ghost small', id: 'out-clear', disabled: !out.len, onclick: () => { outPre.textContent = ''; outOpenLine = null; out.len = 0; render(); } }, 'Clear') : null);
+  return h('div', { class: 'outpanel' + (outOpen ? ' open' : '') }, head, outOpen ? outPre : null, outOpen ? problemsView() : null);
 }
 
 setInterval(() => pollOutput(false), 500);

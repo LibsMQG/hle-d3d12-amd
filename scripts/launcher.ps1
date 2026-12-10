@@ -115,58 +115,58 @@ $ffxFound = $null
 # The choices: the value kept in the file, then what the window shows. The first one is the default,
 # which the start then does not name (the engine's own, or its generic preset's, or F10's).
 $options = [ordered]@{
-    Build           = @(@('auto', 'Automatic (release if built)'), @('release', 'Release'), @('diag', 'Diagnostic copy'))
-    Preset          = @(@('auto', 'Automatic (reads this PC)'), @('off', "Off (the engine's defaults)"))
-    Console         = @(@('auto', 'Automatic (by graphics memory)'), @('series-x', 'High (Series X)'), @('series-s', 'Lower (Series S)'))
+    Build           = @(@('auto', 'Automatic'), @('release', 'Release'), @('diag', 'Diagnostic'))
+    Preset          = @(@('auto', 'On (fits this PC)'), @('off', 'Off'))
+    Console         = @(@('auto', 'Automatic (High from 14 GB)'), @('series-x', 'High (Series X)'), @('series-s', 'Lower (Series S)'))
     # (Made for this screen once its size is known: Get-OutputOptions.)
-    Output          = @(@('title', 'Game default (3840x2160)'), @('screen', 'Match this screen'), @('5120x1440', '5120x1440 (32:9 ultrawide)'),
+    Output          = @(@('title', '3840x2160 (game default)'), @('screen', 'Match this screen'), @('5120x1440', '5120x1440 (32:9 ultrawide)'),
         @('3440x1440', '3440x1440 (21:9 ultrawide)'), @('2560x1440', '2560x1440'), @('1920x1080', '1920x1080'), @('1664x936', '1664x936'), @('1280x720', '1280x720'))
     Window          = @(@('pc', 'Automatic'), @('borderless', 'Borderless fullscreen'), @('window', 'Windowed'))
-    FrameRate       = @(@('title', 'Game default (30 fps)'), @('40', '40 fps'), @('60', '60 fps'), @('120', '120 fps'), @('240', '240 fps'),
+    FrameRate       = @(@('title', '30 fps (game default)'), @('40', '40 fps'), @('60', '60 fps'), @('120', '120 fps'), @('240', '240 fps'),
         @('unlimited', 'Unlimited'))
     Hdr             = @(@('off', 'Off'), @('on', 'On'))
-    Counter         = @(@('off', 'Hidden (F9 shows it)'), @('small', 'Small'), @('medium', 'Detailed'))
-    Fsr             = @(@('auto', 'Automatic'), @('off', "Off (the game's own)"),
+    Counter         = @(@('off', 'Off (F9 in game)'), @('small', 'Small'), @('medium', 'Detailed'))
+    Fsr             = @(@('auto', 'Automatic'), @('off', "Off (game's upscaler)"),
         @('native', 'Native AA (100 %)'), @('quality', 'Quality (67 %)'), @('balanced', 'Balanced (58 %)'),
         @('performance', 'Performance (50 %)'))
     FrameGen        = @(@('off', 'Off'), @('2x', '2x'), @('3x', '3x'), @('4x', '4x'))
     AntiLag         = @(@('off', 'Off'), @('on', 'On'))
     SkipMovies      = @(@('off', 'Play them'), @('once', 'Skip the intro videos'), @('all', 'Skip all videos'))
-    Controls        = @(@('auto', 'Automatic'), @('pad', 'Controller'), @('mnk', 'Mouse and keyboard'))
-    Prompts         = @(@('auto', 'Automatic'), @('xbox', 'Xbox'), @('playstation', 'PlayStation'), @('keys', 'Keyboard'))
+    Controls        = @(@('auto', 'Automatic (follows what you use)'), @('pad', 'Controller'), @('mnk', 'Mouse and keyboard'))
+    Prompts         = @(@('auto', 'Automatic (follows what you use)'), @('xbox', 'Xbox'), @('playstation', 'PlayStation'), @('keys', 'Keyboard'))
     Language        = @(@('auto', 'Same as Windows'), @('it', 'Italiano'), @('en', 'English'))
     GameLanguage    = @(@('auto', 'Same as Windows'), @('it', 'Italiano'), @('en', 'English'))
-    Mods            = @(@('on', 'Load mods'), @('off', "Don't load mods"))
+    Mods            = @(@('on', 'On'), @('off', 'Off'))
     PipelineThreads = @(@('auto', 'Automatic'), @('4', '4'), @('8', '8'), @('12', '12'), @('16', '16'),
         @('max', 'Max: as many as this PC takes at the menu'))
-    Cores           = @(@('fast', 'Fastest cores'), @('ccd', 'One CCD'), @('title', "The game's own"), @('free', 'Let Windows decide'))
-    EmptyLists      = @(@('skip', 'Skip them (faster)'), @('send', 'Send them'))
+    Cores           = @(@('fast', 'Fastest cores'), @('ccd', 'One CCD'), @('title', "Game's own placement"), @('free', 'Any core (Windows)'))
+    EmptyLists      = @(@('skip', 'Skip them'), @('send', 'Send them'))
     FrameTimes      = @(@('off', 'Off'), @('on', 'On'))
     LogFile         = @(@('off', 'Off'), @('on', 'On'))
     # Engine settings that were only in More, now choices of their own (docs/environment-variables.md).
-    Stretch         = @(@('off', 'Keep its shape (black bars)'), @('on', 'Fill the window'))
+    Stretch         = @(@('off', 'Keep the shape (black bars)'), @('on', 'Fill the window'))
     NoTearing       = @(@('off', 'Allowed (lowest latency)'), @('on', 'No tearing'))
-    HdrMaxNits      = @(@('auto', "The screen's own"), @('400', '400 nits'), @('600', '600 nits'), @('800', '800 nits'), @('1000', '1000 nits'),
+    HdrMaxNits      = @(@('auto', 'From the screen'), @('400', '400 nits'), @('600', '600 nits'), @('800', '800 nits'), @('1000', '1000 nits'),
         @('1500', '1500 nits'), @('2000', '2000 nits'), @('4000', '4000 nits'))
-    HdrPaperWhite   = @(@('auto', '150 nits (default)'), @('100', '100 nits'), @('200', '200 nits'), @('250', '250 nits'), @('300', '300 nits'), @('400', '400 nits'))
-    FsrVersion      = @(@('auto', 'Automatic'), @('4', 'FSR 4'), @('3.1', 'FSR 3.1'))
+    HdrPaperWhite   = @(@('auto', '150 nits'), @('100', '100 nits'), @('200', '200 nits'), @('250', '250 nits'), @('300', '300 nits'), @('400', '400 nits'))
+    FsrVersion      = @(@('auto', 'Automatic (newest for this card)'), @('4', 'FSR 4'), @('3.1', 'FSR 3.1'))
     Sharpening      = @(@('off', 'Off'), @('0.25', 'Light'), @('0.5', 'Medium'), @('0.75', 'Strong'), @('1', 'Strongest'))
     TextureDetail   = @(@('full', 'Full'), @('1', 'One level lower'), @('2', 'Two levels lower'))
-    Exposure        = @(@('0', 'Normal'), @('-1', 'Darker (-1)'), @('-0.5', 'A little darker (-0.5)'), @('0.5', 'A little brighter (+0.5)'), @('1', 'Brighter (+1)'))
+    Exposure        = @(@('0', 'Normal (0)'), @('-1', 'Darker (-1)'), @('-0.5', 'A little darker (-0.5)'), @('0.5', 'A little brighter (+0.5)'), @('1', 'Brighter (+1)'))
     HudScale        = @(@('100%', '100 %'), @('50%', '50 %'), @('75%', '75 %'), @('125%', '125 %'), @('150%', '150 %'))
     HudPlacement    = @(@('centered', 'Centered'), @('edges', 'At the screen edges'))
-    MouseSens       = @(@('1.0', 'Normal (1.0)'), @('0.5', '0.5'), @('0.75', '0.75'), @('1.25', '1.25'), @('1.5', '1.5'), @('2.0', '2.0'))
+    MouseSens       = @(@('1.0', '1.0'), @('0.5', '0.5'), @('0.75', '0.75'), @('1.25', '1.25'), @('1.5', '1.5'), @('2.0', '2.0'))
     MouseInvertY    = @(@('off', 'Off'), @('on', 'Inverted'))
-    DsTriggers      = @(@('auto', 'Automatic (with a PlayStation pad)'), @('on', 'On'), @('off', 'Off'))
-    DsHaptics       = @(@('auto', 'Automatic (with a PlayStation pad)'), @('on', 'On'), @('off', 'Off'))
+    DsTriggers      = @(@('auto', 'On with a PlayStation pad'), @('on', 'On'), @('off', 'Off'))
+    DsHaptics       = @(@('auto', 'On with a PlayStation pad'), @('on', 'On'), @('off', 'Off'))
     # Rows that left the F10 menu (they take effect at the start).
-    VehicleCamera   = @(@('auto', 'Automatic (controls.ini, else always)'), @('on', 'Always back behind'), @('pc', 'After a short pause'), @('off', 'Stays where you turn it'))
-    KeyboardDriving = @(@('auto', 'Automatic (controls.ini, else by profile)'), @('on', 'On'), @('off', 'Off'))
+    VehicleCamera   = @(@('auto', 'Automatic (controls.ini)'), @('on', 'Always back behind'), @('pc', 'After a short pause'), @('off', 'Stays where you turn it'))
+    KeyboardDriving = @(@('auto', 'Automatic (controls.ini)'), @('on', 'On'), @('off', 'Off'))
     # The window's own: its language, and a backup of the saves before each start (the last 5 kept).
     LauncherLanguage = @(@('en', 'English'), @('it', 'Italiano'))
     AutoBackup      = @(@('on', 'On (keeps the last 5)'), @('off', 'Off'))
     # Read by the window while it waits on Home: the graphics driver's shader cache for hle.exe.
-    DriverCache     = @(@('part', 'Part in the launcher, the rest in game'), @('warm', 'Warm: all in the launcher'), @('cold', 'Cold: all in game'))
+    DriverCache     = @(@('part', 'Partial'), @('warm', 'Full'), @('cold', 'Off'))
 }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
@@ -189,53 +189,53 @@ $texts = @('Exe', 'Config', 'FidelityFX', 'More', 'DataDir', 'LabEngine')
 # What each choice does, shown under its name: the first sentence says what changes in the game, the next
 # ones what is recommended and the details (docs/environment-variables.md has every setting).
 $help = @{
-    Exe             = "The game's own .exe, from your copy of the game. Leave it empty and the launcher finds it: game_dir of hle.toml (or HLE_GAME_DIR), the copy it found last time, then a search of this PC (Xbox app folders, Steam libraries, Desktop, Documents, Downloads, every fixed and USB drive). Browse picks it by hand and is remembered."
-    Config          = "The engine's settings file, hle.toml: where your copy of the game, the caches and the saves are ([paths] game_dir, cache_dir, data_dir). Leave it empty to use HLE_CONFIG or hle.toml in the repository folder; without one the engine keeps caches and saves in %LOCALAPPDATA%\hle."
-    FidelityFX      = "The folder with AMD's FidelityFX DLLs (amd_fidelityfx_loader_dx12.dll and the ones beside it), needed only for AMD FSR and frame generation (HLE_FSR_PATH). Leave it empty and it is found: an fsr folder beside hle.exe, the folder Get AMD's DLLs fills, or a folder of them near the repository."
-    Build           = "Which copy of the engine starts: target\release\hle.exe or target\diag\hle.exe (the same code, kept apart). Recommended: Automatic, which takes release when it is built."
-    Preset          = "Lets the engine pick settings for this PC's graphics card, RAM and processor at each start (HLE_PRESET): the console model by graphics memory (High from 14 GB), and shader data kept in RAM from 60 GB of RAM. Recommended: Automatic; the log says what it saw and picked."
-    Console         = "How detailed the game's world is: the game starts as one of two console models (--console). High is the full detail; Lower draws a smaller scene with smaller memory budgets, for graphics cards with 8 to 12 GB. Recommended: Automatic (High from 14 GB of graphics memory)."
-    Output          = "The resolution the game draws its picture and menus at (HLE_RESOLUTION), in place of its own 3840x2160. 3440x1440 (21:9) and 5120x1440 (32:9) are native ultrawide: the game shows more to the sides, without black bars. Match this screen reads Windows' main screen, the one the game opens on, in its real pixels (whatever the text size, 125 % or 150 %), and takes the native ultrawide size on a screen of exactly that size, else the largest 16:9 one that fits (other shapes get black bars). A lower resolution means more frames per second and a softer picture."
-    Window          = "Whether the game fills the screen without borders or opens in a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic follows this PC's HLE_DISPLAY_MODE, a window when HLE_FULLSCREEN is 0, else borderless fullscreen."
-    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE), in place of its own 30, as the start's value: the F10 menu can change it in game. It sets the game's own frame interval and the engine's frame clock. Unlimited lets the graphics card and the processor set the pace (up to 1000), without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top. Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
-    Hdr             = 'Turns on HDR10 output for brighter highlights and deeper colour (HLE_HDR). Needs a HDR screen with HDR on in Windows display settings. Recommended: Off unless your screen is HDR.'
-    Counter         = 'Shows the performance overlay (frame rate, frame time and the engine''s counters) from the first frame (HLE_PERF_OVERLAY). F9 shows and hides it in game at any time.'
-    Fsr             = "AMD FSR draws the game at a lower resolution and upscales it to your output resolution: more frames per second for a little sharpness (HLE_UPSCALER, HLE_UPSCALER_SCALE). Automatic: FSR Performance (50 %) when AMD's DLLs are found, else the game's own upscaler. Native AA keeps the full resolution and uses FSR only as anti-aliasing. Needs AMD's DLLs (Get AMD's DLLs, on the Graphics tab). This is the start's value: the F10 menu can change it in game."
-    FrameGen        = "Inserts generated frames between the game's own frames (HLE_FRAME_GENERATION): smoother motion on screen, with slightly more input delay. Needs AMD FSR on. Do not use together with AFMF in AMD Software. Recommended: Off, or 2x when the game already runs at 50 fps or more. Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
-    AntiLag         = "AMD Radeon Anti-Lag 2 lowers input delay: the driver times each frame so the game reads your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs. Also a row of the F10 menu. Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
-    SkipMovies      = 'Skips the logo and intro videos at the start (HLE_SKIP_BINK). Skip all videos also stops the looping menu backgrounds, which then stay dark. Recommended: Skip the intro videos.'
-    Controls        = "What you play with (HLE_CONTROLS). Controller: the gamepad only, the mouse is left free. Mouse and keyboard: the PC controls all the time (keys in controls.ini). Automatic: the F10 menu's choice, else mouse and keyboard until a gamepad is used. When set here, it wins over the F10 menu."
-    Prompts         = "Which button icons the game shows on screen (HLE_PROMPTS). Automatic: the F10 menu's choice, else they follow what you use: keyboard keys when you type or move the mouse, PlayStation symbols when you press a DualSense or DualShock 4, Xbox ones for an Xbox or any other pad; they change at the next screen that shows icons (HLE_PROMPTS_LIVE=0 in More: chosen once at the start). When set here, it wins over the F10 menu."
-    Language        = "The language of the engine's own overlay: the F10 menu, the panels and the messages (HLE_LANGUAGE). Same as Windows: Italian on an Italian Windows, else English. Also a row of the F10 menu."
-    GameLanguage    = "The language of the game's own text, menus and subtitles (HLE_GAME_LANGUAGE). The voices stay in the original English. Same as Windows: Italian on an Italian Windows. Takes effect at the next start."
-    Mods            = 'Loads the .dll and .asi files from the mods folder beside hle.exe (HLE_NO_MODS turns them off). Turn mods off to rule them out when something goes wrong.'
-    PipelineThreads = "How many processor threads prepare the game's shaders while it waits at its menu (HLE_PRELOAD_THREADS). More threads finish sooner but use more RAM. Automatic: one per logical processor, capped by the RAM (at most 24, the most tested at once); on AMD cards 8 in play. Measured from scratch: 2,104 s with 8 threads, 1,723 s with 12 (32 GB of RAM); 60,619 pipelines in 901 s with 16 (Ryzen 9 5900X, 32 GB). Max: sized to this PC while the game waits at its menu, one per logical processor (up to 32) as far as the free RAM lets (about 0.5 GB each, 6 GB left free), then the Automatic count in play. Past 24 it is not tested: the driver's compiler may crash."
-    Cores           = "Which processor cores run the game's threads (HLE_CORES). Fastest cores: on an X3D processor the large-cache CCD, on a hybrid one the performance cores; on a processor whose cores are all alike nothing is bound. One CCD also binds one CCD of a regular Ryzen when it has enough threads. Recommended: Fastest cores."
-    EmptyLists      = "Leaves out GPU command lists that hold no work (HLE_SKIP_EMPTY_LISTS): about 190 a frame, measured +6.5 % average fps on an RX 7900 XTX. Recommended: Skip them. Also a row of the F10 menu; off with HLE_D3D12_DRED."
-    FrameTimes      = "Writes the time between frames, one line per frame, to a file beside the start's log (HLE_FRAMETIMES): for measuring 1 % lows and frame pacing. Recommended: Off unless you are measuring."
-    LogFile         = "Keeps each start's output in $logs, one file per start: what you send when reporting a problem. Recommended: Off; turn it on before a start you want to report."
-    Stretch         = 'How the picture fills a window that is not 16:9: kept in its shape with black bars, or stretched to fill it (HLE_STRETCH).'
-    NoTearing       = 'Turns off tearing: no torn band across the picture, a little more latency. Leave it allowed with a variable refresh rate (FreeSync) screen (HLE_NO_TEARING).'
-    HdrMaxNits      = "The brightest the screen shows, told to the game in HDR. The screen's own value is read from it; set it by hand when highlights look flat or clipped (HLE_HDR_MAX_NITS)."
-    HdrPaperWhite   = 'How bright the menus and the HUD are in HDR, in nits (HLE_HDR_PAPER_WHITE).'
-    FsrVersion      = "Which AMD FSR upscaler runs (HLE_FSR_VERSION): FSR 4 or FSR 3.1. Automatic: the newest your card has. On cards before RDNA 4 (an RX 7000 or older), FSR 3.1 can show less blocky ghosting in motion. When set here, it wins over the F10 menu; HLE_FSR_VERSION set in Windows or in Extra settings wins over both. Takes effect at the start: the F10 menu's choice waits for the next one."
-    Sharpening      = "Sharpens the upscaled picture with FSR's own sharpening; nothing with the game's own upscaler (HLE_SHARPENING). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes."
-    TextureDetail   = 'Textures one or two levels coarser at every distance, for a graphics card whose memory fills up. Recommended: Full (HLE_TEXTURE_DETAIL). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
-    Exposure        = 'How bright the game starts; the F10 menu changes it while you play (HLE_EXPOSURE). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
-    HudScale        = 'Experimental, ultrawide only: the size of the radar, anchored at the bottom left (HLE_HUD_SCALE). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
-    HudPlacement    = 'Experimental, ultrawide only: the radar at the center 16:9 area or at the edges of the screen (HLE_HUD_PLACEMENT). Each start begins from this choice, over what the F10 menu saved; a change in F10 lasts until the game closes.'
+    Exe             = "The game's .exe from your copy of the game. Empty: found by itself (hle.toml, the last one found, then a search of this PC). Browse picks it by hand and is remembered."
+    Config          = "The engine's settings file, hle.toml: where the game, the caches and the saves are. Empty: HLE_CONFIG or hle.toml in the repository; without one, %LOCALAPPDATA%\hle."
+    FidelityFX      = "The folder with AMD's FidelityFX DLLs, for AMD FSR and frame generation (HLE_FSR_PATH). Empty: found by itself (an fsr folder beside hle.exe, or the one Get AMD's DLLs fills)."
+    Build           = 'Which copy of the engine starts: target\release or target\diag (same code, kept apart). Automatic takes Release when it is built.'
+    Preset          = "Picks settings for this PC's card, RAM and processor at each start (HLE_PRESET). It sets World detail by graphics memory and keeps shaders in RAM from 60 GB. The log says what it picked."
+    Console         = "How detailed the game's world is (--console). High is the full detail; Lower draws less, with smaller memory budgets, for 8-12 GB cards. Automatic: High from 14 GB of graphics memory."
+    Output          = "The resolution the game draws at (HLE_RESOLUTION). 3440x1440 and 5120x1440 are native ultrawide: more to the sides, no black bars. Match this screen takes Windows' main screen (its native ultrawide size, else the largest 16:9 that fits). Lower: more fps, softer picture."
+    Window          = "Fullscreen without borders, or a window (HLE_DISPLAY_MODE); Alt+Enter switches in game. Automatic: borderless, unless this PC sets HLE_DISPLAY_MODE or HLE_FULLSCREEN=0."
+    FrameRate       = "The most frames per second the game runs at (HLE_FRAME_RATE). Unlimited: up to 1000, without waiting for the screen (tearing where Windows allows it). Frame generation adds its frames on top."
+    Hdr             = 'HDR10 output: brighter highlights, deeper colour (HLE_HDR). Needs an HDR screen with HDR on in Windows display settings.'
+    Counter         = 'The performance overlay from the first frame: fps, frame time and the engine''s counters (HLE_PERF_OVERLAY). F9 shows and hides it in game.'
+    Fsr             = "AMD FSR draws at a lower resolution and upscales: more fps, a little less sharp (HLE_UPSCALER). Automatic: Performance (50 %) when AMD's DLLs are found, else the game's upscaler. Native AA: full resolution, FSR as anti-aliasing only."
+    FrameGen        = "Adds generated frames between the game's own (HLE_FRAME_GENERATION): smoother, slightly more input delay. Needs AMD FSR on; not with AFMF in AMD Software. Best from 50 fps up."
+    AntiLag         = 'AMD Anti-Lag 2 lowers input delay by reading your input as late as possible (HLE_ANTILAG2). Not active while frame generation runs.'
+    SkipMovies      = 'Skips the logo and intro videos (HLE_SKIP_BINK). Recommended: Skip the intro videos. Skip all videos also stops the menu backgrounds, which then stay dark.'
+    Controls        = "What you play with; Automatic starts on mouse and keyboard, then follows a controller (HLE_CONTROLS). The F10 menu's choice, when it has one, comes first. Controller: the mouse is left free. Mouse and keyboard: keys in controls.ini."
+    Prompts         = "Which button icons the game shows; Automatic shows those of what you touched last (HLE_PROMPTS). The F10 menu's choice, when it has one, comes first; icons change at the next screen that shows them (HLE_PROMPTS_LIVE=0 in More: chosen once at the start)."
+    Language        = "The language of the F10 menu, the panels and the messages (HLE_LANGUAGE)."
+    GameLanguage    = "The language of the game's text, menus and subtitles; voices stay in English (HLE_GAME_LANGUAGE)."
+    Mods            = 'Loads the .dll and .asi files from the mods folder beside hle.exe (HLE_NO_MODS). Turn off to rule mods out when something goes wrong.'
+    PipelineThreads = "Processor threads that prepare the game's shaders at its menu (HLE_PRELOAD_THREADS). More finish sooner but use more RAM. Automatic: by processor and RAM, at most 24 at the menu; 8 in play on AMD cards. Max: as many as the free RAM lets, up to 32; past 24 not tested, the driver's compiler may crash."
+    Cores           = "Which processor cores run the game's threads (HLE_CORES). Fastest cores: the large-cache CCD of an X3D, the performance cores of a hybrid; nothing bound when all cores are alike. One CCD also binds a regular Ryzen's."
+    EmptyLists      = 'Leaves out GPU command lists with no work: +6.5 % average fps measured on an RX 7900 XTX (HLE_SKIP_EMPTY_LISTS). About 190 a frame; off with HLE_D3D12_DRED.'
+    FrameTimes      = 'Writes every frame time to a file beside the log (HLE_FRAMETIMES): for measuring 1 % lows and pacing.'
+    LogFile         = "Keeps each start's output in $logs, one file per start. Turn it on before a start you want to report."
+    Stretch         = 'How the picture fills a window that is not 16:9: black bars, or stretched (HLE_STRETCH).'
+    NoTearing       = 'No torn band across the picture, a little more latency (HLE_NO_TEARING). Leave it allowed on a FreeSync screen.'
+    HdrMaxNits      = "The brightest the screen shows, told to the game in HDR (HLE_HDR_MAX_NITS). Set it by hand when highlights look flat or clipped."
+    HdrPaperWhite   = 'How bright menus and HUD are in HDR (HLE_HDR_PAPER_WHITE).'
+    FsrVersion      = "Which AMD FSR runs: FSR 4 or FSR 3.1 (HLE_FSR_VERSION). On cards before RDNA 4, FSR 3.1 can show less blocky ghosting in motion. HLE_FSR_VERSION in Windows or More wins over this."
+    Sharpening      = "FSR's sharpening of the upscaled picture; nothing with the game's upscaler (HLE_SHARPENING)."
+    TextureDetail   = 'Textures one or two levels coarser everywhere, for a card whose memory fills up (HLE_TEXTURE_DETAIL).'
+    Exposure        = 'How bright the picture is (HLE_EXPOSURE).'
+    HudScale        = 'Experimental, ultrawide only: the radar size, anchored bottom left (HLE_HUD_SCALE).'
+    HudPlacement    = 'Experimental, ultrawide only: the radar in the centre 16:9 area or at the screen edges (HLE_HUD_PLACEMENT).'
     MouseSens       = 'How fast the camera turns with the mouse (HLE_MOUSE_SENS; controls.ini can set it too).'
     MouseInvertY    = 'Moving the mouse up looks down (HLE_MOUSE_INVERT_Y).'
-    DsTriggers      = "A PlayStation pad's adaptive triggers, as the game uses them on PS5: resistance, the throttle notch (HLE_DS_TRIGGERS). Automatic turns them on when one is connected; also in F10."
-    DsHaptics       = "A PlayStation pad's HD vibration, from the game's own vibration sounds, over USB (HLE_DS_HAPTICS). Automatic turns it on when one is connected; also in F10."
-    VehicleCamera   = "In a car, the camera turning back behind it after you move it (HLE_VEHICLE_AUTO_CENTER). In game: drive and turn the camera; it comes back always, after a short pause, or stays. controls.ini's own choice wins when it has one."
-    KeyboardDriving = "Driving with W/S for throttle and brake in cars, boats and bikes (HLE_KEYBOARD_DRIVING). In game: the car answers W and S. controls.ini's own choice wins when it has one."
+    DsTriggers      = "A PlayStation pad's adaptive triggers, as on PS5: resistance, the throttle notch (HLE_DS_TRIGGERS)."
+    DsHaptics       = "A PlayStation pad's HD vibration over USB, from the game's vibration sounds (HLE_DS_HAPTICS)."
+    VehicleCamera   = "In a car, whether the camera turns back behind it after you move it (HLE_VEHICLE_AUTO_CENTER). Automatic: controls.ini's value, else Always."
+    KeyboardDriving = "W and S for throttle and brake in cars, boats and bikes (HLE_KEYBOARD_DRIVING). Automatic: controls.ini's value, else by its key profile (on with Classic)."
     LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
-    AutoBackup      = "Before each Start, a copy of the saves in use goes to the backups (%LOCALAPPDATA%\hle\save-backups, its name ends in -auto); the last 5 are kept, the ones you make with Back up now are never removed."
-    DriverCache     = "The first start after a long pause waits about a minute while AMD's graphics driver reads its shader cache for hle.exe from the disk (%LOCALAPPDATA%\AMD\DxcCache, many GB). The launcher can read it ahead while you are on Home, slowly and without getting in the way, so the game finds it in memory: a part of it (the rest the driver reads in game), all of it (as much as the free RAM takes), or none. Start stops the reading at once. Only reads: nothing there is changed. HLE_DRIVER_CACHE_WARM=0 in Extra settings is Cold."
-    DataDir         = "The folder the game keeps its saves and settings in (HLE_DATA_DIR). Empty: the one found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
-    More            = 'Any other engine setting, as NAME=value;NAME=value (play.ps1 -More), applied over the ones above: docs/environment-variables.md lists them all.'
-    LabEngine       = "The Lab's engine tests (Lab tab, Engine tests), as NAME=value;NAME=value: passed at the start with the extra settings, which win for the same name. Empty: every one at the release's default."
+    AutoBackup      = "Before each Start, copies the saves in use to the backups; the last 5 are kept. They are in %LOCALAPPDATA%\hle\save-backups, names ending in -auto; Back up now copies are never removed."
+    DriverCache     = "Reads AMD's shader cache into memory while you wait on Home: a faster start after a long pause. Without it the driver reads it from the disk in game, about a minute. Partial: a part, the rest in game. Full: as much as the free RAM takes. Start stops it at once; it only reads. HLE_DRIVER_CACHE_WARM=0 in More is Off."
+    DataDir         = "Where the game keeps its saves and settings (HLE_DATA_DIR). Empty: found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
+    More            = 'Any other engine setting, as NAME=value;NAME=value, over the ones above. docs/environment-variables.md lists them all.'
+    LabEngine       = "The Lab's engine tests, as NAME=value;NAME=value. Passed at the start before More, which wins for the same name; empty: every one as in the release."
 }
 # The time of this start, for the files it names (frame times).
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -394,7 +394,7 @@ function Get-ScreenMode {
 # The resolutions the window offers: the title's own, the screen's, and its other sizes.
 function Get-OutputOptions {
     $mode = Get-ScreenMode
-    $list = @(@('title', 'Game default (3840x2160)'),
+    $list = @(@('title', '3840x2160 (game default)'),
         @('screen', $(if ($mode -ne 'title') { "Match this screen ($mode)" } else { 'Match this screen' })))
     # The native ultrawide sizes only where they fit: an ultrawide screen at least that large.
     $screen = Get-Screen
@@ -1125,6 +1125,14 @@ function Save-Choices($S, [string]$Path) {
 # The switches of scripts\play.ps1 for these choices, with what is found by itself filled in; each one
 # named only away from its default (the engine's own, its preset's, or F10's). -CachesOnly: nothing more
 # on this engine.
+# The display mode Automatic comes to: this PC's HLE_DISPLAY_MODE when set, a window when
+# HLE_FULLSCREEN is 0, else borderless.
+function Get-AutoWindow {
+    if ($env:HLE_DISPLAY_MODE) { $(if ($env:HLE_DISPLAY_MODE -match '^window') { 'window' } else { 'borderless' }) }
+    elseif ($env:HLE_FULLSCREEN -eq '0') { 'window' }
+    else { 'borderless' }
+}
+
 function Get-PlayArgs($S, [bool]$CachesOnly) {
     $exe = (Resolve-Exe $S).Path
     $a = [ordered]@{ Exe = $(if ($exe) { $exe } else { '(none)' }); Build = (Resolve-Build $S) }
@@ -1132,13 +1140,7 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     $a.Window = $(switch ($S.Window) {
             'window' { 'window' }
             'borderless' { 'borderless' }
-            default {
-                # This PC's setting: HLE_DISPLAY_MODE when set, a window when HLE_FULLSCREEN is 0,
-                # else borderless.
-                if ($env:HLE_DISPLAY_MODE) { $(if ($env:HLE_DISPLAY_MODE -match '^window') { 'window' } else { 'borderless' }) }
-                elseif ($env:HLE_FULLSCREEN -eq '0') { 'window' }
-                else { 'borderless' }
-            }
+            default { Get-AutoWindow }
         })
     $output = $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output })
     if ($output -ne 'title' -and $output -ne '3840x2160') { $a.Resolution = $output }
@@ -1415,7 +1417,7 @@ function Get-Warnings($S) {
         if ($S.AntiLag -eq 'on') { $w += 'Frame generation: Anti-Lag 2 is not active while it runs.' }
     }
     if ($S.Console -eq 'series-s' -and $S.Output -notin @('title', '1920x1080', '1664x936', '1280x720')) {
-        $w += 'Resolution: with Detail level Lower, keep the resolution at 1920x1080 or less (its memory budgets are made for that).'
+        $w += 'Resolution: with World detail Lower, keep the resolution at 1920x1080 or less (its memory budgets are made for that).'
     }
     if ($S.EmptyLists -eq 'send') { $w += 'Engine: empty GPU work is sent too, about 6 % slower on average.' }
     $cache = Get-CacheDir $S
@@ -1532,7 +1534,7 @@ function Get-PipelinePlan($S) {
     $cache = Get-CacheDir $S
     $blobs = @(Get-ChildItem -LiteralPath (Join-Path $cache 'pipelines') -Directory -Filter 'blobs-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
     if (-not $blobs.Count) {
-        return @{ Short = 'None in the cache yet: the first start makes them all at the menu.'
+        return @{ Short = 'None yet: the first start prepares them at the menu (about 14 min).'
             Long = "No pipelines in $cache yet. The first start makes every one the title asks for while it waits at its menu, with a panel at the top of the picture (percentage, made of all, pace, time left): about 14 minutes on an RX 7900 XTX with a Ryzen 9 5900X (60,619 pipelines). The next starts load them."
             Level = 'warn'
         }
@@ -1540,7 +1542,8 @@ function Get-PipelinePlan($S) {
     $m = Measure-PlanCount $blobs[0].FullName
     $n =[string]::Format($en, '{0:N0}{1}', $m.Files, $(if ($m.More) { '+' } else { '' }))
     $other = $(if ($blobs.Count -gt 1) { " $($blobs.Count - 1) older librar$(if ($blobs.Count -eq 2) { 'y' } else { 'ies' }) beside it (another driver or build) are not read." } else { '' })
-    @{ Short = "$n pipelines in the cache ($(Format-Bytes $m.Bytes)): the next start loads them."
+    @{ Short = "$n in the cache ($(Format-Bytes $m.Bytes)): the next start loads them."
+        Files = [long]$m.Files; More = [bool]$m.More; Bytes = [long]$m.Bytes; Made = $blobs[0].LastWriteTime.ToString('yyyy-MM-dd HH:mm', $en); Older = $blobs.Count - 1
         Long = "$n pipelines in $($blobs[0].FullName) ($(Format-Bytes $m.Bytes)), made $($blobs[0].LastWriteTime.ToString('yyyy-MM-dd HH:mm', $en)). The title still waits at its menu while they load, and for any it asks for that is not there (a new driver, or a new build of the engine whose shaders changed, makes them again).$other"
         Level = 'ok'
     }
@@ -2425,6 +2428,9 @@ if ($Facts) {
         config = [ordered]@{ path = $configPath; level = $configCheck.Level; text = $configCheck.Text }
         ffx = [ordered]@{ path = $ffx.Path; from = $ffx.From; level = $ffxCheck.Level; text = $ffxCheck.Text }
         build = $build; built = [bool](Test-Path $built); preset = $preset; blocked = $blocked
+        # What Automatic comes to on this PC, for the window's words: the display mode and the engine's copy.
+        autoWindow = (Get-AutoWindow)
+        autoBuild = (Resolve-Build @{ Build = 'auto' })
         warnings = @(Get-Warnings $s); play = (Format-PlayArgs (Get-PlayArgs $s $false)); output = $options.Output
         tuneShown = $shown; logs = $logs; settings = $Settings; ffxHome = $ffxHome; ffxMB = $ffxMB
         # Get AMD's DLLs has already put them where it puts them (each of AMD's sizes: the quick look;
@@ -2449,7 +2455,7 @@ if ($Plan) {
     # The pipelines the cache holds for the next start, counted (nothing is made, the title does not
     # start). As the window says it: a short line, a longer one, its level.
     $f = Get-PipelinePlan $s
-    Write-Json ([ordered]@{ short = $f.Short; long = $f.Long; level = $f.Level })
+    Write-Json ([ordered]@{ short = $f.Short; long = $f.Long; level = $f.Level; files = [long]$f.Files; more = [bool]$f.More; bytes = [long]$f.Bytes; made = [string]$f.Made; older = [int]$f.Older })
     exit 0
 }
 if ($GetFidelityFX) {

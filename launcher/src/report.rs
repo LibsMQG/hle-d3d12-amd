@@ -228,7 +228,7 @@ pub(crate) fn markdown(r: &Report, log: &Path, seconds: u64, code: i32) -> Strin
 pub(crate) fn json(r: &Report, file: &Path) -> String {
     let (mean, low) = r.fps_text();
     format!(
-        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{}}}"#,
+        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{}}}"#,
         r.switches.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         r.lab.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         crate::json_str(&r.menu_text()),
@@ -238,7 +238,25 @@ pub(crate) fn json(r: &Report, file: &Path) -> String {
         r.errors,
         r.broke,
         crate::json_str(&file.to_string_lossy()),
+        series(r).iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(","),
+        r.stutter.map_or("null".to_owned(), |(_, l)| format!("{l:.0}")),
     )
+}
+
+/// The frame rate over the game for Home's line: each five-second stretch after the menu, else
+/// each 'times between presents' median as a rate; at most 240 points (neighbours averaged).
+pub(crate) fn series(r: &Report) -> Vec<f64> {
+    let all: Vec<f64> = if r.fps.is_empty() {
+        r.medians.iter().copied().filter(|m| *m > 0.0).map(|m| 1000.0 / m).collect()
+    } else {
+        r.fps.clone()
+    };
+    const MOST: usize = 240;
+    if all.len() <= MOST {
+        return all;
+    }
+    let per = all.len().div_ceil(MOST);
+    all.chunks(per).map(|c| c.iter().sum::<f64>() / c.len() as f64).collect()
 }
 
 #[cfg(test)]
@@ -268,6 +286,16 @@ mod tests {
         assert_eq!(r.stutter, Some((24.5, 41.0)));
         assert_eq!(r.errors, 1);
         assert_eq!(r.broke, 0);
+    }
+
+    #[test]
+    fn the_line_has_at_most_240_points() {
+        let r = Report { fps: (0..1000).map(f64::from).collect(), ..Report::default() };
+        let s = series(&r);
+        assert!(s.len() <= 240 && s.len() >= 200, "{}", s.len());
+        assert!((s[0] - 2.0).abs() < 1e-9);
+        let few = Report { medians: vec![16.0, 20.0], ..Report::default() };
+        assert_eq!(series(&few), vec![62.5, 50.0]);
     }
 
     #[test]

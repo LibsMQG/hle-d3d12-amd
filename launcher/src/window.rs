@@ -918,7 +918,26 @@ fn lab_state(said: Option<std::result::Result<String, String>>) -> String {
         Some(Err(t)) => format!(r#"{{"text":{},"level":"bad"}}"#, json_str(&t)),
         None => "null".to_owned(),
     };
-    format!(r#"{{"kind":"lab","file":{file},"values":{{{values}}},"why":{why},"running":{running},"said":{said}}}"#)
+    let own = game_settings_file().map(|f| title_values(&f)).unwrap_or_else(|_| "{}".to_owned());
+    format!(r#"{{"kind":"lab","file":{file},"values":{{{values}}},"own":{own},"why":{why},"running":{running},"said":{said}}}"#)
+}
+
+/// The game's own values the engine wrote beside its settings file at a start
+/// (`title-values-<console>.ini`), for the page: `{"series-x":{key:value…},"series-s":{…}}`,
+/// a console with no file left out.
+fn title_values(settings_file: &Path) -> String {
+    let Some(dir) = settings_file.parent() else { return "{}".to_owned() };
+    let mut out = Vec::new();
+    for console in ["series-x", "series-s"] {
+        let Ok(text) = fs::read_to_string(dir.join(format!("title-values-{console}.ini"))) else { continue };
+        let pairs = crate::sysinfo::key_values(&text)
+            .into_iter()
+            .map(|(k, v)| format!("{}:{}", json_str(&k), json_str(&v)))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push(format!("{}:{{{pairs}}}", json_str(console)));
+    }
+    format!("{{{}}}", out.join(","))
 }
 
 /// Sets one Lab setting in the game's settings file, with the game closed.
@@ -965,8 +984,9 @@ fn picture_state(said: Option<std::result::Result<String, String>>) -> String {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let own = game_settings_file().map(|f| title_values(&f)).unwrap_or_else(|_| "{}".to_owned());
     format!(
-        r#"{{"kind":"pic","rows":[{rows}],"file":{file},"values":{{{values}}},"why":{why},"running":{running},"said":{said}}}"#
+        r#"{{"kind":"pic","rows":[{rows}],"file":{file},"values":{{{values}}},"own":{own},"why":{why},"running":{running},"said":{said}}}"#
     )
 }
 
@@ -1014,11 +1034,16 @@ fn hello() {
         (run.pid != 0, run.log.clone())
     };
     let last = match &last {
-        Some(log) => format!(r#"{{"log":{},"tail":{}}}"#, json_path(log), json_lines(&read_tail(log, 10))),
+        // How that game went, read again from its log (not while it runs: it is still writing).
+        Some(log) => {
+            let report = if running { None } else { crate::report::read(log) }
+                .map_or("null".to_owned(), |r| crate::report::json(&r, &crate::report::path_beside(log)));
+            format!(r#"{{"log":{},"tail":{},"report":{report}}}"#, json_path(log), json_lines(&read_tail(log, 10)))
+        }
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"icon":{},"readyMade":{},"setup":{}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"icon":{},"readyMade":{},"setup":{},"pc":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
@@ -1034,7 +1059,44 @@ fn hello() {
         } else {
             "null".to_string()
         },
+        pc_values(),
     ));
+}
+
+/// What an Automatic choice comes to on this PC (`sysinfo`): the card's own memory, the HDR screen,
+/// Windows' languages, and what controls.ini says, where the engine looks for it.
+fn pc_values() -> String {
+    let p = paths();
+    let mut controls = Vec::new();
+    if let Ok(v) = std::env::var("HLE_CONTROLS_INI")
+        && !v.trim().is_empty()
+    {
+        controls.push(PathBuf::from(v.trim()));
+    }
+    if let Some(repo) = p.repo.as_deref() {
+        let target = repo.join("target");
+        controls.push(target.join("controls.ini"));
+        controls.push(target.join("data").join("7952987A").join("controls.ini"));
+        for b in ["release", "diag"] {
+            controls.push(target.join(b).join("controls.ini"));
+        }
+    }
+    if let Ok(f) = game_settings_file()
+        && let Some(dir) = f.parent()
+    {
+        controls.push(dir.join("controls.ini"));
+    }
+    let (camera, keys) = crate::sysinfo::controls_values(&controls);
+    let opt = |v: Option<String>| v.as_deref().map_or("null".to_string(), json_str);
+    let (hdr, nits) = crate::sysinfo::hdr_screen().map_or(("null".to_string(), 0), |(h, n)| (h.to_string(), n));
+    format!(
+        r#"{{"cardMB":{},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{}}}"#,
+        crate::sysinfo::card_mb(),
+        json_str(&crate::sysinfo::ui_language()),
+        json_str(&crate::sysinfo::locale()),
+        opt(camera),
+        opt(keys)
+    )
 }
 
 // ---------------------------------------------------------------------------------------------

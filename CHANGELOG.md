@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Evening, a clearer launcher
+- Launcher: clearer labels and descriptions; default entries say their value; regrouped tabs; a new Home, Saves
+  and Diagnostics; the game's own values shown in the lists (filled in after the first start).
+- Launcher: Open log goes to the output, with warnings explained under it; no Undo button.
+- Launcher, Cores: one short note under Fastest cores, recommended for X3D and similar processors.
+- The game writes title-values-<console>.ini next to settings.ini the first time settings are applied, for the
+  launcher to show the game's values.
+
 ## 2026-12-10 Afternoon, sky squares gone, geometry kept whole, ray tracing checks on
 - On by default now, after the tests on the last version: old 8x8 squares in the sky and fog while the camera
   turns are gone (HLE_VIEW_SLACK); streamed geometry is kept whole in card memory on 14 GB+ cards
