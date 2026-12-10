@@ -50,11 +50,14 @@ const LANG_IT_MARK: &str = "/*LANG_IT*/null";
 const LAB_MARK: &str = "/*LAB*/null";
 /// Where the page takes the Lab's engine tests (`lab.rs`, `ui/engine-tests.json`).
 const ENGINE_MARK: &str = "/*ENGINE*/null";
+/// Where the page takes what the Lab's settings did when tried here (`lab.rs`, `ui/lab-tried.json`).
+const TRIED_MARK: &str = "/*TRIED*/null";
 
 /// The page with the choices, the Italian words and the Lab's settings in it.
 fn page() -> String {
     PAGE.replacen(SPEC_MARK, SPEC.trim(), 1).replacen(LANG_IT_MARK, LANG_IT.trim(), 1).replacen(LAB_MARK, lab::LAB.trim(), 1)
         .replacen(ENGINE_MARK, lab::ENGINE.trim(), 1)
+        .replacen(TRIED_MARK, lab::TRIED.trim(), 1)
 }
 
 /// What the program was started with.
@@ -441,6 +444,9 @@ mod tests {
         assert!(!p.contains(LAB_MARK));
         assert_eq!(PAGE.matches(ENGINE_MARK).count(), 1);
         assert!(!p.contains(ENGINE_MARK));
+        assert_eq!(PAGE.matches(TRIED_MARK).count(), 1);
+        assert!(!p.contains(TRIED_MARK));
+        assert!(!lab::TRIED.to_ascii_lowercase().contains("</script"));
         assert!(!p.contains(SPEC_MARK));
         assert!(!p.contains(LANG_IT_MARK));
         assert!(!LANG_IT.to_ascii_lowercase().contains("</script"));

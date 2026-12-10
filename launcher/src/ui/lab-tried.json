@@ -1,0 +1,11 @@
+{
+ "rt_local_shadows": "Low: clean shadow edges indoors; high: blocky, stair-stepped edges.",
+ "rt_directional_shadows": "Low (the game's own): the dotted, moving sun shadow edges stayed.",
+ "directional_screen_space_shadow_quality": "3 and 0 (the game's own): no change to the grain in sunlit patches.",
+ "shadow_alpha_shadow_quality": "Medium, low and ultra, changed in F10: no change to the grain in sunlit patches.",
+ "shadow_soft_shadows": "Low, medium and ultra, changed in F10: no change to the grain in sunlit patches.",
+ "global_illumination_quality": "High, together with Lighting quality high: no change to the grain in sunlit patches, no frame rate cost seen.",
+ "lighting_quality": "High, together with Global illumination quality high: no change to the grain in sunlit patches, no frame rate cost seen.",
+ "reflection_quality": "Ultra: the grain in sunlit patches looked the same. Low is the game's own here.",
+ "volumetrics_raymarch_resolution_unclamped": "On: no change to the grain in sunlit patches."
+}

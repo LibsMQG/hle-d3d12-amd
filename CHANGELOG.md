@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Afternoon, the Lab says what was tried
+- Launcher, Lab: "Tried here" notes under the settings tried on this build, what they changed and what not.
+- Lab, Engine tests: corrected cost and result for the legacy-multiply test, the result for the sun shadow test,
+  and a new test that keeps the breakable-glass prepass on AMD (HLE_AMD_GLASS_PREPASS=1, off).
+- Lab: the compact F10 menu's rows are named as they appear in the game; clearer TAA text.
+
 ## 2026-12-10 Afternoon, first start after a pause, quick start with Frame times
 - The first start after a long pause no longer closes before the menu while the graphics driver reads its
   shader cache (HLE_DEVICE_WATCHDOG_FEED=0 turns it off).

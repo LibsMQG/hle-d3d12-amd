@@ -39,6 +39,11 @@ pub(crate) fn settings() -> Vec<(String, Vec<String>)> {
 /// which win for the same name. The release default is always one more choice: not passed.
 pub(crate) const ENGINE: &str = include_str!("ui/engine-tests.json");
 
+/// What some Lab settings did when they were tried here, with the run's log saying they ran
+/// (`ui/lab-tried.json`, key → words): shown under the setting, launcher only (the F10 menu and the
+/// game's settings file keep the setting's own words).
+pub(crate) const TRIED: &str = include_str!("ui/lab-tried.json");
+
 /// The engine tests: name and the values it takes (the release default is not one of them).
 pub(crate) fn engine_tests() -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
@@ -91,7 +96,7 @@ pub(crate) const PICTURE: &[(&str, &str, &str, &[&str])] = &[
     (
         "taa",
         "Temporal anti-aliasing",
-        "The game's own temporal anti-aliasing: 0 turns it off, 1 or 2 on (1 is the game's default). Under AMD FSR the game uses FSR's anti-aliasing instead.",
+        "The game's own temporal anti-aliasing: 0 turns it off, 1 or 2 on (the game itself sets 2). Under AMD FSR the game uses FSR's anti-aliasing instead. Tried here: 0, 1 and 2 did not change the grain in sunlit patches; lower looked a little worse.",
         &["0", "1", "2"],
     ),
     ("motion_blur", "Motion blur", "The game's motion blur.", &["off", "on"]),
@@ -262,6 +267,36 @@ mod tests {
             }
         }
         assert_eq!(resets, PICTURE.len(), "a [picture] reset setting is missing from PICTURE");
+    }
+
+    /// Every tried note is about a Lab setting, and says something.
+    #[test]
+    fn the_tried_notes_are_lab_settings() {
+        let keys: Vec<String> = settings().into_iter().map(|(k, _)| k).collect();
+        let mut n = 0;
+        for line in TRIED.lines().filter(|l| l.trim_start().starts_with('"')) {
+            let key = line.trim_start().trim_start_matches('"');
+            let key = &key[..key.find('"').unwrap()];
+            assert!(keys.iter().any(|k| k == key), "{key} is not a Lab setting");
+            assert!(line.contains(": \"") && line.len() > key.len() + 12, "{key}: no words");
+            n += 1;
+        }
+        assert!(n > 0);
+    }
+
+    /// The page's F10_KEYS are the Lab settings in the compact F10 menu's Shadows section.
+    #[test]
+    fn the_page_knows_the_f10_shadow_rows() {
+        let compact = include_str!("../../crates/hle-system/src/settings/look/compact.rs");
+        let at = compact.find("\"compact.tab.shadows\"").expect("the compact menu's Shadows section");
+        let list = &compact[at..];
+        let list = &list[list.find("&[").unwrap() + 2..list.find(']').unwrap()];
+        let keys: Vec<String> = list.split(',').map(|k| k.trim().trim_matches('"').to_owned()).filter(|k| !k.is_empty()).collect();
+        let lab: Vec<String> = settings().into_iter().map(|(k, _)| k).collect();
+        assert!(keys.iter().all(|k| lab.contains(k)), "{keys:?}");
+        let quoted = keys.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
+        let page = include_str!("ui/index.html");
+        assert!(page.contains(&format!("const F10_KEYS = [{quoted}];")), "F10_KEYS in ui/index.html differs from compact.rs");
     }
 
     /// The page lists the same rows, in the same order (its `PIC_KEYS`, ui/index.html).

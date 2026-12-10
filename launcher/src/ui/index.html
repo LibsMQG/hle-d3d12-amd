@@ -231,6 +231,11 @@ const IT = /*LANG_IT*/null;
 const LAB = /*LAB*/null;
 // The Lab's engine tests (launcher/src/lab.rs, ui/engine-tests.json): key, values, labels, label, about, look, cost.
 const ENGINE = /*ENGINE*/null;
+// What some Lab settings did when tried here (launcher/src/lab.rs, ui/lab-tried.json): key → words.
+const TRIED = /*TRIED*/null;
+// The Lab settings the F10 menu's compact style has (its Shadows section, crates/hle-system/src/settings/look/compact.rs);
+// the others are in F10 only with the classic menu style.
+const F10_KEYS = ['directional_shadow_quality', 'shadow_soft_shadows', 'rt_directional_shadows', 'directional_screen_space_shadow_quality', 'rt_local_shadows', 'shadow_alpha_shadow_quality', 'shadow_grass_shadows'];
 const IT_PATTERNS = IT ? IT.patterns.map(([r, to]) => [new RegExp(r), to]) : [];
 let LANG = 'en';
 function tr(t) {
@@ -1960,6 +1965,7 @@ function renderEngineTests(q) {
         h('div', { class: 'note' }, e.about),
         h('div', { class: 'note' }, h('b', null, 'What to look for in game:'), ' ', e.look),
         e.cost ? h('div', { class: 'note', style: 'color:var(--warn)' }, e.cost) : null,
+        e.tried ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', e.tried) : null,
         more != null ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The extra settings (Diagnostics, More) have ' + e.key + '=' + more + ': that one counts, not this choice.') : null,
         h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))),
       h('div', { class: 'ctl' }, ctl));
@@ -1984,7 +1990,7 @@ function renderLab() {
     out.push(h('div', { class: 'card', style: 'padding:12px 14px;display:flex;flex-direction:column;gap:6px' },
       h('div', { style: 'font-size:13px;font-weight:600' }, changed.length ? `${changed.length} changed: they go with each game's report` : 'Nothing changed: every setting is the game’s own'),
       h('div', { class: 'note' }, 'How to test one: change it, start, play a few minutes where it should show, close. Home then says how the game went, with these settings listed. Make the log pack (Game tab, Testing) then puts the report and the log in a zip on the Desktop: send it to us and we study it without asking you to test again.'),
-      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change these in its F10 menu (the same names, under Shadows, Quality, Textures, Water and volumetrics); what you change there shows here at once. Here they change with the game closed, for its next start.') : null,
+      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, "The game is running: the shadow rows are in its F10 menu (Shadows), and what you change there shows here at once; the others are in F10 only with the classic menu style. Here they change with the game closed, for its next start.") : null,
       lab.said ? h('div', { class: 'note', style: lab.said.level === 'bad' ? 'color:var(--bad)' : 'color:var(--ok)' }, lab.said.text) : null,
       h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, lab.file || '')));
     const groups = {};
@@ -2000,9 +2006,12 @@ function renderLab() {
           s.values.map(v => h('option', { value: v, selected: now === v }, v)));
         return h('div', { class: 'row' },
           h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
-            h('div', { class: 'note' }, s.about + ' ' + (s.live
-              ? 'Set here, it is there at the next start; the F10 menu changes it in game at once, and the last change counts (here or there). Compare the same place with it on and off.'
-              : 'Set here or in the F10 menu, it applies from the next start.'))),
+            h('div', { class: 'note' }, s.about + ' ' + (!s.live
+              ? 'Set here or in the F10 menu, it applies from the next start.'
+              : F10_KEYS.includes(s.key)
+                ? 'Set here, it is there at the next start; the F10 menu (Shadows) changes it in game at once, and the last change counts (here or there). Compare the same place with it on and off.'
+                : 'Set here, it is there at the next start; in game only the classic F10 menu style has it, and the last change counts (here or there).')),
+            TRIED && TRIED[s.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[s.key]) : null),
           h('div', { class: 'ctl' }, ctl));
       });
       out.push(h('section', null, h('h2', { class: 'lbl' }, g), h('div', { class: 'card' }, rows)));
