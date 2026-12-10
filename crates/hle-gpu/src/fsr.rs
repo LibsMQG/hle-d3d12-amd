@@ -252,7 +252,8 @@ fn pick<'a>(offered: &'a [(u64, String)], want: &str) -> Option<(u64, &'a String
     offered.iter().find(|(_, name)| name == want || name.starts_with(&format!("{want}."))).map(|(id, name)| (*id, name))
 }
 
-/// One line, at the first context and whenever the choice changes: the version and why.
+/// One line, at the first context and whenever the choice changes: the version and why (with
+/// `HLE_LOG_PARTS=1`; a version asked that the runtime does not offer is always a warning).
 fn say_choice(upscaler: &str, want: Option<&str>, why: &str, picked: Option<&String>, newest: Option<&str>) {
     static SAID: Mutex<Option<String>> = Mutex::new(None);
     let line = match (want, picked) {
@@ -268,7 +269,11 @@ fn say_choice(upscaler: &str, want: Option<&str>, why: &str, picked: Option<&Str
         if want.is_some() && picked.is_none() {
             tracing::warn!(upscaler, "{line}");
         } else {
-            tracing::info!(upscaler, "{line}");
+            // The version picked, said only with HLE_LOG_PARTS=1 (no line on by default).
+            static PARTS: OnceLock<bool> = OnceLock::new();
+            if hle_core::logging::report_on(&PARTS, "HLE_LOG_PARTS") {
+                tracing::info!(upscaler, "{line}");
+            }
         }
         *said = Some(line);
     }
