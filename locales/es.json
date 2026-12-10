@@ -153,6 +153,8 @@
         "look.start.ds_triggers.label": "Gatillos adaptativos del DualSense",
         "look.start.fg_backend.about": "Quién presenta y reparte los fotogramas generados por DLSS: el reparto propio de hle o NVIDIA Streamline (tiempos de fotograma más estables). Streamline necesita sus DLL (sl.interposer.dll y sus complementos) en una carpeta streamline junto a hle.exe o donde diga HLE_STREAMLINE_DIR. Se aplica en el próximo inicio.",
         "look.start.fg_backend.label": "Reparto de la generación de fotogramas",
+        "look.start.fsr_version.about": "Qué escalador AMD FSR se usa: Auto (el más reciente de tu tarjeta), FSR 4 o FSR 3.1. En tarjetas anteriores a RDNA 4, FSR 3.1 puede mostrar menos estelas en bloques en movimiento. HLE_FSR_VERSION y la elección del lanzador van primero. Se aplica en el próximo inicio: el escalador no se rehace mientras juegas.",
+        "look.start.fsr_version.label": "Versión de FSR",
         "look.start.fixed": "Fijado por el entorno o la línea de órdenes: aquí no se cambia.",
         "look.start.fixed_by": "Fijado por {0}: no se usa la elección del menú.",
         "look.start.graphics_preset.about": "Aplica un perfil gráfico reversible: escalado Ultra Performance y texturas dos niveles más bajas. No cambia la resolución, la generación de fotogramas, los presupuestos de memoria ni otros ajustes. Pulsa A para aplicar o restaurar los valores anteriores.",

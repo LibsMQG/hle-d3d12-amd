@@ -152,6 +152,8 @@
         "look.start.ds_triggers.label": "DualSense adaptive triggers",
         "look.start.fg_backend.about": "Who presents and paces DLSS's generated frames: hle's own pacer, or NVIDIA Streamline (steadier frame times). Streamline needs its DLLs (sl.interposer.dll and its plugins) in a streamline folder beside hle.exe or where HLE_STREAMLINE_DIR says. Takes effect at the next start.",
         "look.start.fg_backend.label": "Frame generation pacing",
+        "look.start.fsr_version.about": "Which AMD FSR upscaler runs: Auto (the newest your card has), FSR 4 or FSR 3.1. On cards before RDNA 4, FSR 3.1 can show less blocky ghosting in motion. HLE_FSR_VERSION and the launcher's choice go first. Takes effect at the next start: the upscaler is not made again while playing.",
+        "look.start.fsr_version.label": "FSR version",
         "look.start.fixed": "Fixed by the environment or the command line: not changed here.",
         "look.start.fixed_by": "Fixed by {0}: the menu’s choice is not used.",
         "look.start.graphics_preset.about": "Applies a reversible graphics preset: ultra-performance upscaling and textures two levels down. It leaves resolution, frame generation, memory budgets and other settings unchanged. Press A to apply or restore the previous values.",

@@ -578,6 +578,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The FSR version chosen in the window reaches the engine as `HLE_FSR_VERSION` (`launcher.ps1
+    /// -Settings <file> -PrintArgs`, which keeps nothing); Automatic passes none, and the engine picks.
+    #[cfg(windows)]
+    #[test]
+    fn the_fsr_version_is_passed_to_the_engine() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let script = repo.join("scripts").join("launcher.ps1");
+        let line = |choice: &str| -> Option<String> {
+            let file = std::env::temp_dir().join(format!("hle-launcher-fsr-{}-{choice}.ini", std::process::id()));
+            std::fs::write(&file, format!("FsrVersion={choice}\r\n")).expect("choices file written");
+            let out = powershell()
+                .arg("-File")
+                .arg(&script)
+                .arg("-Settings")
+                .arg(&file)
+                .arg("-PrintArgs")
+                .env_remove("HLE_FSR_VERSION")
+                .output();
+            let _ = std::fs::remove_file(&file);
+            let out = out.ok()?;
+            assert!(out.status.success(), "launcher.ps1 -PrintArgs failed: {}", String::from_utf8_lossy(&out.stderr));
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let Some(asked) = line("3.1") else {
+            eprintln!("no powershell.exe here: not checked");
+            return;
+        };
+        assert!(asked.contains("HLE_FSR_VERSION=3.1"), "{asked}");
+        assert!(line("4").expect("ran").contains("HLE_FSR_VERSION=4"));
+        assert!(!line("auto").expect("ran").contains("HLE_FSR_VERSION"));
+    }
+
     /// Match this screen takes the screen the game opens on, Windows' main one, whichever side it is on
     /// and whatever the others are (`launcher.ps1 -ScreenCheck -Screens`, made-up screens). Sizes are a
     /// display mode's real pixels, so a 150 % text size changes nothing here.

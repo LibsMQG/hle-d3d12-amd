@@ -147,6 +147,8 @@
         "look.start.ds_triggers.label": "Grilletti adattivi DualSense",
         "look.start.fg_backend.about": "Chi presenta e cadenza i frame generati da DLSS: il cadenzatore di hle o NVIDIA Streamline (tempi dei frame più stabili). Streamline richiede le sue DLL (sl.interposer.dll e i suoi plugin) in una cartella streamline accanto a hle.exe o dove indica HLE_STREAMLINE_DIR. Ha effetto al prossimo avvio.",
         "look.start.fg_backend.label": "Cadenza della generazione di frame",
+        "look.start.fsr_version.about": "Quale upscaler AMD FSR usare: Auto (il più recente della tua scheda), FSR 4 o FSR 3.1. Sulle schede prima di RDNA 4, FSR 3.1 può mostrare meno scie a blocchi in movimento. HLE_FSR_VERSION e la scelta del launcher vengono prima. Ha effetto al prossimo avvio: l'upscaler non viene rifatto mentre giochi.",
+        "look.start.fsr_version.label": "Versione FSR",
         "look.start.fixed": "Fissato dall'ambiente o dalla riga di comando: non modificabile qui.",
         "look.start.fixed_by": "Fissato da {0}: la scelta del menu non viene usata.",
         "look.start.graphics_preset.about": "Applica un preset grafico reversibile: upscaling in ultra prestazioni e texture due livelli più in basso. Non modifica risoluzione, generazione di frame, budget di memoria e altre impostazioni. Premi A per applicare o ripristinare i valori precedenti.",

@@ -148,6 +148,7 @@ $options = [ordered]@{
     HdrMaxNits      = @(@('auto', "The screen's own"), @('400', '400 nits'), @('600', '600 nits'), @('800', '800 nits'), @('1000', '1000 nits'),
         @('1500', '1500 nits'), @('2000', '2000 nits'), @('4000', '4000 nits'))
     HdrPaperWhite   = @(@('auto', '150 nits (default)'), @('100', '100 nits'), @('200', '200 nits'), @('250', '250 nits'), @('300', '300 nits'), @('400', '400 nits'))
+    FsrVersion      = @(@('auto', 'Automatic'), @('4', 'FSR 4'), @('3.1', 'FSR 3.1'))
     Sharpening      = @(@('off', 'Off'), @('0.25', 'Light'), @('0.5', 'Medium'), @('0.75', 'Strong'), @('1', 'Strongest'))
     TextureDetail   = @(@('full', 'Full'), @('1', 'One level lower'), @('2', 'Two levels lower'))
     Exposure        = @(@('0', 'Normal'), @('-1', 'Darker (-1)'), @('-0.5', 'A little darker (-0.5)'), @('0.5', 'A little brighter (+0.5)'), @('1', 'Brighter (+1)'))
@@ -214,6 +215,7 @@ $help = @{
     NoTearing       = 'Turns off tearing: no torn band across the picture, a little more latency. Leave it allowed with a variable refresh rate (FreeSync) screen (HLE_NO_TEARING).'
     HdrMaxNits      = "The brightest the screen shows, told to the game in HDR. The screen's own value is read from it; set it by hand when highlights look flat or clipped (HLE_HDR_MAX_NITS)."
     HdrPaperWhite   = 'How bright the menus and the HUD are in HDR, in nits (HLE_HDR_PAPER_WHITE).'
+    FsrVersion      = "Which AMD FSR upscaler runs (HLE_FSR_VERSION): FSR 4 or FSR 3.1. Automatic: the newest your card has. On cards before RDNA 4 (an RX 7000 or older), FSR 3.1 can show less blocky ghosting in motion. When set here, it wins over the F10 menu; HLE_FSR_VERSION set in Windows or in Extra settings wins over both. Takes effect at the start: the F10 menu's choice waits for the next one."
     Sharpening      = "Sharpens the upscaled picture with FSR's own sharpening; nothing with the game's own upscaler (HLE_SHARPENING)."
     TextureDetail   = 'Textures one or two levels coarser at every distance, for a graphics card whose memory fills up. Recommended: Full (HLE_TEXTURE_DETAIL).'
     Exposure        = 'How bright the game starts; the F10 menu changes it while you play (HLE_EXPOSURE).'
@@ -1168,6 +1170,8 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.Hdr -eq 'on' -and $S.HdrMaxNits -ne 'auto') { $more.HLE_HDR_MAX_NITS = $S.HdrMaxNits }
     if ($S.Hdr -eq 'on' -and $S.HdrPaperWhite -ne 'auto') { $more.HLE_HDR_PAPER_WHITE = $S.HdrPaperWhite }
     if ($S.Sharpening -ne 'off') { $more.HLE_SHARPENING = $S.Sharpening }
+    # (HLE_FSR_VERSION already in the environment goes first, as in the engine.)
+    if ($S.FsrVersion -ne 'auto' -and -not $env:HLE_FSR_VERSION) { $more.HLE_FSR_VERSION = $S.FsrVersion }
     if ($S.TextureDetail -ne 'full') { $more.HLE_TEXTURE_DETAIL = $S.TextureDetail }
     if ($S.Exposure -ne '0') { $more.HLE_EXPOSURE = $S.Exposure }
     if ($S.HudScale -ne '100%') { $more.HLE_HUD_SCALE = $S.HudScale }

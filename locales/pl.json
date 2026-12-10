@@ -151,6 +151,8 @@
         "look.start.ds_triggers.label": "Adaptacyjne spusty DualSense",
         "look.start.fg_backend.about": "Co wyświetla klatki generowane przez DLSS i rozkłada je w czasie: własny mechanizm hle albo NVIDIA Streamline (równiejsze czasy klatek). Streamline potrzebuje swoich bibliotek DLL (sl.interposer.dll i jego wtyczek) w folderze streamline obok hle.exe lub w miejscu wskazanym przez HLE_STREAMLINE_DIR. Działa od następnego uruchomienia.",
         "look.start.fg_backend.label": "Wyświetlanie generowanych klatek",
+        "look.start.fsr_version.about": "Który upscaler AMD FSR działa: Auto (najnowszy dostępny dla karty), FSR 4 lub FSR 3.1. Na kartach sprzed RDNA 4 FSR 3.1 może dawać mniej blokowych smug w ruchu. HLE_FSR_VERSION i wybór w launcherze mają pierwszeństwo. Działa od następnego uruchomienia: upscaler nie jest tworzony od nowa w trakcie gry.",
+        "look.start.fsr_version.label": "Wersja FSR",
         "look.start.fixed": "Ustawione przez środowisko lub wiersz poleceń: nie można tego zmienić tutaj.",
         "look.start.fixed_by": "Ustawione przez {0}: wybór z menu nie jest używany.",
         "look.start.graphics_preset.about": "Włącza odwracalny profil grafiki: skalowanie w trybie ultra wydajności i tekstury o dwa poziomy niżej. Nie zmienia rozdzielczości, generowania klatek, budżetów pamięci ani innych ustawień. Naciśnij A, aby zastosować profil lub przywrócić poprzednie wartości.",

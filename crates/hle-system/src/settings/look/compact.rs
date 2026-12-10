@@ -28,7 +28,7 @@ use super::{Canvas, Font, Item, Line, Rgb, Section, Tab, rows, t, unused};
 const LAYOUT: &[(&str, &[&str])] = &[
     (
         "compact.tab.smooth",
-        &["upscaler", "upscaler_mode", "frame_generation", "frame_generator", "frame_rate", "antilag2", "reflex", "sync_interval"],
+        &["upscaler", "upscaler_mode", "+fsr_version", "frame_generation", "frame_generator", "frame_rate", "antilag2", "reflex", "sync_interval"],
     ),
     (
         "compact.tab.image",

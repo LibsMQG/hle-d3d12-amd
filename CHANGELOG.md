@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Night, FSR version as a choice
+
+- FSR 4 or FSR 3.1 can be chosen: "FSR version" on the launcher's Graphics tab and a row of the F10 menu
+  (HLE_FSR_VERSION). Automatic stays the newest the card has, as before. The F10 menu's choice takes effect at
+  the next start. On cards before RDNA 4, FSR 3.1 may show less blocky ghosting in motion.
+- One log line at the start says which FSR version runs and why.
+
 ## 2026-12-10 Night, AMD's DLLs kept across updates
 
 - Launcher: Get AMD's DLLs no longer downloads them again (about 83 MB) after every update. The ones already

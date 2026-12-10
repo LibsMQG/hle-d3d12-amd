@@ -155,6 +155,8 @@
         "look.start.ds_triggers.label": "Adaptive Trigger des DualSense",
         "look.start.fg_backend.about": "Wer die von DLSS erzeugten Bilder ausgibt und taktet: hles eigener Taktgeber oder NVIDIA Streamline (gleichmäßigere Bildzeiten). Streamline braucht seine DLLs (sl.interposer.dll und seine Plugins) in einem Ordner streamline neben hle.exe oder dort, wohin HLE_STREAMLINE_DIR zeigt. Gilt ab dem nächsten Start.",
         "look.start.fg_backend.label": "Takt der Bildgenerierung",
+        "look.start.fsr_version.about": "Welcher AMD-FSR-Upscaler läuft: Auto (der neueste deiner Karte), FSR 4 oder FSR 3.1. Auf Karten vor RDNA 4 kann FSR 3.1 in Bewegung weniger blockige Schlieren zeigen. HLE_FSR_VERSION und die Wahl im Launcher gehen vor. Gilt ab dem nächsten Start: der Upscaler wird während des Spiels nicht neu erstellt.",
+        "look.start.fsr_version.label": "FSR-Version",
         "look.start.fixed": "Durch Umgebung oder Befehlszeile festgelegt: hier nicht geändert.",
         "look.start.fixed_by": "Durch {0} festgelegt: die Wahl im Menü wird nicht verwendet.",
         "look.start.graphics_preset.about": "Wendet ein umkehrbares Grafikprofil an: Upscaling-Modus Ultra Performance und Texturdetails zwei Stufen niedriger. Auflösung, Frame Generation, Speicherbudgets und andere Einstellungen bleiben unverändert. A wendet an oder stellt die vorherigen Werte wieder her.",

@@ -3792,10 +3792,11 @@ fn create() -> windows::core::Result<Host> {
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
-        let vendor_id = adapter
+        let (vendor_id, device_id) = adapter
             .as_ref()
             .and_then(|a| a.GetDesc1().ok())
-            .map_or(0, |d| d.VendorId);
+            .map_or((0, 0), |d| (d.VendorId, d.DeviceId));
+        crate::fsr::note_card(vendor_id, device_id);
         let copy_enhanced_barrier = copy_enhanced_barrier_for_vendor(
             vendor_id,
             std::env::var("HLE_COPY_ENHANCED_BARRIER").ok().as_deref(),

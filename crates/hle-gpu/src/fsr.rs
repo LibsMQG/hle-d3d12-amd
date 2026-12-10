@@ -185,7 +185,7 @@ struct Runtime {
 }
 
 /// What a context is made with: the runtime, the flags asked, the largest render and output sizes,
-/// the headers' version and a version asked for (`HLE_FSR_VERSION`).
+/// the headers' version and a version asked for (`HLE_FSR_VERSION` or Auto, [`choose`]).
 type Made = (usize, u32, [u32; 2], [u32; 2], Option<u32>, Option<u64>);
 
 /// The last context made, kept when the title lets it go (`HLE_FSR_KEEP`, on unless `0`): the
@@ -201,6 +201,77 @@ fn keep_on() -> bool {
 
 fn keep_from(value: Option<&str>) -> bool {
     value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// The FSR version asked for, by `HLE_FSR_VERSION` (`4`, `3.1`, or a full name the runtime
+/// offers; the launcher's "FSR version" and the F10 menu's row come through it): `None` for Auto
+/// (unset, empty or `auto`).
+fn want_from(value: Option<&str>) -> Option<String> {
+    let v = value?.trim();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("auto")).then(|| v.to_owned())
+}
+
+/// Auto picks FSR 3.1 on the cards before RDNA 4: off until the run with `HLE_FSR_VERSION=3.1`
+/// on an RDNA 3 card says whether FSR 4's blocky ghosting in motion goes; Auto is
+/// then the runtime's newest, as before.
+const AUTO_31_BEFORE_RDNA4: bool = false;
+
+/// An RDNA 4 card by its PCI ids: AMD's, Navi 48 (0x7550..) or Navi 44 (0x7590..), the device
+/// ids of the 0x755x..0x75Fx range.
+fn rdna4(vendor: u32, device: u32) -> bool {
+    vendor == 0x1002 && (0x7550..=0x75FF).contains(&device)
+}
+
+/// The host card's PCI vendor and device ids, from the host device's adapter.
+static CARD: OnceLock<(u32, u32)> = OnceLock::new();
+
+/// Notes the host card (once, at the host device's making).
+pub(crate) fn note_card(vendor: u32, device: u32) {
+    let _ = CARD.set((vendor, device));
+}
+
+fn card() -> Option<(u32, u32)> {
+    CARD.get().copied()
+}
+
+/// The version to ask the runtime for (`None`: none asked, the runtime takes its newest) and why.
+fn choose(want: &Option<String>, card: Option<(u32, u32)>, auto_31: bool) -> (Option<String>, &'static str) {
+    match (want, card) {
+        (Some(v), _) => (Some(v.clone()), "asked by HLE_FSR_VERSION (the launcher's or the F10 menu's choice)"),
+        (None, Some((vendor, device))) if auto_31 && !rdna4(vendor, device) => {
+            (Some("3.1".to_owned()), "Auto: FSR 3.1 on a card before RDNA 4")
+        }
+        (None, None) if auto_31 => (None, "Auto: the card is not known, the runtime's newest"),
+        (None, _) => (None, "Auto: the runtime's newest"),
+    }
+}
+
+/// The runtime's version named `want`: the same name, or the newest of its line (`4` is 4.x.y,
+/// `3.1` is 3.1.y; the runtime lists the newest first).
+fn pick<'a>(offered: &'a [(u64, String)], want: &str) -> Option<(u64, &'a String)> {
+    offered.iter().find(|(_, name)| name == want || name.starts_with(&format!("{want}."))).map(|(id, name)| (*id, name))
+}
+
+/// One line, at the first context and whenever the choice changes: the version and why.
+fn say_choice(upscaler: &str, want: Option<&str>, why: &str, picked: Option<&String>, newest: Option<&str>) {
+    static SAID: Mutex<Option<String>> = Mutex::new(None);
+    let line = match (want, picked) {
+        (None, _) => format!("FSR version: {} ({why})", newest.unwrap_or("?")),
+        (Some(_), Some(p)) => format!("FSR version: {p} ({why})"),
+        (Some(w), None) => format!(
+            "FSR version: {w} asked ({why}) but the runtime does not offer it; the runtime's newest, {}, runs",
+            newest.unwrap_or("?")
+        ),
+    };
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.as_deref() != Some(line.as_str()) {
+        if want.is_some() && picked.is_none() {
+            tracing::warn!(upscaler, "{line}");
+        } else {
+            tracing::info!(upscaler, "{line}");
+        }
+        *said = Some(line);
+    }
 }
 
 /// The kept runtime made with `made`, if no title context uses it: taken, its user counted.
@@ -314,22 +385,11 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
-    let mut override_desc = std::env::var("HLE_FSR_VERSION")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .and_then(|want| {
-            ffx::versions(library, ffx::CREATE_UPSCALE)
-                .into_iter()
-                .find(|(_, name)| name == &want || name.starts_with(&format!("{want}.")))
-                .map(|(id, name)| {
-                    tracing::info!(requested = %want, selected = %name, id = format_args!("{id:#x}"), "FSR: overriding upscaler version (HLE_FSR_VERSION)");
-                    ffx::OverrideVersion {
-                        header: Header::new(ffx::OVERRIDE_VERSION),
-                        version_id: id,
-                    }
-                })
-        });
+    let offered = ffx::versions(library, ffx::CREATE_UPSCALE);
+    let (want, why) = choose(&want_from(std::env::var("HLE_FSR_VERSION").ok().as_deref()), card(), AUTO_31_BEFORE_RDNA4);
+    let picked = want.as_deref().and_then(|want| pick(&offered, want));
+    say_choice(name, want.as_deref(), why, picked.map(|(_, n)| n), offered.first().map(|(_, n)| n.as_str()));
+    let mut override_desc = picked.map(|(id, _)| ffx::OverrideVersion { header: Header::new(ffx::OVERRIDE_VERSION), version_id: id });
     if version.is_some() {
         if let Some(ref mut ov) = override_desc {
             version_desc.header.next = &mut ov.header;
@@ -604,9 +664,54 @@ pub(crate) fn report(frames: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Made, Runtime, ffx, keep_from, parse_pre_exposure, parse_without_auto_exposure, take_kept};
+    use super::{
+        Made, Runtime, choose, ffx, keep_from, parse_pre_exposure, parse_without_auto_exposure, pick, rdna4, take_kept, want_from,
+    };
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn the_fsr_version_comes_from_the_choice_and_the_card() {
+        // HLE_FSR_VERSION: unset, empty or auto is Auto; a name is asked as given.
+        assert_eq!(want_from(None), None);
+        assert_eq!(want_from(Some("")), None);
+        assert_eq!(want_from(Some(" Auto ")), None);
+        assert_eq!(want_from(Some("3.1")), Some("3.1".to_owned()));
+        assert_eq!(want_from(Some(" 4 ")), Some("4".to_owned()));
+        // RDNA 4 by device id: the RX 9070 XT (0x7550) and 9060 XT (0x7590) are, the RX 7900 XTX
+        // (0x744c), an RX 6800 XT (0x73bf) and another maker's 0x7550 are not.
+        assert!(rdna4(0x1002, 0x7550));
+        assert!(rdna4(0x1002, 0x7590));
+        assert!(!rdna4(0x1002, 0x744c));
+        assert!(!rdna4(0x1002, 0x73bf));
+        assert!(!rdna4(0x10de, 0x7550));
+        let xtx = Some((0x1002, 0x744c));
+        let r9070 = Some((0x1002, 0x7550));
+        // A choice wins on any card, with Auto's rule on or off.
+        for auto_31 in [false, true] {
+            for card in [xtx, r9070, None] {
+                assert_eq!(choose(&Some("4".to_owned()), card, auto_31).0.as_deref(), Some("4"));
+                assert_eq!(choose(&Some("3.1".to_owned()), card, auto_31).0.as_deref(), Some("3.1"));
+            }
+        }
+        // Auto today: the runtime's newest on every card.
+        for card in [xtx, r9070, None] {
+            assert_eq!(choose(&None, card, false).0, None);
+        }
+        // Auto with the rule on: 3.1 before RDNA 4, the newest on RDNA 4 or an unknown card.
+        assert_eq!(choose(&None, xtx, true).0.as_deref(), Some("3.1"));
+        assert_eq!(choose(&None, r9070, true).0, None);
+        assert_eq!(choose(&None, None, true).0, None);
+        // The runtime's versions, newest first: a line picks its newest, a full name itself.
+        let offered = vec![(0x41, "4.1.2".to_owned()), (0x40, "4.0.2".to_owned()), (0x31, "3.1.5".to_owned())];
+        assert_eq!(pick(&offered, "4").map(|(id, _)| id), Some(0x41));
+        assert_eq!(pick(&offered, "3.1").map(|(id, _)| id), Some(0x31));
+        assert_eq!(pick(&offered, "4.0.2").map(|(id, _)| id), Some(0x40));
+        assert_eq!(pick(&offered, "3"), Some((0x31, &offered[2].1)));
+        assert_eq!(pick(&offered, "2"), None);
+        // ("4" is not "41.0": the line ends at a dot.)
+        assert_eq!(pick(&[(1, "41.0".to_owned())], "4"), None);
+    }
 
     #[test]
     fn a_context_made_alike_is_handed_back_only_when_unused() {

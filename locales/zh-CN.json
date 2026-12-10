@@ -155,6 +155,8 @@
         "look.start.ds_triggers.label": "DualSense 自适应扳机",
         "look.start.fg_backend.about": "由谁呈现并控制 DLSS 生成帧的节奏：hle 自带的节奏控制，或 NVIDIA Streamline（帧时间更稳定）。Streamline 需要其 DLL（sl.interposer.dll 及其插件）位于 hle.exe 旁的 streamline 文件夹，或 HLE_STREAMLINE_DIR 指向的位置。下次启动时生效。",
         "look.start.fg_backend.label": "帧生成节奏",
+        "look.start.fsr_version.about": "使用哪种 AMD FSR 超分辨率：自动（显卡支持的最新版本）、FSR 4 或 FSR 3.1。在 RDNA 4 之前的显卡上，FSR 3.1 在运动中可能出现更少的块状拖影。HLE_FSR_VERSION 和启动器中的选择优先。下次启动时生效：游戏中不会重建超分辨率。",
+        "look.start.fsr_version.label": "FSR 版本",
         "look.start.fixed": "已由环境变量或命令行固定：此处不更改。",
         "look.start.fixed_by": "已由 {0} 固定：不使用菜单中的选择。",
         "look.start.graphics_preset.about": "应用可撤销的图形性能预设：超高性能缩放，并将纹理细节降低两级。不会更改分辨率、帧生成、显存预算或其他设置。按 A 应用预设或恢复之前的数值。",

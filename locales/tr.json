@@ -152,6 +152,8 @@
         "look.start.ds_triggers.label": "DualSense uyarlanabilir tetikleri",
         "look.start.fg_backend.about": "DLSS’in ürettiği kareleri kimin sunduğu ve ritmini kimin verdiği: hle’ın kendi ritim ayarlayıcısı veya NVIDIA Streamline (daha dengeli kare süreleri). Streamline’ın DLL’lerine (sl.interposer.dll ve eklentileri) hle.exe’nin yanındaki bir streamline klasöründe veya HLE_STREAMLINE_DIR’in gösterdiği yerde ihtiyacı vardır. Bir sonraki başlatmada uygulanır.",
         "look.start.fg_backend.label": "Kare üretimi ritmi",
+        "look.start.fsr_version.about": "Hangi AMD FSR ölçekleyicisinin çalışacağı: Otomatik (kartınızdaki en yenisi), FSR 4 veya FSR 3.1. RDNA 4 öncesi kartlarda FSR 3.1 hareket hâlinde daha az bloklu iz gösterebilir. HLE_FSR_VERSION ve başlatıcıdaki seçim önce gelir. Bir sonraki başlatmada uygulanır: ölçekleyici oyun sırasında yeniden oluşturulmaz.",
+        "look.start.fsr_version.label": "FSR sürümü",
         "look.start.fixed": "Ortam veya komut satırı tarafından sabitlendi: burada değiştirilmez.",
         "look.start.fixed_by": "{0} ile sabitlendi: menü seçimi kullanılmaz.",
         "look.start.graphics_preset.about": "Geri alınabilir bir grafik profili uygular: Ultra Performance yükseltme ve iki kademe düşük doku ayrıntısı. Çözünürlük, kare oluşturma, bellek bütçeleri ve diğer ayarlar değişmez. Uygulamak veya önceki değerleri geri yüklemek için A tuşuna basın.",

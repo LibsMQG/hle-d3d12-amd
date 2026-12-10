@@ -114,6 +114,14 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("HLE_HAPTICS_GAIN_DB"),
     },
+    // (The upscaler's FidelityFX context is the title's, made again only when its renderer is:
+    // the version is taken at the next start, never live.)
+    Start {
+        key: "fsr_version",
+        store: Store::Menu,
+        values: &[("auto", "menu.choice.auto"), ("4", "FSR 4"), ("3.1", "FSR 3.1")],
+        first: Some("HLE_FSR_VERSION"),
+    },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("HLE_MFG_UNLOCKER") },
     Start {
         key: "fg_backend",
