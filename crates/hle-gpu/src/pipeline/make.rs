@@ -2036,8 +2036,11 @@ fn progress() {
         let mut in_play_making = false;
         let mut in_play_rebuild = false;
         let mut done_still_since: Option<Instant> = None;
+        // Since when the "Applying settings" panel shows ([`applying_shown`]).
+        let mut applying: Option<Instant> = None;
         loop {
-            std::thread::sleep(if in_play_making || in_play_rebuild { PLAY_LOOK } else { Duration::from_millis(250) });
+            let reset_recent = crate::host::reset_asked_within(Instant::now(), APPLYING_WINDOW);
+            std::thread::sleep(if in_play_making || in_play_rebuild || reset_recent { PLAY_LOOK } else { Duration::from_millis(250) });
             still_workers_end(Instant::now());
             if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
                 && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
@@ -2115,6 +2118,30 @@ fn progress() {
                         }
                         continue;
                     }
+                    // A change of the F10 menu made the title reset its frame with no pipeline to
+                    // make: it shows no picture for a few seconds (run 7: 1.4 to 4.2 s). Its last one
+                    // again, under "Applying settings", until it shows one or the window has passed.
+                    let still = crate::host::title_still(now);
+                    let recent = crate::host::reset_asked_within(now, APPLYING_WINDOW);
+                    if (shown.is_none() || applying.is_some()) && applying_shown(crate::host::still_bar(), still, recent) {
+                        if applying.is_none() {
+                            applying = Some(now);
+                            crate::overlay::show_at_top(applying_panel());
+                        }
+                        if let Some(host) = crate::host::host() {
+                            host.present_again();
+                        }
+                        continue;
+                    }
+                    if let Some(since) = applying.take() {
+                        crate::overlay::hide_top();
+                        if applying_report() {
+                            tracing::info!(
+                                still_ms = (now - since + crate::host::STILL_AFTER).as_millis() as u64,
+                                "settings applied by the title's frame reset: the picture stood still (Applying settings shown)"
+                            );
+                        }
+                    }
                     done_still_since = None;
                     in_play_rebuild = false;
                     in_play_making = false;
@@ -2132,6 +2159,10 @@ fn progress() {
             } else {
                 empty_since = None;
                 done_still_since = None;
+                // Pipelines to make after all: "Rebuilding shaders" takes the panel's place.
+                if applying.take().is_some() {
+                    shown = None;
+                }
             }
             let in_play = !hold && crate::host::still_bar();
             let now = Instant::now();
@@ -2201,6 +2232,37 @@ const PLAY_LOOK: Duration = Duration::from_millis(100);
 /// is [`SHOWN_FROM`] or more.
 fn in_play_shown(in_play: bool, shown: bool, of: u64, title_still: bool) -> bool {
     in_play && (shown || title_still || of >= SHOWN_FROM)
+}
+
+/// How long after a change of the F10 menu asks for the title's frame reset a standstill of the
+/// title shows "Applying settings": run 7's longest pause was 4.2 s after the change.
+const APPLYING_WINDOW: Duration = Duration::from_secs(10);
+
+/// Whether "Applying settings" shows: the bar is on (`HLE_REBUILD_BAR`), the title has shown no
+/// picture for [`crate::host::STILL_AFTER`], and a frame reset was asked for within
+/// [`APPLYING_WINDOW`]. (With pipelines to make, "Rebuilding shaders" shows instead.)
+fn applying_shown(bar_on: bool, title_still: bool, reset_recent: bool) -> bool {
+    bar_on && title_still && reset_recent
+}
+
+/// The line said once per pause, behind `HLE_APPLYING_REPORT=1` (or `HLE_LOG_REPORTS=1`).
+fn applying_report() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    hle_core::logging::report_on(&ON, "HLE_APPLYING_REPORT")
+}
+
+/// "Applying settings", in our look's wait card: the words alone, no count (nothing is counted).
+fn applying_panel() -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    const COLUMNS: u16 = 54;
+    Panel {
+        columns: COLUMNS,
+        rows: vec![Row {
+            band: Band::Plain,
+            spans: vec![Span { column: 0, text: hle_core::i18n::text("overlay.wait.applying").into(), tone: Tone::Text }],
+        }],
+    }
+    .fit(COLUMNS)
 }
 
 /// How long the panel of a rebuild in play, all made, stays while the title still shows no picture.
@@ -4211,8 +4273,9 @@ mod tests {
         assert_eq!(words(catalogs[0].1, "overlay.wait.compiling"), "Compiling shaders");
         assert_eq!(words(catalogs[0].1, "overlay.wait.loading"), "Loading shaders");
         assert_eq!(words(catalogs[0].1, "overlay.wait.rebuilding"), "Rebuilding shaders");
+        assert_eq!(words(catalogs[0].1, "overlay.wait.applying"), "Applying settings");
         for (language, json) in catalogs {
-            for key in ["overlay.wait.compiling", "overlay.wait.loading", "overlay.wait.rebuilding"] {
+            for key in ["overlay.wait.compiling", "overlay.wait.loading", "overlay.wait.rebuilding", "overlay.wait.applying"] {
                 let words = words(json, key);
                 assert!(!words.contains('·') && !words.contains(','), "{language}: {key} = {words}");
                 assert!(hle_core::i18n::display_width(words) <= 26, "{language}: {key} = {words}");
@@ -4221,6 +4284,20 @@ mod tests {
                 assert!(!json.contains(gone), "{language} still has {gone}");
             }
         }
+    }
+
+    #[test]
+    fn applying_settings_shows_only_for_a_reset_asked_while_the_title_stands_still() {
+        assert!(applying_shown(true, true, true));
+        // HLE_REBUILD_BAR=0 turns it off too.
+        assert!(!applying_shown(false, true, true));
+        // The title goes on: nothing to show.
+        assert!(!applying_shown(true, false, true));
+        // A standstill with no change of the menu (a load, a hitch): not ours to name.
+        assert!(!applying_shown(true, true, false));
+        assert!(APPLYING_WINDOW >= Duration::from_millis(4180), "run 7's longest pause");
+        let panel = applying_panel();
+        assert_eq!(panel.rows.len(), 1);
     }
 
     #[test]

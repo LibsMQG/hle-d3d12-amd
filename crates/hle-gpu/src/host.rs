@@ -18531,6 +18531,33 @@ fn still_bar_from(value: Option<&str>) -> bool {
 /// pipelines in play shows the panel: a hitch shorter than this does not flash it.
 pub(crate) const STILL_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// When a change of the F10 menu last asked for the title's frame reset (ms since [`reset_epoch`],
+/// plus one; 0: never): the title then shows no picture for 1.5 to 4 s while it makes its
+/// renderer again, mostly with no pipeline to make (2026-12-10, run 7: 23 such pauses, no panel).
+static RESET_ASKED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn reset_epoch() -> std::time::Instant {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
+
+/// A change of the F10 menu asked for the title's frame reset (`When::Reset`): the "Applying
+/// settings" panel may show while the title stands still ([`reset_asked_within`]).
+pub fn note_reset_asked() {
+    let ms = reset_epoch().elapsed().as_millis() as u64;
+    RESET_ASKED_MS.store(ms + 1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a frame reset was asked for less than `window` before `now`.
+pub(crate) fn reset_asked_within(now: std::time::Instant, window: std::time::Duration) -> bool {
+    asked_within(RESET_ASKED_MS.load(std::sync::atomic::Ordering::Relaxed), now.saturating_duration_since(reset_epoch()), window)
+}
+
+/// [`reset_asked_within`] from the stored value (0: never) and the time since the epoch.
+fn asked_within(stored: u64, now: std::time::Duration, window: std::time::Duration) -> bool {
+    stored != 0 && (now.as_millis() as u64).saturating_sub(stored - 1) < window.as_millis() as u64
+}
+
 /// The title's last picture: its texture and planes (held, so a title that lets them go while it
 /// stands still leaves them to us until its next present), the frame, and when.
 type Still = (
@@ -20767,5 +20794,20 @@ mod still_bar_tests {
         assert!(stood_still(t0, t0 + Duration::from_millis(4723)));
         // A clock read before the present: not still.
         assert!(!stood_still(t0 + Duration::from_secs(1), t0));
+    }
+
+    #[test]
+    fn a_reset_asked_counts_for_its_window_only() {
+        use super::asked_within;
+        let w = Duration::from_secs(10);
+        // Never asked.
+        assert!(!asked_within(0, Duration::from_secs(5), w));
+        // Asked at 0 ms (stored as 1).
+        assert!(asked_within(1, Duration::ZERO, w));
+        assert!(asked_within(1, Duration::from_millis(4180), w));
+        assert!(!asked_within(1, w, w));
+        // Asked at 100 s, looked at 104 s and 111 s.
+        assert!(asked_within(100_001, Duration::from_secs(104), w));
+        assert!(!asked_within(100_001, Duration::from_secs(111), w));
     }
 }

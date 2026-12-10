@@ -104,6 +104,13 @@ impl Opt {
         }
     }
 
+    /// Whether choice `i` is one this run does not have, so the F10 menu does not show it: an
+    /// upscaler found missing at the start (DittoSR with no folder, DLSS on a card without it),
+    /// as the upscaler or as the frame generator ([`hidden_choice`]).
+    fn hidden(&self, i: usize) -> bool {
+        self.def.choices.get(i).is_some_and(|c| hidden_choice(self.def.target, c.value, hle_gpu::dlss::unavailable))
+    }
+
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
     fn display_text(&self, pick: Pick) -> String {
         match pick {
@@ -139,6 +146,52 @@ impl Opt {
         }
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+/// Whether the choice of `value` for `target` needs an upscaler `missing` says this run lacks
+/// (`hle_gpu::dlss::unavailable`): the upscaler's DLSS, FSR or DittoSR, or the frame generator's
+/// dlss, fsr or ditto, each of which goes by its upscaler's runtime (MVFG by none). Asked for,
+/// one left the title's own upscaler after a frame reset for nothing, or no frame generation
+/// (2026-12-10, run 7: DittoSR with no folder and DLSS on an AMD card, 1.5 s each), so the F10
+/// menu does not show it and a saved value of it goes back to the default ([`drop_hidden`]).
+fn hidden_choice(target: Target, value: f64, missing: impl Fn(u32) -> bool) -> bool {
+    use hle_gpu::dlss::{DITTO, DLSS, FSR};
+    let upscaler = match (target, value as u32) {
+        (Target::Upscaler, v @ (DLSS | FSR | DITTO)) => v,
+        (Target::FrameGenerator, 1) => DLSS,
+        (Target::FrameGenerator, 2) => FSR,
+        (Target::FrameGenerator, 4) => DITTO,
+        _ => return false,
+    };
+    missing(upscaler)
+}
+
+/// After the start looked for the upscalers (`hle run`'s `dlss`): an upscaler or frame generator
+/// the settings file or a variable asks for and this run lacks ([`hidden_choice`]) goes back to
+/// the default, with a warning; the file keeps its value for a run that has it.
+pub fn drop_hidden() {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else {
+        return;
+    };
+    for o in &mut s.opts {
+        let fixed = o.env.as_ref().filter(|e| hidden_choice(o.def.target, e.1, hle_gpu::dlss::unavailable));
+        let wanted = o.wanted.filter(|&i| o.hidden(i));
+        let asked = match (fixed, wanted) {
+            (Some(e), _) => format!("{}={}", o.def.env.unwrap_or_default(), e.0),
+            (None, Some(i)) => format!("{} = {}", o.def.key, o.def.choices[i].text),
+            (None, None) => continue,
+        };
+        tracing::warn!(
+            "settings: {asked} asks for what this run does not have (its upscaler is not there, see the dlss lines), so {} is the default; the file keeps its value",
+            o.def.key
+        );
+        o.env = None;
+        o.wanted = None;
+        o.running = None;
+        o.queued = None;
+        ours(o.def.target, None);
     }
 }
 
@@ -663,6 +716,37 @@ mod frame_interval_tests {
 
             // No frame begun (all ones): nothing written.
             restamp_begun(&at, u64::MAX);
+        }
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::{SETTINGS, hidden_choice};
+    use hle_gpu::dlss::{DITTO, DLSS};
+
+    /// The texts of `key`'s choices the F10 menu shows where `missing` says what this run lacks.
+    fn shown(key: &str, missing: &[u32]) -> Vec<&'static str> {
+        let def = SETTINGS.iter().find(|s| s.key == key).expect(key);
+        def.choices.iter().filter(|c| !hidden_choice(def.target, c.value, |u| missing.contains(&u))).map(|c| c.text).collect()
+    }
+
+    /// 2026-12-10, run 7 (AMD card, no DittoSR folder): DLSS and DittoSR are not shown, as the
+    /// upscaler nor as the frame generator; with everything there, every choice is.
+    #[test]
+    fn the_choices_this_run_lacks_are_not_shown() {
+        let upscaler = SETTINGS.iter().find(|s| s.key == "upscaler").expect("upscaler");
+        let all: Vec<&str> = upscaler.choices.iter().map(|c| c.text).collect();
+        assert_eq!(shown("upscaler", &[]), all);
+        let run7 = shown("upscaler", &[DLSS, DITTO]);
+        assert!(run7.iter().all(|t| !t.eq_ignore_ascii_case("dlss") && !t.eq_ignore_ascii_case("dittosr")), "{run7:?}");
+        assert!(run7.iter().any(|t| t.eq_ignore_ascii_case("fsr")), "{run7:?}");
+        assert!(run7.iter().any(|t| t.eq_ignore_ascii_case("off")), "{run7:?}");
+        assert_eq!(shown("frame_generator", &[]), ["dlss", "fsr", "mvfg", "ditto"]);
+        assert_eq!(shown("frame_generator", &[DLSS, DITTO]), ["fsr", "mvfg"]);
+        // No other option hides anything.
+        for def in SETTINGS.iter().filter(|s| !matches!(s.key, "upscaler" | "frame_generator")) {
+            assert!(def.choices.iter().all(|c| !hidden_choice(def.target, c.value, |_| true)), "{}", def.key);
         }
     }
 }

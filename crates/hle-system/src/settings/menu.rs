@@ -294,6 +294,30 @@ pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
+/// The index a step forward or `back` from `now` among option `opt`'s picks (the default first),
+/// past the choices this run does not have ([`super::Opt::hidden`]).
+pub(super) fn step(opt: &super::Opt, now: usize, back: bool) -> usize {
+    step_past(opt.def.choices.len() + 1, now, back, |i| pick(i).is_some_and(|c| opt.hidden(c)))
+}
+
+/// [`step`] over `count` picks, past those `gone` says.
+fn step_past(count: usize, now: usize, back: bool, gone: impl Fn(usize) -> bool) -> usize {
+    let mut at = now;
+    for _ in 0..count {
+        at = if back { (at + count - 1) % count } else { (at + 1) % count };
+        if !gone(at) {
+            return at;
+        }
+    }
+    now
+}
+
+/// The picks of option `opt` the menu shows, by [`index`] (the default first): all but the
+/// choices this run does not have ([`super::Opt::hidden`]).
+pub(super) fn shown(opt: &super::Opt) -> Vec<usize> {
+    (0..=opt.def.choices.len()).filter(|&i| pick(i).is_none_or(|c| !opt.hidden(c))).collect()
+}
+
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).
 pub fn is_open() -> bool {
     super::menu_open()
@@ -608,11 +632,10 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        let n = s.opts[o].def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
+            s.menu.edit = Some(step(&s.opts[o], e, true));
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
+            s.menu.edit = Some(step(&s.opts[o], e, false));
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
             change(s, o, pick(e));
@@ -886,6 +909,19 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
+    // A choice this run does not have (the menu does not show it; a shared code or a preset
+    // may still name it): the default, as at the start (`super::drop_hidden`).
+    let to = match to {
+        Some(i) if opt.hidden(i) => {
+            tracing::warn!(
+                "settings: menu: {} = {} is not there in this run (its upscaler is not there), the default instead",
+                opt.def.key,
+                opt.def.choices[i].text
+            );
+            None
+        }
+        to => to,
+    };
     if opt.wanted == to {
         return;
     }
@@ -902,6 +938,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
+            if w == When::Reset {
+                hle_gpu::note_reset_asked();
+            }
             if w == When::Now {
                 "at once, by the layer"
             } else {
@@ -912,6 +951,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         w @ (When::Now | When::Reset) => {
             opt.queued = Some(to);
             QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            if w == When::Reset {
+                hle_gpu::note_reset_asked();
+            }
             if w == When::Now {
                 "at once"
             } else {
@@ -1556,5 +1598,24 @@ mod dialog_cap_tests {
             assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
             assert!(s.menu.dialog_release.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::step_past;
+
+    #[test]
+    fn a_step_passes_over_the_choices_this_run_lacks() {
+        // The upscaler: default, off, dlss, fsr, dittosr; DLSS and DittoSR missing (run 7).
+        let gone = |i: usize| i == 2 || i == 4;
+        assert_eq!(step_past(5, 1, false, gone), 3);
+        assert_eq!(step_past(5, 3, false, gone), 0);
+        assert_eq!(step_past(5, 3, true, gone), 1);
+        assert_eq!(step_past(5, 0, true, gone), 3);
+        // Nothing missing: one step, wrapping.
+        assert_eq!(step_past(5, 4, false, |_| false), 0);
+        // All but the one held missing: it stays.
+        assert_eq!(step_past(3, 1, false, |i| i != 1), 1);
     }
 }

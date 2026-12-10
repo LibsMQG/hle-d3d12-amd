@@ -270,6 +270,9 @@ pub fn run(
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     dlss(&hash, &image)?;
+    // What the settings ask for and this run lacks (an upscaler `dlss` found missing) goes
+    // back to the default, and the F10 menu does not show it.
+    hle_system::settings::drop_hidden();
     if hle_system::modules::d3d12x::virtual_hud()
         && let Some(mode) = hle_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
         && let Some(&output) = hle_core::NATIVE_OUTPUT.get()

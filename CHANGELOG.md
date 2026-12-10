@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Morning, Applying settings panel, F10 shows only the upscalers this run has
+
+- When a setting changed in F10 makes the game reset its frame, an "Applying settings" panel shows over the
+  still picture until it is done (HLE_REBUILD_BAR=0 turns it off).
+- F10: DittoSR and DLSS (upscaler and frame generator) are not listed when this start does not find them; a
+  saved choice of one goes back to the default, with a warning in the log.
+- The pause text at a frame reset reads right in the 11 languages.
+
 ## 2026-12-10 Morning, descriptor reuse fix, pad cursor, disk space
 
 - Retired staging descriptors are made null before they are used again (HLE_RETIRED_NULL=0 goes back to before).
