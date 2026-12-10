@@ -120,6 +120,33 @@
   "cost": ""
 },
 {
+  "key": "HLE_RT_UPDATE_CHECK",
+  "values": ["1"],
+  "labels": ["On (test)"],
+  "label": "Ray tracing structure checks (on)",
+  "about": "Turns on four community fixes for the ray tracing structures of moving things: an update in place only when it matches the structure's build (otherwise a full build), barriers between overlapping builds and before copies, and ray tracing writes on one queue waiting for the other queue's ray tracing work. Off by default until tested.",
+  "look": "the halo around characters and moving bodies: smaller or gone. In the game's report, the ray tracing line's 'updates without a structure': a big rise means many updates were wrong before.",
+  "cost": ""
+},
+{
+  "key": "HLE_VIEW_SLACK",
+  "values": ["1"],
+  "labels": ["On (test)"],
+  "label": "Buffer views reach past their end (on)",
+  "about": "Turns on a community fix: the card's typed buffer views reach 4 KiB past the last element, as on the console. The fog's ray tiles write there; without it their blocks keep the fog and clouds of two frames before. Off by default until tested.",
+  "look": "the sky and the fog while the camera turns: old 8x8 squares gone.",
+  "cost": ""
+},
+{
+  "key": "HLE_GEOMETRY_WHOLE",
+  "values": ["1"],
+  "labels": ["On (test)"],
+  "label": "Streamed geometry whole in card memory (on)",
+  "about": "Turns on a community change: on cards with 14 GB or more, streamed geometry is kept whole in card memory instead of being mapped in tiles, which held up the copy queue. Off by default until tested.",
+  "look": "stutter while streaming the world and while driving: less. Card memory a little higher.",
+  "cost": ""
+},
+{
   "key": "HLE_STREAM_ASIDE",
   "values": ["1"],
   "labels": ["On (test)"],

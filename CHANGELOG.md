@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Afternoon, ray tracing, sky and geometry tests, stability fixes
+- Lab, Engine tests, all off: "Ray tracing structure checks" (HLE_RT_UPDATE_CHECK=1, for the halo around moving
+  bodies), "Buffer views reach past their end" (HLE_VIEW_SLACK=1, for old squares in the sky and fog when the
+  camera turns), "Streamed geometry whole in card memory" (HLE_GEOMETRY_WHOLE=1, for hitches while driving).
+- Stability fixes in audio, storage reads, async work, the store module, mouse input and GPU resource handling
+  (community work).
+
 ## 2026-12-10 Afternoon, the Lab says what was tried
 - Launcher, Lab: "Tried here" notes under the settings tried on this build, what they changed and what not.
 - Lab, Engine tests: corrected cost and result for the legacy-multiply test, the result for the sun shadow test,
