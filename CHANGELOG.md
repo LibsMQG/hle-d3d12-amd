@@ -3,6 +3,19 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Morning, GPU write retries, disk space for the DirectStorage cache, safer saves
+
+- A GPU write to the game's memory that could not be done is tried again instead of being taken as done
+  (HLE_RELAY_TAKE_STORED=0 goes back to before).
+- The DirectStorage cache of decoded data stops growing when less than 10 GiB would stay free on the disk
+  (HLE_DSTORAGE_KEEP_FREE_GB=0 turns the check off).
+- A save left cut short by a crash or a power loss no longer hides the last good save.
+- F10: "Ray-traced local shadows" says it takes effect at the next start.
+- The pipeline cache is written safely before it is renamed, and an empty entry is made again.
+- Smaller fixes: an overflowing file read, silence instead of a lingering hiss after a bad value in the audio
+  reverb, checks of executables, the end of movies, blocked network lookups, and more. HLE_FRAME_RATE=unlimited
+  is accepted. Community work.
+
 ## 2026-12-10 Morning, engine tests in the Lab, launcher choices start each game
 
 - Launcher: the Lab tab has an "Engine tests" group, the engine's test switches (HLE_...) to turn on and off

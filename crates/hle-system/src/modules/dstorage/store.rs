@@ -25,7 +25,9 @@
 //! Entries are written by one thread from a queue of at most 256 MiB of
 //! decoded bytes; a result that does not fit is not stored (counted). The
 //! store stops taking entries at `HLE_DSTORAGE_CACHE_GB` of data
-//! (256 by default).
+//! (256 by default), or sooner when storing more would leave its drive
+//! with less than [`KEEP_FREE`] free ([`Room`]; `HLE_DSTORAGE_KEEP_FREE_GB`
+//! sets that room, `0` leaves the drive's free space unchecked, as before).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -60,6 +62,28 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
+/// What the store leaves free on its drive: the rest of the cache, the
+/// logs and a page file on the same drive need room too, and a full drive
+/// fails far from the store (#5223).
+const KEEP_FREE: u64 = 10 << 30;
+
+/// What the store leaves free on its drive: `HLE_DSTORAGE_KEEP_FREE_GB`
+/// (whole GiB), [`KEEP_FREE`] when unset or unreadable; `0` (or `off`) is
+/// `None`, the drive's free space is not looked at, as before. Read once.
+fn keep_free() -> Option<u64> {
+    static KEEP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *KEEP.get_or_init(|| parse_keep_free(std::env::var("HLE_DSTORAGE_KEEP_FREE_GB").ok().as_deref()))
+}
+
+fn parse_keep_free(value: Option<&str>) -> Option<u64> {
+    match value.map(str::trim) {
+        None | Some("") => Some(KEEP_FREE),
+        Some("0" | "off") => None,
+        Some(v) => Some(v.parse::<u64>().map_or(KEEP_FREE, |gb| gb.min(1 << 20) << 30)),
+    }
+}
+/// Bytes stored between two looks at the drive's free space.
+const LOOK_EVERY: u64 = 256 << 20;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
@@ -262,6 +286,43 @@ struct Files {
     index: std::fs::File,
     data_end: u64,
     index_end: u64,
+}
+
+/// How far the data may grow and still leave [`KEEP_FREE`] on the drive,
+/// as of the last look at its free space; looked at again once
+/// [`LOOK_EVERY`] more is stored. A drive whose free space cannot be
+/// asked takes nothing more.
+struct Room {
+    /// What it leaves free on the drive.
+    keep: u64,
+    /// Where the data may end.
+    limit: u64,
+    /// Where the data ends when the free space is looked at again.
+    look_at: u64,
+}
+
+impl Room {
+    /// Nothing looked at yet: the first entry looks.
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::keeping(KEEP_FREE)
+    }
+
+    /// Nothing looked at yet, leaving `keep` bytes free.
+    fn keeping(keep: u64) -> Self {
+        Self { keep, limit: 0, look_at: 0 }
+    }
+
+    /// Whether `len` more bytes after `end` leave the drive [`KEEP_FREE`],
+    /// with `free` asked when it is time to look.
+    fn allows(&mut self, end: u64, len: u64, free: impl FnOnce() -> Option<u64>) -> bool {
+        let after = end.saturating_add(len);
+        if after > self.look_at {
+            self.limit = free().map_or(end, |free| end.saturating_add(free.saturating_sub(self.keep)));
+            self.look_at = end.saturating_add(LOOK_EVERY);
+        }
+        after <= self.limit
+    }
 }
 
 fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io::Result<()> {
@@ -474,6 +535,9 @@ fn append_entry(
 /// any write error so late-enqueued entries do not overwrite or spam logs.
 fn write(store: &Store, mut files: Files) {
     let mut write_buf = Vec::new();
+    let keep = keep_free();
+    let mut room = Room::keeping(keep.unwrap_or(0));
+    let dir = store.data.parent().map(Path::to_path_buf).unwrap_or_default();
     loop {
         let entry = {
             let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -488,6 +552,21 @@ fn write(store: &Store, mut files: Files) {
                 }
             }
         };
+        let len = (RECORD_HEAD + entry.path.len() + entry.bytes.0.len()) as u64;
+        if let Some(keep) = keep
+            && !room.allows(files.data_end, len, || crate::modules::storage::disk_free(&dir))
+        {
+            if !FULL.swap(true, Relaxed) {
+                tracing::warn!(
+                    dir = %dir.display(),
+                    gb = files.data_end >> 30,
+                    keep_free_gb = keep >> 30,
+                    "dstorage store: its drive is nearly full; nothing more is stored"
+                );
+            }
+            OVER_CAP.fetch_add(1, Relaxed);
+            continue;
+        }
         match append_entry(store, &mut files, &entry, &mut write_buf) {
             Ok(WriteOutcome::Stored) => {}
             Ok(WriteOutcome::Duplicate) => {
@@ -853,6 +932,55 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GB: u64 = 1 << 30;
+
+    #[test]
+    fn keep_free_reads_its_switch() {
+        assert_eq!(parse_keep_free(None), Some(KEEP_FREE));
+        assert_eq!(parse_keep_free(Some("")), Some(KEEP_FREE));
+        assert_eq!(parse_keep_free(Some("0")), None);
+        assert_eq!(parse_keep_free(Some(" off ")), None);
+        assert_eq!(parse_keep_free(Some("20")), Some(20 * GB));
+        assert_eq!(parse_keep_free(Some("lots")), Some(KEEP_FREE));
+        let mut room = Room::keeping(20 * GB);
+        assert!(!room.allows(0, 1, || Some(20 * GB - 1)));
+    }
+
+    #[test]
+    fn the_store_leaves_its_drive_keep_free() {
+        // 12 GB free with 3 GB stored: 2 GB more may go, the rest stays free.
+        let mut room = Room::new();
+        assert!(room.allows(3 * GB, GB, || Some(12 * GB)));
+        assert!(room.allows(3 * GB + (64 << 20), 128 << 20, || unreachable!("looked again too soon")));
+        let mut room = Room::new();
+        assert!(!room.allows(3 * GB, 2 * GB + 1, || Some(12 * GB)));
+        // Already short of KEEP_FREE: nothing more.
+        let mut room = Room::new();
+        assert!(!room.allows(0, 1, || Some(KEEP_FREE - 1)));
+    }
+
+    #[test]
+    fn free_space_is_looked_at_again_after_look_every() {
+        let mut room = Room::new();
+        let mut looks = 0;
+        let mut free = |gb: u64| {
+            looks += 1;
+            Some(gb * GB)
+        };
+        assert!(room.allows(0, 1 << 20, || free(100)));
+        // Within LOOK_EVERY of the last look: the limit then still holds.
+        assert!(room.allows(LOOK_EVERY - (1 << 20), 1 << 20, || free(0)));
+        // Past it: the drive has filled up from elsewhere since.
+        assert!(!room.allows(LOOK_EVERY, 1 << 20, || free(KEEP_FREE / GB)));
+        assert_eq!(looks, 2);
+    }
+
+    #[test]
+    fn a_drive_whose_free_space_is_unknown_takes_nothing_more() {
+        let mut room = Room::new();
+        assert!(!room.allows(5 * GB, 1, || None));
+    }
 
     struct TempDir(PathBuf);
 

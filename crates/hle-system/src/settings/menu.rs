@@ -1055,13 +1055,17 @@ pub(super) fn setting_about(def: &hle_game::settings::Setting) -> &str {
     hle_core::i18n::lookup(&key).unwrap_or(def.about)
 }
 
+/// The tabs' names, as message keys. The Controls tab shares its name with
+/// the new look's (`look.tab.controls`), which every locale translates.
+const PAGE_NAMES: [&str; 3] = [
+    "menu.page.picture",
+    "look.tab.controls",
+    "menu.page.untested",
+];
+
 fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, hle_core::i18n::text("menu.title"), Tone::Heading)];
-    let page_names = [
-        hle_core::i18n::text("menu.page.picture"),
-        hle_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
-        hle_core::i18n::text("menu.page.untested"),
-    ];
+    let page_names = PAGE_NAMES.map(hle_core::i18n::text);
     let tabs_width: u16 = page_names
         .iter()
         .map(|name| hle_core::i18n::display_width(name) as u16 + 4)
@@ -1450,6 +1454,21 @@ fn show_classic(s: &State) {
         columns: COLUMNS,
         rows,
     });
+}
+
+#[cfg(test)]
+mod page_name_tests {
+    use super::PAGE_NAMES;
+
+    #[test]
+    fn every_tab_name_is_a_message_the_locales_have() {
+        for key in PAGE_NAMES {
+            assert!(
+                hle_core::i18n::lookup(key).is_some(),
+                "{key} is in no locale"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
