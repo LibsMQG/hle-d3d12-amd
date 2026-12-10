@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Morning, Warm start
+
+- Launcher: Warm start (Game tab) reads the graphics driver's shader cache ahead while you are on Home, so the
+  first start after a long pause waits less (Part by default; Cold turns it off, or HLE_DRIVER_CACHE_WARM=0). It
+  only reads the files. With HLE_LOG_REPORTS=1, a log line says how long the graphics device took to create.
+
 ## 2026-12-10 Morning, Applying settings panel, F10 shows only the upscalers this run has
 
 - When a setting changed in F10 makes the game reset its frame, an "Applying settings" panel shows over the

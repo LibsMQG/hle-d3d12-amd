@@ -3933,6 +3933,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
             let vendor = desc.as_ref().map_or(0, |d| d.VendorId);
             let vram_mb = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory >> 20);
             let mut candidate: Option<ID3D12Device> = None;
+            let clock = device_clock();
             let created = unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate) }
                 .and_then(|()| candidate.ok_or_else(windows::core::Error::empty));
             match created {
@@ -3943,6 +3944,9 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
                         } else {
                             // SAFETY: live D3D12 device.
                             crate::mfg::set_device_adapter(unsafe { dev.GetAdapterLuid() });
+                        }
+                        if let Some(c) = clock {
+                            device_clock_line(&c, vendor);
                         }
                         tracing::info!(
                             adapter = %name,
@@ -3983,6 +3987,107 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     // SAFETY: live D3D12 device.
     crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
     Ok(device)
+}
+
+/// `HLE_LOG_DEVICE_TIME` (or `HLE_LOG_REPORTS=1`): what `D3D12CreateDevice` took, to tell the disk
+/// from a scanner. Taken before the call: the clock, this process's reads and its CPU time.
+struct DeviceClock {
+    at: std::time::Instant,
+    read_bytes: u64,
+    reads: u64,
+    cpu_100ns: u64,
+    faults: u64,
+}
+
+/// The process's reads (bytes, operations), CPU time (100 ns, kernel and user) and page faults (a
+/// file mapped into memory is read by faults, not by reads).
+fn process_io_cpu() -> (u64, u64, u64, u64) {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, GetProcessTimes, IO_COUNTERS};
+    let mut io: IO_COUNTERS = unsafe { std::mem::zeroed() };
+    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    // SAFETY: the current process's pseudo-handle, with structures of ours.
+    let mut m: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    m.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let (io_ok, t_ok) = unsafe {
+        let me = GetCurrentProcess();
+        let io_ok = GetProcessIoCounters(me, &mut io) != 0;
+        let [c, e, k, u] = &mut t;
+        let t_ok = GetProcessTimes(me, c, e, k, u) != 0;
+        let _ = K32GetProcessMemoryInfo(me, &mut m, m.cb);
+        (io_ok, t_ok)
+    };
+    let ft = |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    let cpu = if t_ok { ft(&t[2]) + ft(&t[3]) } else { 0 };
+    let faults = u64::from(m.PageFaultCount);
+    if io_ok { (io.ReadTransferCount, io.ReadOperationCount, cpu, faults) } else { (0, 0, cpu, faults) }
+}
+
+fn device_clock() -> Option<DeviceClock> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !hle_core::logging::report_on(&ON, "HLE_LOG_DEVICE_TIME") {
+        return None;
+    }
+    let (read_bytes, reads, cpu_100ns, faults) = process_io_cpu();
+    Some(DeviceClock { at: std::time::Instant::now(), read_bytes, reads, cpu_100ns, faults })
+}
+
+/// The driver's name for a program's shader cache files (AMD, `%LOCALAPPDATA%\AMD\DxcCache`):
+/// FNV-1a of the program's file name in UTF-16, in hexadecimal without leading zeros.
+fn driver_cache_prefix(exe_name: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for unit in exe_name.encode_utf16() {
+        for byte in unit.to_le_bytes() {
+            h = (h ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        }
+    }
+    format!("{h:x}")
+}
+
+/// The size of this program's files in AMD's shader cache (0 when there are none).
+fn driver_cache_bytes() -> u64 {
+    let Some(name) = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().into_owned())) else {
+        return 0;
+    };
+    let prefix = driver_cache_prefix(&name);
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return 0 };
+    let dir = std::path::PathBuf::from(local).join("AMD").join("DxcCache");
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().split('.').next() == Some(prefix.as_str()))
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// The line: long `ms` with `read_mb` near the cache's size is the driver reading it from the disk;
+/// long `ms` with few MB read, few `faults` and little `cpu_ms` is a wait on another process (a
+/// scanner); many `faults` (a 4 KB page each, more at a time) with few MB read is the cache mapped and read from the disk; `cpu_ms`
+/// near `ms` is the driver working on what it has.
+fn device_clock_line(c: &DeviceClock, vendor: u32) {
+    let ms = c.at.elapsed().as_millis();
+    let (read_bytes, reads, cpu_100ns, faults) = process_io_cpu();
+    let driver_cache_mb = if vendor == 0x1002 { driver_cache_bytes() >> 20 } else { 0 };
+    tracing::info!(
+        ms,
+        read_mb = read_bytes.saturating_sub(c.read_bytes) >> 20,
+        reads = reads.saturating_sub(c.reads),
+        cpu_ms = cpu_100ns.saturating_sub(c.cpu_100ns) / 10_000,
+        faults = faults.saturating_sub(c.faults),
+        driver_cache_mb,
+        "host device: D3D12CreateDevice time"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn the_driver_cache_prefix_is_the_drivers() {
+    // As named in %LOCALAPPDATA%\AMD\DxcCache.
+    assert_eq!(driver_cache_prefix("hle.exe"), "8b9f9c52");
+    assert_eq!(driver_cache_prefix("claude.exe"), "87be4b9");
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced

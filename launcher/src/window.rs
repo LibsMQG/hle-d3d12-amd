@@ -294,6 +294,19 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
     if shot.is_none() {
         // PlayStation pads for the page's controller, read only while this window is in front.
         crate::pad::start(hwnd, send);
+        // The driver's shader cache for hle.exe read ahead while Home waits (drivercache.rs).
+        if self::paths().repo.is_some() {
+            let p = self::paths();
+            let settings = crate::read_choices(&p.settings, p.settings_given).unwrap_or_default();
+            crate::drivercache::start(
+                choice(&settings, "DriverCache"),
+                choice(&settings, "More"),
+                hle_private_bytes().is_some(),
+                local_dir(),
+                p.logs.clone(),
+                local_time(false),
+            );
+        }
     }
     if shot.is_some() {
         thread::spawn(|| {
@@ -2081,6 +2094,8 @@ fn output(rest: &str) {
 /// Start (or Preload now: only the caches made ahead): `launcher.ps1 -Run [-WarmOnly] -Settings <file>
 /// -State <file> -Log <file>`, with no console window.
 fn start(preload: bool) {
+    // The driver's cache is read no longer: the game reads the rest.
+    crate::drivercache::stop();
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
     if lock(&PLAN).busy {

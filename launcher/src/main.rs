@@ -31,6 +31,7 @@ mod saves;
 mod setup;
 mod logpack;
 mod pad;
+mod drivercache;
 #[cfg(windows)]
 mod window;
 

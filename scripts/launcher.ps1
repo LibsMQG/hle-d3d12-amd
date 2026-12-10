@@ -164,6 +164,8 @@ $options = [ordered]@{
     # The window's own: its language, and a backup of the saves before each start (the last 5 kept).
     LauncherLanguage = @(@('en', 'English'), @('it', 'Italiano'))
     AutoBackup      = @(@('on', 'On (keeps the last 5)'), @('off', 'Off'))
+    # Read by the window while it waits on Home: the graphics driver's shader cache for hle.exe.
+    DriverCache     = @(@('part', 'Part in the launcher, the rest in game'), @('warm', 'Warm: all in the launcher'), @('cold', 'Cold: all in game'))
 }
 # This engine has no Tuning switches of ours nor shader-math keys: its own settings are the choices above,
 # the in-game menu (F10) and More.
@@ -229,6 +231,7 @@ $help = @{
     KeyboardDriving = "Driving with W/S for throttle and brake in cars, boats and bikes (HLE_KEYBOARD_DRIVING). In game: the car answers W and S. controls.ini's own choice wins when it has one."
     LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
     AutoBackup      = "Before each Start, a copy of the saves in use goes to the backups (%LOCALAPPDATA%\hle\save-backups, its name ends in -auto); the last 5 are kept, the ones you make with Back up now are never removed."
+    DriverCache     = "The first start after a long pause waits about a minute while AMD's graphics driver reads its shader cache for hle.exe from the disk (%LOCALAPPDATA%\AMD\DxcCache, many GB). The launcher can read it ahead while you are on Home, slowly and without getting in the way, so the game finds it in memory: a part of it (the rest the driver reads in game), all of it (as much as the free RAM takes), or none. Start stops the reading at once. Only reads: nothing there is changed. HLE_DRIVER_CACHE_WARM=0 in Extra settings is Cold."
     DataDir         = "The folder the game keeps its saves and settings in (HLE_DATA_DIR). Empty: the one found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
     More            = 'Any other engine setting, as NAME=value;NAME=value (play.ps1 -More), applied over the ones above: docs/environment-variables.md lists them all.'
 }
