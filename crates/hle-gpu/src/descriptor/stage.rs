@@ -445,6 +445,18 @@ impl Order {
     }
 }
 
+/// Retired staging slots (a kept view's, a set of per-frame views') get a null view and a zero shift before they go
+/// back to the shader-visible heap's free list (a community fix): a slot handed out again before the title writes it no
+/// longer shows the retired resource to a shader (a GPU page fault seen on an RX 9070 XT). `HLE_RETIRED_NULL=0`
+/// gives the slots back as they are, as before.
+fn retired_null() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_RETIRED_NULL").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Retired staging slots made null ([`retired_null`]), for the report's line.
+static RETIRED_NULLED: AtomicU64 = AtomicU64::new(0);
+
 /// What ended and waits ([`retire`]): a kept view (its staged slot and host
 /// resource go when it is dropped, [`Staged`]), or a set of views of
 /// per-frame memory with its slots and resources. Dropped when the last
@@ -466,8 +478,18 @@ impl Drop for Ended {
         if let Some(heap) = heap()
             && !slots.is_empty()
         {
-            for &slot in &slots {
-                heap.framed[slot as usize].store(std::ptr::null_mut(), Relaxed);
+            if retired_null() {
+                for f in &framed {
+                    // Per-frame views describe placed memory inline. Their title object is never needed.
+                    super::host::null_for(&f.view, cpu(heap, f.slot));
+                    super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
+                    heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
+                }
+                RETIRED_NULLED.fetch_add(framed.len() as u64, Relaxed);
+            } else {
+                for &slot in &slots {
+                    heap.framed[slot as usize].store(std::ptr::null_mut(), Relaxed);
+                }
             }
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).extend(slots);
         }
@@ -799,6 +821,21 @@ pub(crate) struct Kept {
     texture: Option<super::host::TextureUse>,
     /// Kept by address: the frame of its last use plus one.
     used: AtomicU64,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Some(resource) = &self.staged.resource
+            && let Some(heap) = heap()
+            && retired_null()
+        {
+            // Staged::drop publishes the slot to other threads and retires the resource.
+            // Replace the descriptor while we still own both.
+            super::host::null_for_retired(&self.view, cpu(heap, self.staged.slot), resource);
+            super::host::write_shift(heap.shifts.as_deref(), self.staged.index, 0);
+            RETIRED_NULLED.fetch_add(1, Relaxed);
+        }
+    }
 }
 
 /// The kept views of table entries, by the entry's index, in pages made at
@@ -2519,6 +2556,11 @@ pub(crate) fn line(frames: f64) {
     });
     let refused: u64 = c[N::Refused as usize..N::Refused as usize + 6].iter().sum();
     tracing::debug!(
+        "  retired staging slots made null before their reuse per frame: {:.1} (HLE_RETIRED_NULL={})",
+        RETIRED_NULLED.swap(0, Relaxed) as f64 / frames,
+        if retired_null() { "on" } else { "0" },
+    );
+    tracing::debug!(
         "  staged views per frame: {:.0} kept views made (table entries' buffer views {:.0} and texture views {:.0}, \
          placed buffer views {:.0} and placed texture views {:.0} kept by address, the title's null views {:.0}), {:.0} \
          made at a single slot (no staging slot), {:.0} refused by their making (shader views of textures {:.0} and of \
@@ -2624,6 +2666,63 @@ mod tests {
             texture: None,
             used: AtomicU64::new(0),
         })
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    #[ignore = "requires a D3D12 device and its own process for the staging heap"]
+    fn retired_slots_clear_the_descriptor_after_the_last_list() {
+        use windows::core::Interface;
+        let device = &crate::host::host().expect("D3D12 host").device;
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 3,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            ..Default::default()
+        };
+        // SAFETY: the heap has one reserved slot followed by our two staging slots.
+        let heap_obj: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&desc) }.unwrap();
+        let base = unsafe { heap_obj.GetCPUDescriptorHandleForHeapStart() };
+        let step = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) };
+        use_region(&heap_obj, base.ptr, step, 1, 2, None);
+        let heap = heap().unwrap();
+        assert!(region_in(&heap_obj));
+        let buffer = crate::host::host().unwrap().upload_buffer(crate::hostmem::Pool::Bind, 256).unwrap().0;
+        let object = buffer.as_raw() as usize;
+        let raw = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV { NumElements: 64, Flags: D3D12_BUFFER_SRV_FLAG_RAW, ..Default::default() },
+            },
+        };
+        let mut live = Live::default();
+        live.begin();
+        for slot in 0..2 {
+            crate::byteviews::srv(device, &buffer, &raw, 4, cpu(heap, slot));
+        }
+        let mut kept = fake_kept(0, None);
+        let k = Arc::get_mut(&mut kept).unwrap();
+        k.view = View::Shader(0, None);
+        k.staged.index = heap.base;
+        k.staged.resource = Some(buffer.clone());
+        retire(Ended::Kept(kept));
+
+        let mut placed = [0; 14];
+        placed[0] = BUFFER;
+        let set = FrameSet::new();
+        set.add(heap, Framed {
+            view: View::Placed(false, placed, [0; 16]), slot: 1, index: heap.base + 1,
+            range: (0, 256), stamp: 0, resolved: None, why: 0,
+        }, Some(buffer.clone()));
+        drop(set);
+        assert!(heap.free.lock().unwrap().is_empty());
+        let shown = || [0, 1].map(|slot| crate::shows::shown_object(cpu(heap, slot).ptr));
+        assert_eq!(shown(), [Some(object); 2]);
+        live.end();
+        assert_eq!(*heap.free.lock().unwrap(), [0, 1]);
+        assert_eq!(shown(), [None; 2], "free kept and per-frame slots still show a resource");
     }
 
     fn init_page(table: &Table, page_idx: usize) {

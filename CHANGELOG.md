@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-10 Morning, descriptor reuse fix, pad cursor, disk space
+
+- Retired staging descriptors are made null before they are used again (HLE_RETIRED_NULL=0 goes back to before).
+- With a pad, the mouse cursor no longer shows over the map when the game's window gets the focus back.
+- An unknown free disk space counts as 0 for the saves.
+- A sharper interface under 4K (HLE_UI_ROOT=1), off by default.
+- Community work.
+
 ## 2026-12-10 Night, more shader workers at the menu on AMD
 
 - On AMD cards the shaders are prepared at the menu by as many workers as this PC takes (by processors and
