@@ -139,6 +139,8 @@ $options = [ordered]@{
     Mods            = @(@('on', 'On'), @('off', 'Off'))
     PipelineThreads = @(@('auto', 'Automatic'), @('4', '4'), @('8', '8'), @('12', '12'), @('16', '16'),
         @('max', 'Max: as many as this PC takes at the menu'))
+    # What the title may stream into the card: --stream-budget, MB (the title's own pool is 3977 MB).
+    StreamBudget    = @(@('auto', 'Automatic'), @('2048', '2048 MB'), @('2500', '2500 MB'), @('3072', '3072 MB'), @('4000', "The game's own (about 4000 MB)"))
     Cores           = @(@('fast', 'Fastest cores'), @('ccd', 'One CCD'), @('title', "Game's own placement"), @('free', 'Any core (Windows)'))
     EmptyLists      = @(@('skip', 'Skip them'), @('send', 'Send them'))
     FrameTimes      = @(@('off', 'Off'), @('on', 'On'))
@@ -235,6 +237,7 @@ $help = @{
     LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
     AutoBackup      = "Before each Start, copies the saves in use to the backups; the last 5 are kept. They are in %LOCALAPPDATA%\hle\save-backups, names ending in -auto; Back up now copies are never removed."
     DriverCache     = "Reads AMD's shader cache into memory while you wait on Home: a faster start after a long pause. Without it the driver reads it from the disk in game, about a minute. Partial: a part, the rest in game. Full: as much as the free RAM takes. Start stops it at once; it only reads. HLE_DRIVER_CACHE_WARM=0 in More is Off."
+    StreamBudget    = "Graphics memory the game may fill with streamed textures and models (--stream-budget). Automatic: the game's own on cards from 10 GB; on smaller cards a third of the card's memory, never under 2048 MB. Too little and the loading screen never ends, or textures stay blurry or missing; too much and the card's memory overflows into the PC's RAM and the frame rate collapses. On a 4-8 GB card try the next size up when things stay missing. It wins over the Streaming budget of the game's F10 menu."
     NoRayTracing    = 'What a start does on a graphics card with no DirectX ray tracing (GTX 10 and 16 series, RX 5000, many integrated ones). Start with ray tracing off: the game starts and its ray-traced lighting is left out (HLE_ALLOW_NO_RT); not tested, the picture can look wrong and the game can stall or stop in 3D scenes. Do not start: the engine stops at once and says why. A card that has ray tracing is not changed.'
     DataDir         = "Where the game keeps its saves and settings (HLE_DATA_DIR). Empty: found by itself (%LOCALAPPDATA%\hle\data, or data_dir of hle.toml). The Saves tab picks it."
     More            = 'Any other engine setting, as NAME=value;NAME=value, over the ones above. docs/environment-variables.md lists them all.'
@@ -1163,6 +1166,7 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.SkipMovies -ne 'off') { $a.SkipMovies = $S.SkipMovies }
     if ($S.Cores -ne 'fast') { $a.Cores = $S.Cores }
     if ($S.PipelineThreads -ne 'auto') { $a.PipelineThreads = $S.PipelineThreads }
+    if ($S.StreamBudget -ne 'auto') { $a.StreamBudget = $S.StreamBudget }
     if ($S.EmptyLists -ne 'skip') { $a.EmptyLists = $S.EmptyLists }
     if ($S.Counter -ne 'off') { $a.Counter = $S.Counter }
     if ($S.Preset -ne 'auto') { $a.Preset = $S.Preset }

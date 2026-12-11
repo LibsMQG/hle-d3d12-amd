@@ -121,7 +121,8 @@ Match the **`+0x...`** offset after `dll` to the table below:
   1. Remove any low manual `stream_budget` from `Hle\options.ini` (set it to `default`). Never set it below the automatic value.
   2. On 6–8 GB cards use `series-s.cmd` (not `series-x.cmd`) and lower **Texture Detail** in `F10` to save VRAM, rather than lowering `stream_budget`.
   3. If it still happens and the card has room (the `card memory` line in `play.log` shows its use below its budget), raise `stream_budget` a few hundred MB above the automatic value at a time.
-  4. On 16 GB RAM PCs, give Windows a page file of 16 GB or more on an SSD (one report was nearly out of commit at the crash).
+  4. The budget can also be picked in the launcher: Advanced > System > Performance > **Streaming memory** (it wins over the F10 menu). On cards under 10 GB the automatic value is a third of the card's memory and never under 2048 MB: with less (1114 MB on a 4 GB card) the title stayed at its loading screen for good, asking again for what was refused.
+  5. On 16 GB RAM PCs, give Windows a page file of 16 GB or more on an SSD (one report was nearly out of commit at the crash).
 
 ### `+0x2215c35` or `+0x23cf683` — Freeze for 30 Seconds Followed by Crash
 - **Exact Cause:** The title's 30-second hang watchdog fired because the main loop stalled (usually heavy first-time shader compilation or disk I/O stall).

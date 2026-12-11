@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-11 Streaming memory floor for small cards
+
+- Engine: on graphics cards under 10 GB the automatic streaming budget (a third of the card's memory) is never under 2048 MB now, or three quarters of the card where that is less. On a 4 GB card the third was 1114 MB and the game stayed at its loading screen for good; the same PC loaded at 2048 MB. 6 GB cards get slightly more than before (2048 MB instead of about 1800); 8 GB cards and up are unchanged.
+- Launcher: Advanced > System > Performance > **Streaming memory** picks the budget (Automatic, 2048, 2500, 3072 MB or the game's own, about 4000 MB). It wins over the F10 menu's value.
+- A 4 GB card without ray tracing now loads, but it is not playable (2-3 fps): the card's memory overflows into the PC's RAM.
+
 ## 2026-12-10 Night, NVIDIA shader memory from the launcher
 - Launcher, NVIDIA cards: Home shows the driver's shader memory for the game while it is the driver's own 512 MB,
   with one button that sets it (1024 MB up to 8 GB cards, 2048 MB above) after Windows' administrator question;

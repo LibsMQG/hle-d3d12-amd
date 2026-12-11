@@ -176,6 +176,15 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// streams past what the card can hold beside the title's other memory
 /// and the layer's own heaps; a third leaves that memory its room while
 /// staying near the 2500 MB the setup guide recommends there.
+///
+/// The third has a floor, [`AUTO_STREAM_FLOOR`] (or three quarters of the
+/// card's memory where that is less): below it the title cannot finish
+/// its first load. It asks again at once for what was refused, so on a
+/// 4 GB card the third (1114 MB) left it at the loading screen for good,
+/// with some 200 million refusals a minute and nothing read from the
+/// disk; the same PC loaded in under three minutes at 2048 MB. The floor
+/// goes by the card's own memory, not the process budget, so that other
+/// programs' use of the card cannot bring the hang back.
 /// [`lower_budget`] still only ever lowers.
 fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
@@ -184,8 +193,13 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let floor = AUTO_STREAM_FLOOR.min(physical / 4 * 3);
+    (process_budget.min(physical) / 3).max(floor) & !0xFFFF
 }
+
+/// The least the automatic budget lowers the title's pool to: the smallest
+/// budget the title was seen to finish its first load with.
+const AUTO_STREAM_FLOOR: u64 = 2048 << 20;
 
 /// Where the title's pool budget came from: [`BUDGET_TITLES`] until
 /// [`lower_budget`] lowers it.
@@ -1309,6 +1323,17 @@ mod tests {
         // physical memory, gated on the physical size being under 10 GiB.
         assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
         assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30), 2 << 30);
+        // The third has a floor of 2048 MB: a 4 GB card (3935 MB of its
+        // own, 3344 MB budget: a third is 1114 MB, where the title never
+        // finished loading) and a 6 GB one get it, whatever the process
+        // budget is at that moment.
+        assert_eq!(auto_stream_budget(0, 3344 * MIB, 3935 * MIB), 2048 * MIB);
+        assert_eq!(auto_stream_budget(0, 1000 * MIB, 3935 * MIB), 2048 * MIB);
+        assert_eq!(auto_stream_budget(0, 5300 * MIB, 6144 * MIB), 2048 * MIB);
+        // A card under 2731 MB cannot hold the floor: three quarters of it.
+        assert_eq!(auto_stream_budget(0, 1700 * MIB, 2048 * MIB), 1536 * MIB);
+        // Above the floor the third stands as before.
+        assert_eq!(auto_stream_budget(0, 7200 * MIB, 8192 * MIB), 2400 * MIB);
         // A larger adapter whose process budget currently sits below the
         // gate (pressure, or a low --card-budget) is not a small card.
         assert_eq!(auto_stream_budget(0, 8 << 30, 16 << 30), 0);

@@ -1,5 +1,6 @@
 {
   "notes": {
+    "StreamBudget": "Quanta memoria della scheda il gioco può riempire con texture e modelli caricati via via. Automatico: quella del gioco sulle schede da 10 GB in su; sulle più piccole un terzo della memoria della scheda, mai sotto 2048 MB. Troppo poca e il caricamento non finisce mai, o le texture restano sfocate o mancanti; troppa e la memoria della scheda trabocca nella RAM e gli fps crollano. Su una scheda da 4-8 GB prova la misura sopra quando mancano cose.",
     "AntiLag": "AMD Anti-Lag 2 riduce il ritardo dei comandi leggendoli il più tardi possibile.",
     "AutoBackup": "Prima di ogni Start copia nei backup i salvataggi in uso; si tengono gli ultimi 5.",
     "Build": "Quale copia del motore parte: target\\release o target\\diag (stesso codice, tenuto a parte).",
@@ -50,6 +51,8 @@
     "Window": "Schermo intero senza bordi, o una finestra; Alt+Invio cambia nel gioco."
   },
   "exact": {
+    "Streaming memory": "Memoria di streaming",
+    "The game's own (about 4000 MB)": "Quella del gioco (circa 4000 MB)",
     "NVIDIA shader memory": "Memoria shader NVIDIA",
     "NVIDIA's driver keeps 512 MB for the shaders it compiled for a program. This game needs more: with it full the driver stops the game as it enters the world (device removed, 0x887A0005). Set it makes a driver profile for hle.exe only, of the size for this card; Windows asks for an administrator. It applies from the next start.": "Il driver NVIDIA tiene 512 MB per gli shader che compila per un programma. A questo gioco ne servono di più: quando si riempie, il driver ferma il gioco appena entra nel mondo (device removed, 0x887A0005). Imposta crea un profilo del driver solo per hle.exe, della misura adatta a questa scheda; Windows chiede un amministratore. Vale dalla prossima partenza.",
     "Still the driver's 512 MB: the game can close as it enters the world. One click sets it; Windows asks for an administrator.": "Ancora i 512 MB del driver: il gioco può chiudersi appena entra nel mondo. Un clic la imposta; Windows chiede un amministratore.",

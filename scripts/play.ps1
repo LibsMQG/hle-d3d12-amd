@@ -19,6 +19,8 @@
 # -SkipMovies   once (logos and intros) or all (the menu backgrounds too); HLE_SKIP_BINK
 # -Cores        fast (the default), ccd, title or free: where the title's threads run; HLE_CORES
 # -PipelineThreads  auto (the default: by processors and RAM) or a number; HLE_PRELOAD_THREADS
+# -StreamBudget auto (the default: the engine's own, by the card's memory) or MB: what the title may
+#               stream into the card (--stream-budget)
 # -EmptyLists   skip (the default) or send: lists with nothing for the card; HLE_SKIP_EMPTY_LISTS
 # -Counter      off (the default), small or medium: the performance panel; HLE_PERF_OVERLAY
 # -Preset       auto (the default) or off: the engine's generic preset; HLE_PRESET
@@ -42,6 +44,7 @@ param(
     [ValidateSet('', 'once', 'all')][string]$SkipMovies = '',
     [ValidateSet('fast', 'ccd', 'title', 'free')][string]$Cores = 'fast',
     [string]$PipelineThreads = 'auto',
+    [ValidatePattern('^(auto|[1-9][0-9]{2,5})$')][string]$StreamBudget = 'auto',
     [ValidateSet('skip', 'send')][string]$EmptyLists = 'skip',
     [ValidateSet('off', 'small', 'medium')][string]$Counter = 'off',
     [ValidateSet('auto', 'off')][string]$Preset = 'auto',
@@ -127,6 +130,7 @@ foreach ($k in $More.Keys) { $settings[$k] = [string]$More[$k] }
 # What this start runs with, one line, so that a log shows it.
 $line = ($settings.Keys | Sort-Object | ForEach-Object { "$($_ -replace '^HLE_', '')=$($settings[$_])" }) -join ' '
 $model = $(if ($Console -eq 'auto') { 'console by the preset' } else { "console $Console" })
+if ($StreamBudget -ne 'auto') { $model += ", stream budget $StreamBudget MB" }
 Write-Host "play.ps1 [$Build, $model] $($settings.Count) settings: $line"
 if ($List) { return }
 
@@ -143,6 +147,7 @@ foreach ($k in $settings.Keys) { Set-Item -LiteralPath "Env:$k" -Value $settings
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $run = @('run', $Exe)
 if ($Console -ne 'auto') { $run += @('--console', $Console) }
+if ($StreamBudget -ne 'auto') { $run += @('--stream-budget', $StreamBudget) }
 $run += '--execute'
 Push-Location (Split-Path $hle -Parent)
 try {
