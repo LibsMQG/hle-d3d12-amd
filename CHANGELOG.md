@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-11 Less processor work while driving
+
+- Engine: a buffer's copy on the graphics card is now cut from the big blocks of card memory the engine already holds, instead of a separate request to Windows each time: about 0.03 ms instead of about 1.4 ms, one to three times a frame while driving through the city. Community work. Turn it off in the launcher's Lab ("Turn a fix off").
+- Engine, with the heap pass split among threads (Lab, "Try something new", still off by default): the threads now share the work in small lots and are kept ready between frames. In the dense city the heap pass went from about 10 ms to 7.5-8.5 ms (median). Both can be turned off in the Lab.
+- Lab: a new test, the view cache for the heap pass (off by default).
+- The median frame time is unchanged: the heap pass is no longer what holds the frame back.
+
 ## 2026-12-11 Streaming memory floor for small cards
 
 - Engine: on graphics cards under 10 GB the automatic streaming budget (a third of the card's memory) is never under 2048 MB now, or three quarters of the card where that is less. On a 4 GB card the third was 1114 MB and the game stayed at its loading screen for good; the same PC loaded at 2048 MB. 6 GB cards get slightly more than before (2048 MB instead of about 1800); 8 GB cards and up are unchanged.

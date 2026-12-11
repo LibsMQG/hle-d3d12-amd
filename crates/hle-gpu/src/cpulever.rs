@@ -45,7 +45,7 @@ pub fn detail() -> bool {
 /// slot shows looked up, the kept maps updated, the copies refreshed, the
 /// whole pass, the whole pass when it ran inside a translation of a deferred
 /// list, and the passes.
-pub static HEAP_US: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+pub static HEAP_US: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
 pub const HEAP_MIRROR: usize = 0;
 pub const HEAP_LOOK: usize = 1;
 pub const HEAP_UPDATE: usize = 2;
@@ -70,6 +70,10 @@ pub const HEAP_LOOK_SUM: usize = 13;
 /// texture events' registry) and the copies found (`buffer_copy_watched`, the copies' map).
 pub const HEAP_MIRROR_SUM: usize = 14;
 pub const HEAP_COPY_SUM: usize = 15;
+/// The spans' snapshot taken after the walk (built anew when a span changed).
+pub const HEAP_SPANS: usize = 16;
+/// The kept maps' updates (always counted): slots taken and put back.
+pub static PICKS: AtomicU64 = AtomicU64::new(0);
 /// Per pass (with [`detail`]): the watched ranges kept, the copy changes read, those joined,
 /// the watched ranges the index looked at.
 pub static HEAP_N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -102,6 +106,127 @@ thread_local! {
     /// Inside a deferred list's translation on this thread.
     pub static IN_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+/// Inside a view making on the heap pass's walk (with [`detail`]): how each
+/// making ended, by count (the slot already made from the record, kept by a
+/// free, a record of no view, kept by a hold of the registry, made), and its
+/// microseconds by part (the free asked, the hold asked, the slot named for
+/// the next pass, the view itself made, its null written, the resource kept,
+/// the whole making).
+/// From 12 on, the views made by path, count then microseconds: a ray
+/// tracing structure's, a registry texture's, and of `host::make` a
+/// constant view, a shader view, any other; then the view cache's
+/// (`HLE_VIEW_CACHE`) copies and makings.
+pub static MAKE: [AtomicU64; 82] = [const { AtomicU64::new(0) }; 82];
+pub const MK_SAME: usize = 0;
+pub const MK_FREED: usize = 1;
+pub const MK_NULL: usize = 2;
+pub const MK_HOLD: usize = 3;
+pub const MK_MADE: usize = 4;
+pub const MK_US_FREED: usize = 5;
+pub const MK_US_HOLD: usize = 6;
+pub const MK_US_NOTE: usize = 7;
+pub const MK_US_CREATE: usize = 8;
+pub const MK_US_NULL: usize = 9;
+pub const MK_US_KEEP: usize = 10;
+pub const MK_US_TOTAL: usize = 11;
+pub const MK_RT: usize = 12;
+pub const MK_REGISTRY: usize = 14;
+pub const MK_CONSTANT: usize = 16;
+pub const MK_SHADER: usize = 18;
+pub const MK_OTHER: usize = 20;
+pub const MK_CACHE_HIT: usize = 22;
+pub const MK_CACHE_MISS: usize = 23;
+/// "Other" split: a placed view of a registry texture, of a placed
+/// texture, of a placed buffer, an unordered view (count, then µs).
+pub const MK_P_REGISTRY: usize = 24;
+pub const MK_P_TEXTURE: usize = 26;
+pub const MK_P_BUFFER: usize = 28;
+pub const MK_UNORDERED: usize = 30;
+/// µs of the registry's lookup inside [`MK_P_REGISTRY`].
+pub const MK_P_REG_LOOKUP: usize = 32;
+/// Registry views copied from the view cache.
+pub const MK_P_REG_HIT: usize = 33;
+/// µs of the host copy's lookup inside [`MK_P_BUFFER`].
+pub const MK_P_BUF_LOOKUP: usize = 34;
+/// Placed buffer views copied from the view cache.
+pub const MK_P_BUF_HIT: usize = 35;
+/// Inside [`MK_P_BUF_LOOKUP`] (`crate::shadow::found`), count then µs: a
+/// streaming piece's answer, the thread's kept answer (no lock), the
+/// table's lookup; then µs waiting for the table's read lock, lookups that
+/// made or stored a copy, lookups that found no buffer.
+pub const MK_FB_PIECE: usize = 36;
+pub const MK_FB_KEPT: usize = 38;
+pub const MK_FB_LOOKUP: usize = 40;
+pub const MK_FB_READ_WAIT: usize = 42;
+pub const MK_FB_MADE: usize = 43;
+pub const MK_FB_MISSED: usize = 44;
+/// Inside a lookup that made a copy ([`MK_FB_MADE`], `crate::shadow`'s
+/// `lookup`). The copy made, by plan, count then µs: a buffer object's
+/// uploaded copy, a copy of memory the GPU owns, the fed heap's, a mirrored
+/// one.
+pub const MK_FC_UPLOADED: usize = 46;
+pub const MK_FC_OWNED: usize = 48;
+pub const MK_FC_FED: usize = 50;
+pub const MK_FC_MIRRORED: usize = 52;
+/// KiB of the copies made.
+pub const MK_FC_KIB: usize = 54;
+/// µs noting a copy with a card buffer.
+pub const MK_FC_CARDED: usize = 55;
+/// µs waiting for the table's write lock to store the copy.
+pub const MK_FC_WRITE_WAIT: usize = 56;
+/// µs in `first_sends` (the sends' lock and the cut of upload memory).
+pub const MK_FC_SENDS: usize = 57;
+/// Upload memory made for a first upload (count, then µs).
+pub const MK_FC_UPMEM: usize = 58;
+/// First uploads: title memory read into upload memory (count, then µs).
+pub const MK_FC_FIRST: usize = 60;
+/// Copies made and not stored.
+pub const MK_FC_LOST: usize = 62;
+/// µs the table's write lock was held to store the copy.
+pub const MK_FC_STORE: usize = 63;
+/// A mirrored copy's host buffer (count, then µs): placed in a shared slab,
+/// made on its own; then its card buffer.
+pub const MK_FM_PLACED: usize = 64;
+pub const MK_FM_OWN: usize = 66;
+pub const MK_FM_CARD: usize = 68;
+/// A copy of memory the GPU owns (count, then µs): placed in the alias pool
+/// or a slab, in a copy heap, made on its own.
+pub const MK_FO_PLACED: usize = 70;
+pub const MK_FO_HEAP: usize = 72;
+pub const MK_FO_OWN: usize = 74;
+/// A buffer object's uploaded copy (count, then µs): in a copy heap, made
+/// on its own.
+pub const MK_FU_PLACED: usize = 76;
+pub const MK_FU_OWN: usize = 78;
+/// The same, a piece of a card heap (`crate::heaps`; `HLE_UPLOADED_PLACED=0` for none).
+pub const MK_FU_PIECE: usize = 80;
+/// A clock for a view making when it is measured: [`detail`] on and on the heap pass's walk.
+#[inline]
+pub fn mk(walk: bool) -> Option<std::time::Instant> {
+    (walk && detail()).then(std::time::Instant::now)
+}
+/// One more making that ended as `i` (only when measured, `on`).
+#[inline]
+pub fn mk_n(on: bool, i: usize) {
+    if on {
+        MAKE[i].fetch_add(1, Relaxed);
+    }
+}
+/// Microseconds since `t`, added to `MAKE[i]`.
+#[inline]
+pub fn mk_us(i: usize, t: Option<std::time::Instant>) {
+    if let Some(t) = t {
+        MAKE[i].fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+    }
+}
+/// Adds the whole making's time when dropped.
+pub struct MkTotal(pub Option<std::time::Instant>);
+impl Drop for MkTotal {
+    fn drop(&mut self) {
+        mk_us(MK_US_TOTAL, self.0);
+    }
+}
+
 /// Microseconds since `t`, added to `HEAP_US[i]` (nothing without a `t`).
 #[inline]
 pub fn add_us(i: usize, t: Option<std::time::Instant>) {
@@ -177,6 +302,121 @@ pub(crate) fn line(frames: f64) {
             n(lk[8]) / 1e3,
             n(lk[9]) / 1e3,
             n(lk[11]),
+        );
+        let m = take(&MAKE);
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) view makings on the heap pass's walk per frame: {:.0} already made, {:.0} kept by a \
+             free, {:.0} of no view, {:.0} kept by a hold, {:.0} made; {:.2} ms in all: free asked {:.2}, hold asked {:.2}, \
+             named for the next pass {:.2}, views made {:.2}, nulls written {:.2}, resources kept {:.2}",
+            n(m[MK_SAME]),
+            n(m[MK_FREED]),
+            n(m[MK_NULL]),
+            n(m[MK_HOLD]),
+            n(m[MK_MADE]),
+            n(m[MK_US_TOTAL]) / 1e3,
+            n(m[MK_US_FREED]) / 1e3,
+            n(m[MK_US_HOLD]) / 1e3,
+            n(m[MK_US_NOTE]) / 1e3,
+            n(m[MK_US_CREATE]) / 1e3,
+            n(m[MK_US_NULL]) / 1e3,
+            n(m[MK_US_KEEP]) / 1e3,
+        );
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) views made on the heap pass's walk per frame, by path: ray tracing structure {:.0} \
+             in {:.2} ms, registry texture {:.0} in {:.2} ms, constant {:.0} in {:.2} ms, shader view {:.0} in {:.2} ms, other \
+             {:.0} in {:.2} ms; view cache (HLE_VIEW_CACHE=1) {:.0} copied, {:.0} made; other split: placed registry \
+             texture {:.0} in {:.2} ms (lookup {:.2} ms, {:.0} copied from the cache), placed texture {:.0} in {:.2} ms, \
+             placed buffer {:.0} in {:.2} ms (lookup {:.2} ms, {:.0} copied from the cache), unordered {:.0} in {:.2} ms; \
+             buffer lookup split: piece {:.0} in {:.2} ms, kept {:.0} in {:.2} ms, table {:.0} in {:.2} ms (read lock wait \
+             {:.2} ms, {:.0} made a copy, {:.0} found none)",
+            n(m[MK_RT]),
+            n(m[MK_RT + 1]) / 1e3,
+            n(m[MK_REGISTRY]),
+            n(m[MK_REGISTRY + 1]) / 1e3,
+            n(m[MK_CONSTANT]),
+            n(m[MK_CONSTANT + 1]) / 1e3,
+            n(m[MK_SHADER]),
+            n(m[MK_SHADER + 1]) / 1e3,
+            n(m[MK_OTHER]),
+            n(m[MK_OTHER + 1]) / 1e3,
+            n(m[MK_CACHE_HIT]),
+            n(m[MK_CACHE_MISS]),
+            n(m[MK_P_REGISTRY]),
+            n(m[MK_P_REGISTRY + 1]) / 1e3,
+            n(m[MK_P_REG_LOOKUP]) / 1e3,
+            n(m[MK_P_REG_HIT]),
+            n(m[MK_P_TEXTURE]),
+            n(m[MK_P_TEXTURE + 1]) / 1e3,
+            n(m[MK_P_BUFFER]),
+            n(m[MK_P_BUFFER + 1]) / 1e3,
+            n(m[MK_P_BUF_LOOKUP]) / 1e3,
+            n(m[MK_P_BUF_HIT]),
+            n(m[MK_UNORDERED]),
+            n(m[MK_UNORDERED + 1]) / 1e3,
+            n(m[MK_FB_PIECE]),
+            n(m[MK_FB_PIECE + 1]) / 1e3,
+            n(m[MK_FB_KEPT]),
+            n(m[MK_FB_KEPT + 1]) / 1e3,
+            n(m[MK_FB_LOOKUP]),
+            n(m[MK_FB_LOOKUP + 1]) / 1e3,
+            n(m[MK_FB_READ_WAIT]) / 1e3,
+            n(m[MK_FB_MADE]),
+            n(m[MK_FB_MISSED]),
+        );
+        // Per second of frames, not per frame: copies are made a few a
+        // second, and their cost is one frame's.
+        let c = |i: usize| m[i];
+        let ms = |i: usize| m[i] as f64 / 1e3;
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) buffer copies made inside the heap pass's lookups since the last line (totals, \
+             not per frame): by plan: uploaded {} in {:.2} ms, owned {} in {:.2} ms, fed {} in {:.2} ms, mirrored {} in {:.2} \
+             ms; {} KiB made, {} not stored; card note {:.2} ms, write lock wait {:.2} ms, held to store {:.2} ms (sends lock \
+             and cut {:.2} ms), upload memory made {} in {:.2} ms, first uploads {} in {:.2} ms; mirrored: slab {} in {:.2} \
+             ms, own {} in {:.2} ms, card buffer {} in {:.2} ms; owned: pool or slab {} in {:.2} ms, copy heap {} in {:.2} \
+             ms, own {} in {:.2} ms; uploaded: copy heap {} in {:.2} ms, card heap piece {} in {:.2} ms, own {} \
+             in {:.2} ms",
+            c(MK_FC_UPLOADED),
+            ms(MK_FC_UPLOADED + 1),
+            c(MK_FC_OWNED),
+            ms(MK_FC_OWNED + 1),
+            c(MK_FC_FED),
+            ms(MK_FC_FED + 1),
+            c(MK_FC_MIRRORED),
+            ms(MK_FC_MIRRORED + 1),
+            c(MK_FC_KIB),
+            c(MK_FC_LOST),
+            ms(MK_FC_CARDED),
+            ms(MK_FC_WRITE_WAIT),
+            ms(MK_FC_STORE),
+            ms(MK_FC_SENDS),
+            c(MK_FC_UPMEM),
+            ms(MK_FC_UPMEM + 1),
+            c(MK_FC_FIRST),
+            ms(MK_FC_FIRST + 1),
+            c(MK_FM_PLACED),
+            ms(MK_FM_PLACED + 1),
+            c(MK_FM_OWN),
+            ms(MK_FM_OWN + 1),
+            c(MK_FM_CARD),
+            ms(MK_FM_CARD + 1),
+            c(MK_FO_PLACED),
+            ms(MK_FO_PLACED + 1),
+            c(MK_FO_HEAP),
+            ms(MK_FO_HEAP + 1),
+            c(MK_FO_OWN),
+            ms(MK_FO_OWN + 1),
+            c(MK_FU_PLACED),
+            ms(MK_FU_PLACED + 1),
+            c(MK_FU_PIECE),
+            ms(MK_FU_PIECE + 1),
+            c(MK_FU_OWN),
+            ms(MK_FU_OWN + 1),
+        );
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) heap pass kept maps per frame: {:.0} slots taken and put back; spans' snapshot \
+             {:.2} ms",
+            n(PICKS.swap(0, Relaxed)),
+            n(h[HEAP_SPANS]) / 1e3,
         );
         let hn = take(&HEAP_N);
         let passes = h[HEAP_PASSES].max(1) as f64;

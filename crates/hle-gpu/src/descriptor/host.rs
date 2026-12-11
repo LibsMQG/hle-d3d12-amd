@@ -1749,6 +1749,10 @@ impl HostHeap {
             }
             return None;
         }
+        // Measured on the heap pass's walk with HLE_CPU_REPORT=1 (cpulever::MAKE).
+        let mk = crate::cpulever::mk(in_heap_pass());
+        let on = mk.is_some();
+        let _mk_total = crate::cpulever::MkTotal(mk);
         let stripe = &self.made_locks[self.stripes.at(index)].0;
         #[cfg(not(feature = "diagnostics"))]
         let asked = crate::cpulever::detail().then(std::time::Instant::now);
@@ -1785,10 +1789,17 @@ impl HostHeap {
         // by `crate::slotfree`). Asked only of a making that would change
         // the slot.
         let current = if view.is_some() { key } else { 0 };
-        if (again || prev_made != current) && crate::texevents::freed_held(handle, view.as_ref(), for_draw) {
-            return view;
+        if again || prev_made != current {
+            let t = on.then(std::time::Instant::now);
+            let held = crate::texevents::freed_held(handle, view.as_ref(), for_draw);
+            crate::cpulever::mk_us(crate::cpulever::MK_US_FREED, t);
+            if held {
+                crate::cpulever::mk_n(on, crate::cpulever::MK_FREED);
+                return view;
+            }
         }
         let Some(view) = view else {
+            crate::cpulever::mk_n(on, crate::cpulever::MK_NULL);
             // Not a view of ours (never written, or of a resource the
             // title released): nothing to read.
             if prev_made != 0 {
@@ -1884,6 +1895,7 @@ impl HostHeap {
             return None;
         };
         if !again && prev_made == key {
+            crate::cpulever::mk_n(on, crate::cpulever::MK_SAME);
             // The title wrote back the view the slot shows: a hold of the
             // slot for another record is over.
             if !for_draw {
@@ -1900,8 +1912,12 @@ impl HostHeap {
             // the slot is made of it.)
             let mut judged = None;
             if event {
-                match crate::texevents::hold(handle, key, &view, for_draw) {
+                let t = on.then(std::time::Instant::now);
+                let hold = crate::texevents::hold(handle, key, &view, for_draw);
+                crate::cpulever::mk_us(crate::cpulever::MK_US_HOLD, t);
+                match hold {
                     crate::texevents::Hold::Keep => {
+                        crate::cpulever::mk_n(on, crate::cpulever::MK_HOLD);
                         // Made again and kept: the slot shows what it was
                         // made of from this record, which names another
                         // texture now; the making that ends the hold makes
@@ -1928,7 +1944,9 @@ impl HostHeap {
                     crate::texevents::not_shown(handle);
                 }
             }
+            let t = on.then(std::time::Instant::now);
             self.note_buffer(index, Some(&view));
+            crate::cpulever::mk_us(crate::cpulever::MK_US_NOTE, t);
             // A view of a texture object that has no host copy yet waits
             // for it, as buffer views wait for a draw: the slot is made
             // when the texture gets its copy (`super::make_waiting`), or
@@ -1979,6 +1997,8 @@ impl HostHeap {
                 n::clear();
                 n::path(if for_draw { n::PATH_DRAW } else { n::PATH_WRITTEN });
             }
+            crate::cpulever::mk_n(on, crate::cpulever::MK_MADE);
+            let t = on.then(std::time::Instant::now);
             // With the bytes a raw buffer view begins early by.
             let kept = if later {
                 None
@@ -1986,9 +2006,14 @@ impl HostHeap {
                 // A structure view: the host top level at its address
                 // (`crate::rt`, programs that pick it from the heap), its
                 // shift the mark those programs trace only a slot with.
-                crate::rt::show(handle, title, self.cpu(index))
-                    .map(|k| (Some(k), hle_shader::emit::SHIFT_STRUCTURE))
+                let t = on.then(std::time::Instant::now);
+                let shown = crate::rt::show(handle, title, self.cpu(index))
+                    .map(|k| (Some(k), hle_shader::emit::SHIFT_STRUCTURE));
+                crate::cpulever::mk_n(on, crate::cpulever::MK_RT);
+                crate::cpulever::mk_us(crate::cpulever::MK_RT + 1, t);
+                shown
             } else if let Some(found) = judged {
+                let t = on.then(std::time::Instant::now);
                 // A placed texture of the registry (every such record was
                 // judged above): the texture `crate::texevents::hold` found
                 // for it, under which it noted the slot in the same step,
@@ -2008,12 +2033,41 @@ impl HostHeap {
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),
                     (Some(_), None) => {}
                 }
+                crate::cpulever::mk_n(on, crate::cpulever::MK_REGISTRY);
+                crate::cpulever::mk_us(crate::cpulever::MK_REGISTRY + 1, t);
                 event.map(|(kept, _)| (kept, 0))
             } else if !self.sampler && sampler_in_views(&view, "a title slot mirrored") {
                 None
             } else {
-                make(&view, self.cpu(index))
+                let path = match &view {
+                    View::Constant(..) => crate::cpulever::MK_CONSTANT,
+                    View::Shader(..) => crate::cpulever::MK_SHADER,
+                    _ => crate::cpulever::MK_OTHER,
+                };
+                // "Other" split further (only measured).
+                let sub = if !on {
+                    None
+                } else {
+                    match &view {
+                        View::Placed(_, resource, _) if resource[0] == 1 => Some(crate::cpulever::MK_P_BUFFER),
+                        View::Placed(..) if crate::texevents::takes(&view) => Some(crate::cpulever::MK_P_REGISTRY),
+                        View::Placed(..) => Some(crate::cpulever::MK_P_TEXTURE),
+                        View::Unordered(..) => Some(crate::cpulever::MK_UNORDERED),
+                        _ => None,
+                    }
+                };
+                let t = on.then(std::time::Instant::now);
+                let made = make(&view, self.cpu(index));
+                crate::cpulever::mk_n(on, path);
+                crate::cpulever::mk_us(path + 1, t);
+                if let Some(sub) = sub {
+                    crate::cpulever::mk_n(on, sub);
+                    crate::cpulever::mk_us(sub + 1, t);
+                }
+                made
             };
+            crate::cpulever::mk_us(crate::cpulever::MK_US_CREATE, t);
+            let t = on.then(std::time::Instant::now);
             let mut skip_keep_none = false;
             if kept.is_none() && !self.sampler {
                 let wanted = null_kind_for(&view);
@@ -2040,15 +2094,18 @@ impl HostHeap {
                     super::MAKINGS[super::PLACED_AT_WRITE_NULL].fetch_add(1, Relaxed);
                 }
             }
+            crate::cpulever::mk_us(crate::cpulever::MK_US_NULL, t);
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
             let kept = kept.map(|k| k.0);
             // A title slot keeps why it reads nothing for the draws that
             // read it later; a texture not copied yet is copied by then.
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
+            let t = on.then(std::time::Instant::now);
             if !skip_keep_none {
                 self.keep(index, kept.flatten());
             }
+            crate::cpulever::mk_us(crate::cpulever::MK_US_KEEP, t);
         }
         Some(view)
     }
@@ -3034,17 +3091,65 @@ pub(crate) fn find_in_list(address: u64, len: u64) -> Option<std::sync::Arc<crat
     })
 }
 
+/// The host copy of title buffer memory `[address, address + len)`, as
+/// [`buffer_srv`] and [`buffer_uav`] look it up.
+fn buffer_shadow(address: u64, len: u64) -> Option<crate::shadow::Found> {
+    if copy_memo() {
+        find_in_list(address, len).map(crate::shadow::Found::Shared)
+    } else {
+        crate::shadow::found(address, len)
+    }
+}
+
+/// A placed view of title buffer memory ([`buffer_srv`], [`buffer_uav`]),
+/// the host copy's lookup timed when measured; with `HLE_VIEW_CACHE=1` by
+/// way of the view cache ([`ViewCache::make_buffer`]).
+fn placed_buffer(
+    address: u64,
+    len: u64,
+    unordered: bool,
+    words: &[u32; 10],
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> Option<(Kept, u32)> {
+    let t = crate::cpulever::mk(in_heap_pass());
+    crate::shadow::MEASURE_FOUND.set(t.is_some());
+    let shadow = buffer_shadow(address, len);
+    crate::shadow::MEASURE_FOUND.set(false);
+    crate::cpulever::mk_us(crate::cpulever::MK_P_BUF_LOOKUP, t);
+    let Some(shadow) = shadow else {
+        null_buffer(buffer_null::NO_COPY);
+        return None;
+    };
+    if let Some(cache) = view_cache() {
+        return cache.make_buffer(&shadow, address, len, unordered, words, at);
+    }
+    buffer_on(&shadow, address, len, unordered, words, at)
+}
+
+/// The placed buffer view `words` (unordered or not) of `[address, address +
+/// len)` on its host copy `shadow`, at `at`.
+fn buffer_on(
+    shadow: &crate::shadow::Shadow,
+    address: u64,
+    len: u64,
+    unordered: bool,
+    words: &[u32; 10],
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> Option<(Kept, u32)> {
+    if unordered {
+        return buffer_uav_on(shadow, address, len, uav_desc(words), at);
+    }
+    let (on_grid, shift) = buffer_srv_on(shadow, address, len, srv_desc(words), at)?;
+    Some((Some(on_grid.unwrap_or_else(|| shadow.buffer.clone())), shift))
+}
+
 fn buffer_srv(
     address: u64,
     len: u64,
     desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
-    let Some(shadow) = (if copy_memo() {
-        find_in_list(address, len).map(crate::shadow::Found::Shared)
-    } else {
-        crate::shadow::found(address, len)
-    }) else {
+    let Some(shadow) = buffer_shadow(address, len) else {
         null_buffer(buffer_null::NO_COPY);
         return None;
     };
@@ -3269,18 +3374,25 @@ fn buffer_srv_on(
 fn buffer_uav(
     address: u64,
     len: u64,
+    desc: D3D12_UNORDERED_ACCESS_VIEW_DESC,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> Option<(Kept, u32)> {
+    let Some(shadow) = buffer_shadow(address, len) else {
+        null_buffer(buffer_null::NO_COPY);
+        return None;
+    };
+    buffer_uav_on(&shadow, address, len, desc, at)
+}
+
+/// [`buffer_uav`] on `shadow`, the host copy of `[address, address + len)`.
+fn buffer_uav_on(
+    shadow: &crate::shadow::Shadow,
+    address: u64,
+    len: u64,
     mut desc: D3D12_UNORDERED_ACCESS_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
     use buffer_null as w;
-    let Some(shadow) = (if copy_memo() {
-        find_in_list(address, len).map(crate::shadow::Found::Shared)
-    } else {
-        crate::shadow::found(address, len)
-    }) else {
-        null_buffer(w::NO_COPY);
-        return None;
-    };
     let flags = shadow.host_shape().1;
     if flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0 {
         once!("unordered buffer view: shaders cannot write its host copy, left null");
@@ -3662,6 +3774,310 @@ fn sampler_in_views(view: &View, place: &'static str) -> bool {
     true
 }
 
+/// The shader view of host texture `copy` that the title's description
+/// `desc` asks for, made at `at` ([`make`]); false if the description does
+/// not fit the texture. `note`: the slot is one the title's draws read
+/// (`crate::shows`), not one of the view cache's.
+fn shader_texture(
+    copy: &crate::resource::HostTexture,
+    resource: crate::object::This,
+    desc: &Option<[u32; 10]>,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    note: bool,
+) -> bool {
+    let Some(host) = host() else { return false };
+    let device = &host.device;
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = resource;
+    let texture = &copy.texture;
+    // The title's views of textures with a stencil plane, as it
+    // describes them (format, dimension, component mapping, a
+    // pad, then first level, levels, plane): each distinct one
+    // once. They say how its shaders read the stencil plane
+    // (the lighting takes each pixel's material class and its
+    // "inside a room" bit from it).
+    #[cfg(feature = "diagnostics")]
+    {
+        // SAFETY: a live resource.
+        let own = unsafe { texture.GetDesc() }.Format.0;
+        if matches!(own, 19..=22 | 44..=47) {
+            static SEEN: Mutex<Vec<(i32, Option<[u32; 10]>)>> = Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.len() < 64 && !seen.contains(&(own, *desc)) {
+                seen.push((own, *desc));
+                tracing::debug!(
+                    ?resource,
+                    texture_format = own,
+                    view = ?desc,
+                    "shader view: of a depth-stencil texture"
+                );
+            }
+        }
+    }
+    let mut desc = desc.as_ref().map(srv_desc);
+    if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false, copy.casts()) {
+        return false;
+    }
+    if let Some(d) = &desc
+        && !in_texture(texture, &view_words(d), 4, false)
+    {
+        return false;
+    }
+    // SAFETY: a live texture and a slot of our heap.
+    unsafe {
+        device.CreateShaderResourceView(
+            texture,
+            desc.as_ref().map(std::ptr::from_ref),
+            at,
+        )
+    };
+    if note {
+        crate::shows::wrote(at, Some(texture), "as a shader view of an object");
+    }
+    true
+}
+
+/// Slots of the view cache's own heap (`HLE_VIEW_CACHE`), a power of two.
+const VIEW_CACHE_SLOTS: usize = 1 << 14;
+
+/// The views of host texture copies made once on a heap of the cache's own
+/// (not seen by shaders), by what they view (`HLE_VIEW_CACHE=1`, off by
+/// default): a slot that shows such a view again gets a copy of it
+/// (`CopyDescriptorsSimple`) in place of a new making. Each entry keeps the
+/// title's resource and description it was made from and the host copy it
+/// shows, weakly: it is used only while that same copy is the resource's
+/// (a copy made again is another), and the weak reference keeps its
+/// address from being taken by another while the entry names it.
+struct ViewCache {
+    /// Kept for the slots it holds.
+    _heap: ID3D12DescriptorHeap,
+    start: usize,
+    step: usize,
+    entries: Box<[Mutex<Option<CachedView>>]>,
+}
+
+/// A view cache entry.
+enum CachedView {
+    /// The title's resource, its description, the host copy.
+    Copy(usize, Option<[u32; 10]>, std::sync::Weak<crate::resource::HostTexture>),
+    /// A registry texture's entry (its address names it while the entry
+    /// holds a `Weak` of it) and the view's words.
+    Placed(std::sync::Weak<crate::texevents::Hosted>, [u32; 10]),
+    /// A placed buffer view: the host copy (its address names it while
+    /// the entry holds a `Weak` of it), the title's address and length,
+    /// unordered or not, the view's words, and the raw view's shift.
+    Buffer(std::sync::Weak<crate::shadow::Shadow>, u64, u64, bool, [u32; 10], u32),
+}
+
+/// The view cache, if `HLE_VIEW_CACHE=1` and the host is up.
+fn view_cache() -> Option<&'static ViewCache> {
+    static CACHE: std::sync::OnceLock<Option<ViewCache>> = std::sync::OnceLock::new();
+    if let Some(cache) = CACHE.get() {
+        return cache.as_ref();
+    }
+    let host = host()?;
+    CACHE
+        .get_or_init(|| {
+            let on = std::env::var("HLE_VIEW_CACHE").is_ok_and(|v| v.trim() == "1");
+            tracing::info!(
+                on,
+                slots = VIEW_CACHE_SLOTS,
+                "view cache: views of texture copies made once and copied after (HLE_VIEW_CACHE=1)"
+            );
+            if !on {
+                return None;
+            }
+            // SAFETY: a plain heap creation.
+            let heap: ID3D12DescriptorHeap = match unsafe {
+                host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: VIEW_CACHE_SLOTS as u32,
+                    ..Default::default()
+                })
+            } {
+                Ok(heap) => heap,
+                Err(error) => {
+                    tracing::warn!(%error, "view cache: its heap not made, views made as before");
+                    return None;
+                }
+            };
+            // SAFETY: a live heap and device.
+            let (start, step) = unsafe {
+                (
+                    heap.GetCPUDescriptorHandleForHeapStart().ptr,
+                    host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                        as usize,
+                )
+            };
+            Some(ViewCache {
+                _heap: heap,
+                start,
+                step,
+                entries: (0..VIEW_CACHE_SLOTS).map(|_| Mutex::new(None)).collect(),
+            })
+        })
+        .as_ref()
+}
+
+impl ViewCache {
+    /// The entry for a view of `resource` described by `desc`.
+    fn slot(resource: usize, desc: &Option<[u32; 10]>) -> usize {
+        const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut h = (resource as u64).wrapping_mul(MIX);
+        match desc {
+            Some(words) => {
+                for &w in words {
+                    h = (h ^ u64::from(w)).wrapping_mul(MIX);
+                }
+            }
+            None => h = (h ^ 1).wrapping_mul(MIX),
+        }
+        (h >> 40) as usize & (VIEW_CACHE_SLOTS - 1)
+    }
+
+    /// [`shader_texture`] at `at` by way of the cache: copied from its
+    /// entry when the entry was made of the same resource, description and
+    /// host copy, else made in the entry first. The entry's lock is held to
+    /// the end of the copy, so no other making overwrites it meanwhile.
+    fn make(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        resource: crate::object::This,
+        desc: &Option<[u32; 10]>,
+        at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    ) -> Option<(Kept, u32)> {
+        let host = host()?;
+        let on = crate::cpulever::mk(in_heap_pass()).is_some();
+        let key = resource as usize;
+        let i = Self::slot(key, desc);
+        let cached = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + i * self.step };
+        let mut entry = self.entries[i].lock().unwrap_or_else(|e| e.into_inner());
+        let hit = matches!(entry.as_ref(), Some(CachedView::Copy(r, d, shown))
+            if *r == key && d == desc && std::sync::Weak::as_ptr(shown) == std::sync::Arc::as_ptr(copy));
+        if hit {
+            crate::cpulever::mk_n(on, crate::cpulever::MK_CACHE_HIT);
+        } else {
+            crate::cpulever::mk_n(on, crate::cpulever::MK_CACHE_MISS);
+            *entry = None;
+            if !shader_texture(copy, resource, desc, cached, false) {
+                return None;
+            }
+            *entry = Some(CachedView::Copy(key, *desc, std::sync::Arc::downgrade(copy)));
+        }
+        // SAFETY: the entry's slot holds a view of a live texture (the copy
+        // `copy` holds), the target is a slot of a host heap.
+        unsafe {
+            host.device.CopyDescriptorsSimple(1, at, cached, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        };
+        drop(entry);
+        crate::shows::wrote(at, Some(&copy.texture), "as a shader view of an object");
+        Some((Some(copy.texture.clone()), 0))
+    }
+
+    /// [`placed_view`] at `at` by way of the cache: copied from its entry
+    /// when the entry was made of the same registry entry (`hosted`, whose
+    /// texture is made once and never changes) and words, else made in the
+    /// entry first. `None`: the host refuses the view (nothing written).
+    fn make_placed(
+        &self,
+        hosted: &std::sync::Arc<crate::texevents::Hosted>,
+        texture: &ID3D12Resource,
+        words: &[u32; 10],
+        at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    ) -> Option<Kept> {
+        let host = host()?;
+        let on = crate::cpulever::mk(in_heap_pass()).is_some();
+        // Another key space than the copies' (an odd address).
+        let key = std::sync::Arc::as_ptr(hosted) as usize | 1;
+        let i = Self::slot(key, &Some(*words));
+        let cached = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + i * self.step };
+        let mut entry = self.entries[i].lock().unwrap_or_else(|e| e.into_inner());
+        let hit = matches!(entry.as_ref(), Some(CachedView::Placed(shown, w))
+            if w == words && std::sync::Weak::as_ptr(shown) == std::sync::Arc::as_ptr(hosted));
+        if hit {
+            crate::cpulever::mk_n(on, crate::cpulever::MK_P_REG_HIT);
+        } else {
+            *entry = None;
+            if !placed_view(texture, hosted, words, cached) {
+                return None;
+            }
+            *entry = Some(CachedView::Placed(std::sync::Arc::downgrade(hosted), *words));
+        }
+        // SAFETY: the entry's slot holds a view of a live texture (`hosted`
+        // holds it), the target is a slot of a host heap.
+        unsafe {
+            host.device.CopyDescriptorsSimple(1, at, cached, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        };
+        drop(entry);
+        crate::shows::wrote(at, Some(texture), "as a view of a placed texture");
+        Some(Some(texture.clone()))
+    }
+
+    /// [`buffer_on`] at `at` by way of the cache: copied from its entry
+    /// when the entry was made of the same host copy (whose buffer and
+    /// place in title memory never change), address, length, kind and
+    /// words, else made in the entry first. A view made on a buffer of the
+    /// copy's element grid (`Shadow::on_element`, rare) is copied once and
+    /// not kept: an entry shows the copy's own buffer only.
+    fn make_buffer(
+        &self,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        address: u64,
+        len: u64,
+        unordered: bool,
+        words: &[u32; 10],
+        at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    ) -> Option<(Kept, u32)> {
+        let host = host()?;
+        let on = crate::cpulever::mk(in_heap_pass()).is_some();
+        let key = (std::sync::Arc::as_ptr(shadow) as usize)
+            ^ (address as usize).rotate_left(21)
+            ^ (len as usize).rotate_left(42)
+            ^ usize::from(unordered) << 2;
+        let i = Self::slot(key, &Some(*words));
+        let cached = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + i * self.step };
+        let mut entry = self.entries[i].lock().unwrap_or_else(|e| e.into_inner());
+        let hit = match entry.as_ref() {
+            Some(CachedView::Buffer(shown, a, l, u, w, shift))
+                if *a == address
+                    && *l == len
+                    && *u == unordered
+                    && w == words
+                    && std::sync::Weak::as_ptr(shown) == std::sync::Arc::as_ptr(shadow) =>
+            {
+                Some(*shift)
+            }
+            _ => None,
+        };
+        let (kept, shift) = if let Some(shift) = hit {
+            crate::cpulever::mk_n(on, crate::cpulever::MK_P_BUF_HIT);
+            (Some(shadow.buffer.clone()), shift)
+        } else {
+            *entry = None;
+            let (kept, shift) = buffer_on(shadow, address, len, unordered, words, cached)?;
+            if kept.as_ref() == Some(&shadow.buffer) {
+                *entry = Some(CachedView::Buffer(
+                    std::sync::Arc::downgrade(shadow),
+                    address,
+                    len,
+                    unordered,
+                    *words,
+                    shift,
+                ));
+            }
+            (kept, shift)
+        };
+        // SAFETY: the entry's slot holds a view of a live buffer (`shadow`
+        // or `kept` holds it), the target is a slot of a host heap.
+        unsafe {
+            host.device.CopyDescriptorsSimple(1, at, cached, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        };
+        drop(entry);
+        crate::shows::wrote(at, kept.as_ref(), "as a placed buffer view");
+        Some((kept, shift))
+    }
+}
+
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, and for a raw buffer view the bytes by which it begins before
 /// the title's view (`raw_window`; 0 for any other view), which the slot's
@@ -3693,50 +4109,12 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
         View::Shader(resource, desc) => {
             let resource = *resource as crate::object::This;
             if let Some(copy) = crate::resource::host_copy(resource) {
-                let texture = &copy.texture;
-                // The title's views of textures with a stencil plane, as it
-                // describes them (format, dimension, component mapping, a
-                // pad, then first level, levels, plane): each distinct one
-                // once. They say how its shaders read the stencil plane
-                // (the lighting takes each pixel's material class and its
-                // "inside a room" bit from it).
-                #[cfg(feature = "diagnostics")]
-                {
-                    // SAFETY: a live resource.
-                    let own = unsafe { texture.GetDesc() }.Format.0;
-                    if matches!(own, 19..=22 | 44..=47) {
-                        static SEEN: Mutex<Vec<(i32, Option<[u32; 10]>)>> = Mutex::new(Vec::new());
-                        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-                        if seen.len() < 64 && !seen.contains(&(own, *desc)) {
-                            seen.push((own, *desc));
-                            tracing::debug!(
-                                ?resource,
-                                texture_format = own,
-                                view = ?desc,
-                                "shader view: of a depth-stencil texture"
-                            );
-                        }
-                    }
+                // With HLE_VIEW_CACHE=1 a view made once is copied from the
+                // cache's own heap while the copy it shows is the same.
+                if let Some(cache) = view_cache() {
+                    return cache.make(&copy, resource, desc, at);
                 }
-                let mut desc = desc.as_ref().map(srv_desc);
-                if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false, copy.casts()) {
-                    return None;
-                }
-                if let Some(d) = &desc
-                    && !in_texture(texture, &view_words(d), 4, false)
-                {
-                    return None;
-                }
-                // SAFETY: a live texture and a slot of our heap.
-                unsafe {
-                    device.CreateShaderResourceView(
-                        texture,
-                        desc.as_ref().map(std::ptr::from_ref),
-                        at,
-                    )
-                };
-                crate::shows::wrote(at, Some(texture), "as a shader view of an object");
-                Some((Some(texture.clone()), 0))
+                shader_texture(&copy, resource, desc, at, true).then(|| (Some(copy.texture.clone()), 0))
             } else if let (Some((data, len)), Some(desc)) =
                 (crate::resource::buffer_bytes(resource), desc)
             {
@@ -3857,11 +4235,7 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
             // to the buffer it pads ([`buffer_extent`]).
             let (address, len) = buffer_extent(view)?;
             let words: &[u32; 10] = desc[..10].try_into().unwrap_or(&[0; 10]);
-            if *unordered {
-                buffer_uav(address, len, uav_desc(words), at)
-            } else {
-                buffer_srv(address, len, srv_desc(words), at)
-            }
+            placed_buffer(address, len, *unordered, words, at)
         }
     }
 }
@@ -3874,7 +4248,10 @@ fn make_event(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, std::sync::Arc<crate::texevents::Hosted>)> {
-    make_event_found(at, crate::texevents::lookup(view))
+    let t = crate::cpulever::mk(in_heap_pass());
+    let found = crate::texevents::lookup(view);
+    crate::cpulever::mk_us(crate::cpulever::MK_P_REG_LOOKUP, t);
+    make_event_found(at, found)
 }
 
 /// [`make_event`] of what the registry had for the view when it was read
@@ -3884,7 +4261,7 @@ fn make_event_found(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     found: Result<(std::sync::Arc<crate::texevents::Hosted>, [u32; 10]), crate::texevents::Miss>,
 ) -> Option<(Kept, std::sync::Arc<crate::texevents::Hosted>)> {
-    let host = host()?;
+    host()?;
     let (hosted, words) = match found {
         Ok(found) => found,
         Err(_miss) => {
@@ -3905,18 +4282,35 @@ fn make_event_found(
         crate::nullviews::made(crate::nullviews::REFUSED);
         return None;
     };
-    let mut desc = srv_desc(&words);
+    if let Some(cache) = view_cache() {
+        return cache.make_placed(&hosted, texture, &words, at).map(|kept| (kept, hosted.clone()));
+    }
+    placed_view(texture, &hosted, &words, at).then(|| (Some(texture.clone()), hosted.clone()))
+}
+
+/// The view of a registry texture `texture` (of `hosted`) by its words
+/// `words` at `at`; false (nothing written) if the host refuses it.
+fn placed_view(
+    texture: &ID3D12Resource,
+    #[allow(unused_variables)] hosted: &crate::texevents::Hosted,
+    words: &[u32; 10],
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> bool {
+    let Some(host) = host() else {
+        return false;
+    };
+    let mut desc = srv_desc(words);
     if !fits(texture, Some(&mut desc.Format), false, &[]) || !in_texture(texture, &view_words(&desc), 4, false) {
         #[cfg(feature = "diagnostics")]
         crate::nullviews::made(crate::nullviews::REFUSED);
-        return None;
+        return false;
     }
     #[cfg(feature = "diagnostics")]
     crate::nullviews::made(if hosted.ready() { 0 } else { crate::nullviews::NOT_FILLED });
     // SAFETY: a live texture and a slot of our heap.
     unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), at) };
     crate::shows::wrote(at, Some(texture), "as a view of a placed texture");
-    Some((Some(texture.clone()), hosted))
+    true
 }
 
 /// A shader view of a texture the title placed in memory itself, as a view

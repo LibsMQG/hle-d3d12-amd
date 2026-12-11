@@ -46,6 +46,8 @@ pub mod cpulever;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
 mod passes;
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+mod passpool;
 pub mod pager;
 pub mod pieces;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).

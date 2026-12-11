@@ -1924,6 +1924,41 @@ const SHORT_WATCH: u64 = 1 << 20;
 /// The fewest slots a pass splits among threads ([`heap_pass_threads`]).
 const HEAP_PASS_PARALLEL_MIN: usize = 384;
 
+/// On unless `HLE_HEAP_PASS_SHARE=0` (read once), and only with more than one
+/// thread ([`heap_pass_threads`]): the heap pass's
+/// threads take the slots in lots of [`HEAP_PASS_LOT`] from one count, not a
+/// fixed quarter each. The slots are in order, and those with nothing to make
+/// lie together, so one quarter had most of the views to make: one run's
+/// threads worked 6.0 ms a pass in all and the pass waited 4.7 ms for them.
+/// What is found comes back in the slots' order either way.
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+fn heap_pass_share() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("HLE_HEAP_PASS_SHARE").ok().as_deref().map(str::trim) != Some("0");
+        tracing::info!(on, "heap pass: its threads take the slots in lots from one count (HLE_HEAP_PASS_SHARE=0 for a fixed share each; with HLE_HEAP_PASS_THREADS above 1)");
+        on
+    })
+}
+
+/// On unless `HLE_HEAP_PASS_KEPT=0` (read once; with
+/// [`heap_pass_share`]): the heap pass's other threads are made once and
+/// wait for a pass (`crate::passpool`), not made anew at every pass. Made
+/// anew they began late: 5.7 ms of work on four threads took a pass 3.7 ms.
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+fn heap_pass_kept() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("HLE_HEAP_PASS_KEPT").ok().as_deref().map(str::trim) != Some("0");
+        tracing::info!(on, "heap pass: its threads are kept from pass to pass (HLE_HEAP_PASS_KEPT=0 for threads made at every pass; with HLE_HEAP_PASS_THREADS above 1 and HLE_HEAP_PASS_SHARE)");
+        on
+    })
+}
+
+/// The slots a thread of the heap pass takes at a time ([`heap_pass_share`]).
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+const HEAP_PASS_LOT: usize = 16;
+
 /// Whether the heap pass keeps its spans' snapshot from pass to pass
 /// ([`Picks::published_spans`]): `HLE_HEAP_SPANS_CACHE` unset or anything
 /// but `0` (read once).
@@ -2331,6 +2366,7 @@ impl<T> Picks<T> {
             (Some(was), Some(next)) if was.same(next) => return,
             _ => {}
         }
+        crate::cpulever::PICKS.fetch_add(1, Ordering::Relaxed);
         self.take(slot);
         if let Some(now) = now {
             self.put(slot, now);
@@ -4656,6 +4692,54 @@ impl State {
                     let threads = heap_pass_threads().min(slots.len().div_ceil(HEAP_PASS_PARALLEL_MIN / 2));
                     let per = slots.len().div_ceil(threads);
                     let pairs: Vec<(u32, Option<u64>)> = slots.iter().copied().zip(handles).collect();
+                    if heap_pass_share() {
+                        // Lots of slots taken from one count by every thread,
+                        // this one too; each lot keeps where it began, and
+                        // they are put back in the slots' order.
+                        let next = std::sync::atomic::AtomicUsize::new(0);
+                        let (next, pairs) = (&next, &pairs);
+                        let work = move || {
+                            let mut lots: Vec<(usize, Vec<Option<Picked>>)> = Vec::new();
+                            loop {
+                                let from = next.fetch_add(HEAP_PASS_LOT, Ordering::Relaxed);
+                                if from >= pairs.len() {
+                                    return lots;
+                                }
+                                let to = (from + HEAP_PASS_LOT).min(pairs.len());
+                                lots.push((from, pairs[from..to].iter().map(|&p| timed_look(p)).collect()));
+                            }
+                        };
+                        if heap_pass_kept() {
+                            // Threads kept from pass to pass (`crate::passpool`):
+                            // each run of the job puts its lots with the others'.
+                            static POOL: crate::passpool::Pool = crate::passpool::Pool::new("hle-heap-pass");
+                            let all = Mutex::new(Vec::new());
+                            POOL.run(threads - 1, &|| {
+                                let lots = work();
+                                all.lock().unwrap_or_else(|e| e.into_inner()).extend(lots);
+                            });
+                            let mut lots = all.into_inner().unwrap_or_else(|e| e.into_inner());
+                            lots.sort_unstable_by_key(|lot| lot.0);
+                            lots.into_iter().flat_map(|lot| lot.1).collect()
+                        } else {
+                        std::thread::scope(|s| {
+                            // (A thread that could not be had takes no lot:
+                            // the others take them all.)
+                            let others: Vec<_> = (1..threads)
+                                .filter_map(|_| std::thread::Builder::new().name("hle-heap-pass".into()).spawn_scoped(s, work).ok())
+                                .collect();
+                            let mut lots = work();
+                            for other in others {
+                                match other.join() {
+                                    Ok(found) => lots.extend(found),
+                                    Err(panic) => std::panic::resume_unwind(panic),
+                                }
+                            }
+                            lots.sort_unstable_by_key(|lot| lot.0);
+                            lots.into_iter().flat_map(|lot| lot.1).collect()
+                        })
+                        }
+                    } else {
                     std::thread::scope(|s| {
                         let others: Vec<_> = pairs[per..]
                             .chunks(per)
@@ -4678,6 +4762,7 @@ impl State {
                         }
                         all
                     })
+                    }
                 };
                 crate::cpulever::add_us(crate::cpulever::HEAP_MIRROR, t);
                 // Whether the device went while the views were made (asked once here).
@@ -4830,7 +4915,9 @@ impl State {
         crate::cpulever::add_us(crate::cpulever::HEAP_WALK, walk);
         // Per host copy, the span its picked views cover ([`Picks`]' own).
         let views = picks.views;
+        let t = timed.then(std::time::Instant::now);
         let spans = picks.published_spans();
+        crate::cpulever::add_us(crate::cpulever::HEAP_SPANS, t);
         // Refresh can defer work on the list. Let heap destruction acquire
         // HEAP_PICKS independently of that work.
         drop(kept);

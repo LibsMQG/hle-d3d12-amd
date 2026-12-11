@@ -248,6 +248,47 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_VIEW_CACHE",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "View cache for the heap pass",
+  "about": "Every frame the engine makes again a few hundred views of textures that the game points at from new places. On, a view made once is kept in a small store of its own and copied where it is needed, as long as the texture behind it is still the same one, instead of being made again.",
+  "look": "frame rate and dips in the dense city; any texture wrong, flickering or missing (a texture that shows another one's picture is this switch). Turn on Graphics card crash report (DRED) with it.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_UPLOADED_PLACED",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Buffer copies cut from the card's big blocks (off)",
+  "about": "While you drive, the game brings in new buffers all the time, and the engine makes a copy of each on the graphics card the first time it is drawn: one to three a frame. Each used to be a separate request to Windows that takes a millisecond or more; now a copy is a piece of a big block of card memory the engine already has, taken in microseconds and given back when the buffer goes. Off, each copy is a separate request again.",
+  "look": "dips while driving through the dense city; any object with broken, missing or wrong geometry (this switch off should bring it back).",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_HEAP_PASS_SHARE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Heap pass threads share the work evenly (off)",
+  "about": "This comes on by itself with Heap pass split among threads, and does nothing without it. Each thread used to get a fixed quarter of the slots, and one quarter often held most of the work while the others finished at once. Now the threads take small lots from one queue until none are left, so they finish together. Off here, each thread gets a fixed quarter again, and the threads are started every frame again.",
+  "look": "frame rate and dips in the dense city; the world loads (a hang there); any texture or object missing or wrong for a moment. Turn on Graphics card crash report (DRED) with it.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_HEAP_PASS_KEPT",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Heap pass threads kept ready (off)",
+  "about": "This comes on by itself with Heap pass split among threads, and does nothing without it. The extra threads used to be started from nothing every frame, and by the time they were running the first thread had done most of the work. Now they are started once and wait for the next frame's work. Off here, they are started every frame again.",
+  "look": "frame rate and dips in the dense city; the world loads and leaving the game (a hang there); any texture or object missing or wrong for a moment. Turn on Graphics card crash report (DRED) with it.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_HEAP_CLAIM_EARLY",
   "values": ["0"],
   "labels": ["Off (as before)"],
