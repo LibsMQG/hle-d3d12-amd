@@ -418,29 +418,40 @@ impl Recording {
     fn wait(self: &Arc<Self>, whole: bool) {
         let target = self.handed.load(Acquire);
         let mut since: Option<std::time::Instant> = None;
+        // Of the wait, what this thread translated itself (with the detail).
+        let mut own_us = 0u64;
         // The wait's time, for the CPU lever's line (`crate::cpulever`).
-        let counted = |since: Option<std::time::Instant>| {
+        let counted = |since: Option<std::time::Instant>, own_us: u64| {
             if let Some(since) = since {
+                let us = since.elapsed().as_micros() as u64;
                 crate::cpulever::LIST_WAITS[0].fetch_add(1, Relaxed);
-                crate::cpulever::LIST_WAITS[1].fetch_add(since.elapsed().as_micros() as u64, Relaxed);
+                crate::cpulever::LIST_WAITS[1].fetch_add(us, Relaxed);
+                if crate::cpulever::detail() {
+                    crate::cpulever::thread_us(crate::cpulever::TH_WAIT, us.saturating_sub(own_us));
+                    crate::cpulever::thread_us(crate::cpulever::TH_SELF, own_us);
+                }
             }
         };
         loop {
             let finished = if whole { self.done() } else { self.translated.load(Acquire) >= target };
             if finished {
-                counted(since);
+                counted(since, own_us);
                 return;
             }
             since.get_or_insert_with(std::time::Instant::now);
             if self.claim() {
                 crate::cpulever::LIST_WAITS[2].fetch_add(1, Relaxed);
+                let own = crate::cpulever::detail().then(std::time::Instant::now);
                 self.run_guarded();
+                if let Some(own) = own {
+                    own_us += own.elapsed().as_micros() as u64;
+                }
                 continue;
             }
             let inner = held(&self.inner);
             let finished = if whole { self.done() } else { self.translated.load(Acquire) >= target };
             if finished {
-                counted(since);
+                counted(since, own_us);
                 return;
             }
             // (Timed: a chunk handed after the check is told too, but a

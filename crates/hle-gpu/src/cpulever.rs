@@ -34,6 +34,47 @@ pub static LIST_WAITS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// jobs handed over, handovers that found the queue full.
 pub static AUDIO: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// With [`detail`]: by thread (its system id), the microseconds since the
+/// last line of our work that runs on the thread that asked for it: waiting
+/// for a list's translation ([`TH_WAIT`]), translating a list itself inside
+/// such a wait ([`TH_SELF`]), submissions ([`TH_SUBMIT`]).
+static BY_THREAD: std::sync::Mutex<Option<std::collections::HashMap<u32, [u64; 3]>>> = std::sync::Mutex::new(None);
+pub const TH_WAIT: usize = 0;
+pub const TH_SELF: usize = 1;
+pub const TH_SUBMIT: usize = 2;
+
+/// Adds `us` to this thread's sum `kind` ([`BY_THREAD`]). Call under [`detail`] only.
+pub fn thread_us(kind: usize, us: u64) {
+    if us == 0 {
+        return;
+    }
+    // SAFETY: no arguments, no failure.
+    let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let mut by = BY_THREAD.lock().unwrap_or_else(|e| e.into_inner());
+    by.get_or_insert_with(Default::default).entry(id).or_default()[kind] += us;
+}
+
+/// The heaviest threads of `by` first (by their three sums together), as the line says them.
+fn threads_text(by: std::collections::HashMap<u32, [u64; 3]>, frames: f64, top: usize) -> String {
+    let mut list: Vec<(u32, [u64; 3])> = by.into_iter().collect();
+    list.sort_by_key(|(id, us)| (std::cmp::Reverse(us.iter().sum::<u64>()), *id));
+    let threads = list.len();
+    let ms = |us: u64| us as f64 / 1e3 / frames;
+    let said: Vec<String> = list
+        .iter()
+        .take(top)
+        .map(|(id, us)| {
+            format!(
+                "thread {id}: submissions {:.2} ms, list waits {:.2} ms blocked and {:.2} ms translating itself",
+                ms(us[TH_SUBMIT]),
+                ms(us[TH_WAIT]),
+                ms(us[TH_SELF])
+            )
+        })
+        .collect();
+    format!("{threads} threads; {}", said.join("; "))
+}
+
 /// `HLE_CPU_REPORT=1` only (read once): the heap pass's time by part and the
 /// translation's time on our threads, for the `cpu detail` line. Off: no clock
 /// is read for these.
@@ -418,6 +459,13 @@ pub(crate) fn line(frames: f64) {
             n(PICKS.swap(0, Relaxed)),
             n(h[HEAP_SPANS]) / 1e3,
         );
+        if let Some(by) = BY_THREAD.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            tracing::info!(
+                "cpu detail (HLE_CPU_REPORT=1) our work on the threads that asked for it, per frame, the heaviest first \
+                 (the thread ids are those of the busiest threads line): {}",
+                threads_text(by, frames, 4)
+            );
+        }
         let hn = take(&HEAP_N);
         let passes = h[HEAP_PASSES].max(1) as f64;
         let [chunks, t_us, t_long] = take(&TRANSLATE);
@@ -478,4 +526,29 @@ pub(crate) fn line(frames: f64) {
         n(list_self),
         n(audio_sent),
     );
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::{TH_SELF, TH_SUBMIT, TH_WAIT, threads_text};
+
+    #[test]
+    fn the_threads_line_says_the_heaviest_first_per_frame_and_how_many_there_were() {
+        let mut by = std::collections::HashMap::new();
+        let mut light = [0u64; 3];
+        light[TH_WAIT] = 1_000;
+        let mut heavy = [0u64; 3];
+        heavy[TH_SUBMIT] = 30_000;
+        heavy[TH_WAIT] = 4_000;
+        heavy[TH_SELF] = 2_000;
+        by.insert(7, light);
+        by.insert(9, heavy);
+        by.insert(11, [0, 500, 0]);
+        let text = threads_text(by, 2.0, 2);
+        assert_eq!(
+            text,
+            "3 threads; thread 9: submissions 15.00 ms, list waits 2.00 ms blocked and 1.00 ms translating itself; \
+             thread 7: submissions 0.00 ms, list waits 0.50 ms blocked and 0.00 ms translating itself"
+        );
+    }
 }

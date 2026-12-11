@@ -344,7 +344,7 @@
   "values": ["1"],
   "labels": ["On"],
   "label": "Graphics card times and the game's frame chain, in the log (on)",
-  "about": "Times on the graphics card at each pipeline change, and how long the game's update, render and submit threads wait for each other each frame.",
+  "about": "Times on the graphics card at each pipeline change and summed by the game's render phase (shadows, g-buffer, lighting and so on), and how long the game's update, render and submit threads wait for each other each frame.",
   "look": "nothing in game; the log is longer.",
   "cost": "Lower frame rate while on: the card writes a timestamp at every change and empty lists are no longer left out. For a measuring run, not for playing.",
   "group": "Logs and crash report"

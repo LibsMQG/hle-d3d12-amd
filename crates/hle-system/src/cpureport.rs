@@ -282,6 +282,9 @@ fn run(api: Api) {
         let mut groups: HashMap<String, Group> = HashMap::new();
         let mut process_ms = 0.0;
         let mut kept: HashMap<u32, Seen> = HashMap::new();
+        // With the CPU detail: each thread's own share, for the busiest ones' line.
+        let mut singles: Vec<(f64, f64, u32, String)> = Vec::new();
+        let detail = hle_gpu::cpulever::detail();
         for tid in alive {
             let mut fresh = false;
             let mut s = match seen.remove(&tid) {
@@ -311,7 +314,11 @@ fn run(api: Api) {
             let ms_s = (dk + du) as f64 / 1e4 / secs;
             let kms_s = dk as f64 / 1e4 / secs;
             process_ms += ms_s;
-            let g = groups.entry(group_key(&name_of(&api, s.handle), &s.start)).or_default();
+            let key = group_key(&name_of(&api, s.handle), &s.start);
+            if detail && ms_s >= 100.0 {
+                singles.push((ms_s, kms_s, tid, key.clone()));
+            }
+            let g = groups.entry(key).or_default();
             g.ms += ms_s;
             g.kernel_ms += kms_s;
             g.threads += 1;
@@ -335,6 +342,15 @@ fn run(api: Api) {
         let mut list: Vec<(&String, &Group)> = groups.iter().collect();
         list.sort_by(|a, b| b.1.ms.total_cmp(&a.1.ms));
         tracing::info!("cpu: groups (ms of CPU per s): {}", text(&list, 14, 1.0));
+        if !singles.is_empty() {
+            singles.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let said: Vec<String> = singles
+                .iter()
+                .take(8)
+                .map(|(ms, kms, tid, key)| format!("thread {tid} of {key}: {ms:.0} ({:.0}% kernel)", kms / ms * 100.0))
+                .collect();
+            tracing::info!("cpu: busiest threads (HLE_CPU_REPORT=1; ms of CPU per s): {}", said.join(" | "));
+        }
         if hle_gpu::HEAVY_SCENE_SEEN.load(Relaxed) {
             let mut t = TOTAL.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = t.as_mut() {

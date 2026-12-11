@@ -382,16 +382,19 @@ pub(crate) struct Opened {
     /// For a submission timed ([`stages_on`]): the timed stage of an outer
     /// submission it interrupted, if any, given back at the end.
     timed: Option<Option<(usize, Instant)>>,
+    /// For a submission with the CPU detail (`crate::cpulever::detail`):
+    /// when it began, for its thread's sum.
+    began: Option<Instant>,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
     if !hle_tracy::ON {
-        return Opened { zone: None, outer: None, timed: None };
+        return Opened { zone: None, outer: None, timed: None, began: None };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer, timed: None }
+    Opened { zone: Some(zone), outer, timed: None, began: None }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
@@ -402,16 +405,20 @@ pub(crate) fn submission() -> Opened {
         SUMS[STAGES].fetch_add(1, Ordering::Relaxed);
         outer
     });
+    let began = crate::cpulever::detail().then(Instant::now);
     if !hle_tracy::ON {
-        return Opened { zone: None, outer: None, timed };
+        return Opened { zone: None, outer: None, timed, began };
     }
     let zone = hle_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer, timed }
+    Opened { zone: Some(zone), outer, timed, began }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        if let Some(began) = self.began.take() {
+            crate::cpulever::thread_us(crate::cpulever::TH_SUBMIT, began.elapsed().as_micros() as u64);
+        }
         if let Some(outer) = self.timed.take() {
             // The submission's last stage, then the outer one goes on from
             // now (its time inside this one is this one's).
