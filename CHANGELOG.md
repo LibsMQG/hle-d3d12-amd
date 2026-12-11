@@ -7,6 +7,7 @@ updates has not got yet. Each version is a `## ` line (date and name) with `- ` 
 
 - Launcher, Home: a Status list with one row for each thing that can need you (the game, AMD's FSR files, the Agility SDK, the Visual C++ runtime, the page file, the shaders, updates, saves backup; NVIDIA's shader memory only on an NVIDIA card). Each row says its state in a word and has its action right there; the rows that are fine fold into one line, opened with Show.
 - Launcher: the big Start button is now Play.
+- Launcher: new colours, deep violet to warm yellow: a violet ground, magenta for what is picked, coral to orange on the buttons that do something, yellow for warnings, soft gradients on the backgrounds, the cards and Play; icons a little bolder.
 - Launcher, Version: every version in a list, newest first: the ones an update brings, then the installed ones, yours marked. One opens at a time; the ten newest show, the others on a click.
 - Launcher, Home: after an update, what is new in this version shows once, until the next game ends or Hide.
 - Launcher, Lab: "What to set": what our tests say is worth setting on a high-end and on a low-end PC, with what each did and where it was tried. The launcher says which kind this PC is and marks the advised rows. Nothing changes by itself.
