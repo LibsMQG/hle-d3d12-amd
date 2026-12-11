@@ -3,6 +3,10 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-11 Night balance (Lab test)
+
+- Lab, "Try something new": **Night balance**, off by default. It lightens the darkest parts of the picture a little and softens very bright lights before the game's own tone curve, for nights that look too dark and lights that burn out signs. Off, the picture is exactly as before.
+
 ## 2026-12-11 Status on Home, every version, advice in the Lab
 
 - Launcher, Home: a Status list with one row for each thing that can need you (the game, AMD's FSR files, the Agility SDK, the Visual C++ runtime, the page file, the shaders, updates, saves backup; NVIDIA's shader memory only on an NVIDIA card). Each row says its state in a word and has its action right there; the rows that are fine fold into one line, opened with Show.

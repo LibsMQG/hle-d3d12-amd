@@ -138,6 +138,33 @@ Texture2DArray<float4> heap_tex2darr(uint i) { Texture2DArray<float4> r = Resour
 // The console's v_max_f32 of 0 and x as the translation gives it: +0 for +-0 and a NaN, x above 0.
 float max_zero(float x) { return x > 0.0f ? x : 0.0f; }
 
+#ifdef HLE_NIGHT_BALANCE
+// Not the console's: built only into the `night-balance` variant (HLE_NIGHT_BALANCE=1, off by default).
+// The exposed scene colour, before the title's tone curve (its 3-D table or its curve), on the scale whose
+// middle grey is 0.18 (the table's log input, 0.0693 * log2(x) + 0.592, spans 2^-8.5 to 2^5.9). One factor for
+// the three channels, from their largest, so hue stays:
+// - shadows: x * (1 + LIFT * TOE / (x + TOE)), up to +0.77 EV in the darkest parts, +0.18 EV at middle grey,
+//   next to nothing above;
+// - highlights: above KNEE (2.5 EV over middle grey), the EV over it times SLOPE: a sign 6 EV over the knee
+//   enters the curve 2.4 EV lower, so its letters stay apart from its glow instead of reaching white together.
+static const float HLE_NB_LIFT = 0.7f;
+static const float HLE_NB_TOE = 0.04f;
+static const float HLE_NB_KNEE = 1.0f;
+static const float HLE_NB_SLOPE = 0.6f;
+float3 hle_night_balance(float3 c)
+{
+    float m = max(max(c.x, c.y), c.z);
+    if (!(m > 1e-8f) || !(m < 1e30f)) {
+        return c;
+    }
+    float t = m * (1.0f + HLE_NB_LIFT * HLE_NB_TOE / (m + HLE_NB_TOE));
+    if (t > HLE_NB_KNEE) {
+        t = HLE_NB_KNEE * exp2(HLE_NB_SLOPE * log2(t / HLE_NB_KNEE));
+    }
+    return c * (t / m);
+}
+#endif
+
 static float4 gl_FragCoord;
 static float4 TEXCOORD;
 static float TEXCOORD_1;
@@ -756,6 +783,15 @@ void frag_main()
         uint _2731 = asuint(_2730);
         precise float _184 = _2722 * TEXCOORD.z;
         float _2734 = ((_2722 == 0.0f) || _2724) ? 0.0f : _184;
+#ifdef HLE_NIGHT_BALANCE
+        {
+            float3 nb = hle_night_balance(float3(_2726, _2730, _2734));
+            _2726 = nb.x;
+            _2730 = nb.y;
+            _2734 = nb.z;
+            _2731 = asuint(_2730);
+        }
+#endif
         float _2739 = max_zero(_2726);
         float _2744 = max_zero(_2730);
         float _2749 = max_zero(_2734);
@@ -1078,6 +1114,14 @@ void frag_main()
         float _2379 = max_zero(_2358);
         float _2383 = max_zero(_2363);
         float _2387 = max_zero(_2368);
+#ifdef HLE_NIGHT_BALANCE
+        {
+            float3 nb = hle_night_balance(float3(_2379, _2383, _2387));
+            _2379 = nb.x;
+            _2383 = nb.y;
+            _2387 = nb.z;
+        }
+#endif
         precise float _152 = 1.0f / mad(mad(_2383, _2350, _2351), _2383, _2374);
         precise float _153 = 1.0f / mad(mad(_2379, _2350, _2351), _2379, _2374);
         precise float _154 = 1.0f / mad(mad(_2387, _2350, _2351), _2387, _2374);

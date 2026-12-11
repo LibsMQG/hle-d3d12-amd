@@ -166,6 +166,18 @@ struct File {
     wide: Option<Box<File>>,
     /// Sidecar `-Od` build for drivers whose compiler OOMs on the `-O3` binary.
     od: Option<Box<File>>,
+    /// The night-balance build of the final picture's pass, picked by
+    /// `HLE_NIGHT_BALANCE=1` ([`night_balance`]).
+    night: Option<Box<File>>,
+}
+
+/// Whether `HLE_NIGHT_BALANCE` asks for the night-balance build of the
+/// final picture's pass (folder `night-balance`): shadows lifted a little
+/// and very bright lights brought down before the title's tone curve.
+/// Off by default; read once.
+fn night_balance() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| hle_core::switch::on("HLE_NIGHT_BALANCE"))
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -191,6 +203,9 @@ static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 pub(crate) fn identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[u8::from(switched_off())]);
+    if night_balance() {
+        hash.update(b"night-balance");
+    }
     // The hashes `read` leaves to the translated game shaders.
     let native = std::env::var("HLE_NATIVE_SHADERS").unwrap_or_default();
     let mut native: Vec<&str> = native.split_ascii_whitespace().collect();
@@ -226,7 +241,7 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
         hash.update(bytes);
     };
     part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"] {
+    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152", "night-balance", "night-balance/heap-2097152"] {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
@@ -595,6 +610,16 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             .map(Box::new);
             file.od = Some(Box::new(od));
         }
+        if let Some(mut night) = load_variant(&dir.join("night-balance").join(&fname), file, "night-balance", refused) {
+            night.wide = load_variant(
+                &dir.join("night-balance").join("heap-2097152").join(&fname),
+                file,
+                "night-balance wide",
+                refused,
+            )
+            .map(Box::new);
+            file.night = Some(Box::new(night));
+        }
     }
 }
 
@@ -808,6 +833,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         interface: None,
         wide: None,
         od: None,
+        night: None,
     };
     Ok(((hash, stage), file))
 }
@@ -1071,6 +1097,14 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
                 }
                 o3_variant?
             }
+        }
+    } else if night_balance() {
+        match base.night.as_deref().and_then(|f| pick_heap_variant(hash, stage, f)) {
+            Some(night) => {
+                tracing::info!(hash, stage, "shader replacement: night-balance build (HLE_NIGHT_BALANCE=1)");
+                night
+            }
+            None => o3_variant?,
         }
     } else {
         o3_variant?

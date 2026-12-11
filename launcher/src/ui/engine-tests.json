@@ -12,6 +12,17 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_NIGHT_BALANCE",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "Night balance (lighter shadows, softer bright lights)",
+  "about": "Before the game's own tone curve: the darkest parts a little brighter (up to +0.8 EV, almost nothing at mid grey and above) and very bright lights brought down (above 2.5 EV over mid grey, the EV over it at 0.6), the same factor on red, green and blue so colours stay. For nights too dark to see and neon signs that burn to white.",
+  "look": "the city at night: streets and dark corners easier to see, the letters of lit signs readable; by day, that shadows and the sky still look natural.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
   "key": "HLE_AMD_GLASS_PREPASS",
   "values": ["1"],
   "labels": ["On"],
