@@ -82,7 +82,7 @@ const DIAGNOSTIC_ONLY: [&str; 6] = [
 /// start, so with "Frame times" on no start found the manifest), input,
 /// prompts, languages, the overlay, the driver cache read ahead, and the
 /// settings the title takes while it runs (F10, `When::Now`).
-const PLAYER_ONLY: [&str; 19] = [
+const PLAYER_ONLY: [&str; 20] = [
     "HLE_FRAMETIMES",
     "HLE_MOUSE_SENS",
     "HLE_MOUSE_INVERT_Y",
@@ -93,6 +93,7 @@ const PLAYER_ONLY: [&str; 19] = [
     "HLE_CONTROLS",
     "HLE_PROMPTS",
     "HLE_PROMPTS_LIVE",
+    "HLE_PROMPTS_ON_SCREEN",
     "HLE_LANGUAGE",
     "HLE_GAME_LANGUAGE",
     "HLE_PERF_OVERLAY",

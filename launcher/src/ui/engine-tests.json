@@ -279,6 +279,16 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_PROMPTS_ON_SCREEN",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Button icons on screen follow the device (off)",
+  "about": "With button icons on Automatic, the icons already on screen (the hints, the HUD, a menu left open) now change at once to those of what you touched last: keyboard and mouse, a PlayStation pad or another pad. Off here, an icon keeps its look until the game loads that screen again, so pad and keyboard icons can show mixed.",
+  "look": "start with the pad off, turn it on in game and press a button: every icon turns to the pad's; touch the mouse: every icon turns to keys. Menus, the map, hints at doors and in vehicles. A black screen or a missing icon: turn this off.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_HEAP_PASS_KEPT",
   "values": ["0"],
   "labels": ["Off (as before)"],

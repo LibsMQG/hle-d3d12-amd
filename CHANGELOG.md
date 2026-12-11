@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-11 Button icons on screen follow the device
+
+- Game: with button icons on Automatic, the icons already on screen (hints, HUD, a menu left open) now change at once to those of the device used last: keyboard and mouse, a PlayStation pad or another pad. Before, an icon kept its look until its screen loaded again, so a pad turned on after the start left pad and keyboard icons mixed. Community work, with our device tracking.
+- The launcher's Lab turns it off ("Turn a fix off").
+
 ## 2026-12-11 Less processor work while driving
 
 - Engine: a buffer's copy on the graphics card is now cut from the big blocks of card memory the engine already holds, instead of a separate request to Windows each time: about 0.03 ms instead of about 1.4 ms, one to three times a frame while driving through the city. Community work. Turn it off in the launcher's Lab ("Turn a fix off").
