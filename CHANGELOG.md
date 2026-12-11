@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-11 Status on Home, every version, advice in the Lab
+
+- Launcher, Home: a Status list with one row for each thing that can need you (the game, AMD's FSR files, the Agility SDK, the Visual C++ runtime, the page file, the shaders, updates, saves backup; NVIDIA's shader memory only on an NVIDIA card). Each row says its state in a word and has its action right there; the rows that are fine fold into one line, opened with Show.
+- Launcher: the big Start button is now Play.
+- Launcher, Version: every version in a list, newest first: the ones an update brings, then the installed ones, yours marked. One opens at a time; the ten newest show, the others on a click.
+- Launcher, Home: after an update, what is new in this version shows once, until the next game ends or Hide.
+- Launcher, Lab: "What to set": what our tests say is worth setting on a high-end and on a low-end PC, with what each did and where it was tried. The launcher says which kind this PC is and marks the advised rows. Nothing changes by itself.
+
 ## 2026-12-11 Button icons on screen follow the device
 
 - Game: with button icons on Automatic, the icons already on screen (hints, HUD, a menu left open) now change at once to those of the device used last: keyboard and mouse, a PlayStation pad or another pad. Before, an icon kept its look until its screen loaded again, so a pad turned on after the start left pad and keyboard icons mixed. Community work, with our device tracking.

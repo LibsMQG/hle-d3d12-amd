@@ -81,6 +81,64 @@ main{flex:1;min-width:0;height:100%;position:relative}
 .warnrow{display:flex;align-items:flex-start;gap:10px}
 .warnrow .dot{margin-top:5px}
 .warnrow .t{flex:1;min-width:0;font-size:12.5px;line-height:17px;color:var(--soft)}
+/* Home's Status list: one row a thing that can need you, its action right there; the rows that are fine folded */
+.status{flex:1 1 0;min-height:96px;padding:10px 14px;display:flex;flex-direction:column;gap:2px}
+.status .head{display:flex;align-items:baseline;gap:10px;padding-bottom:4px}
+.status .head h2{margin:0;font-size:15px;font-weight:600;flex:1}
+.status .cnt{font-size:12px;font-weight:600}
+.status .list{flex:1;min-height:0;overflow:auto;padding-right:4px}
+.strow{display:flex;align-items:center;gap:9px;min-height:38px;border-top:1px solid var(--rowline);padding:3px 0}
+.strow .dot{width:8px;height:8px}
+.strow .nm{width:128px;flex:none;font-size:12.5px;font-weight:600;color:var(--text)}
+.strow .sv{width:86px;flex:none;font-size:12px;font-weight:600}
+.strow .in{flex:1;min-width:0;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strow .acts{display:flex;gap:6px;flex:none}
+.stextra{padding:0 0 8px 17px}
+.stfine{width:100%;flex:none;margin-top:6px;display:flex;align-items:center;gap:10px;min-height:38px;padding:0 12px;border-radius:10px;
+  background:rgba(74,222,128,.07);border:1px solid #1F4A30;color:var(--soft);text-align:left}
+.stfine:hover{background:rgba(74,222,128,.13);border-color:#2C6A44}
+.stfine .ok{width:22px;height:22px;border-radius:11px;background:#15291E;color:var(--ok);display:flex;align-items:center;justify-content:center;flex:none}
+.stfine .ok .ico{width:14px;height:14px;stroke-width:2.4}
+.stfine .n{font-size:12.5px;font-weight:600;color:var(--ok);flex:none}
+.stfine .what{flex:1;min-width:0;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stfine .sh{flex:none;display:flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--text)}
+.stfine .sh .ico{width:16px;height:16px}
+.stfinelist{margin-top:6px;border:1px solid #1F4A30;border-radius:10px;padding:0 10px;background:rgba(74,222,128,.03)}
+.stfinelist .strow:first-child{border-top:0}
+.act{height:28px;padding:0 10px;border-radius:8px;border:1px solid #2F3642;display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;font-weight:600;color:var(--soft);flex:none;white-space:nowrap}
+.act .ico{width:15px;height:15px}
+.act:hover:not(:disabled){background:#1A1F27;color:var(--text)}
+.act.go{background:var(--accent);border-color:var(--accent);color:#140904}
+.act.go:hover:not(:disabled){filter:brightness(1.08);background:var(--accent);color:#140904}
+.act.only{width:30px;padding:0;justify-content:center}
+.act:disabled{opacity:.45}
+/* What's new: on Home after an update, and the Version tab's versions */
+.news{flex:none;padding:10px 14px;display:flex;flex-direction:column;gap:6px;border-color:#4A3218}
+.news ul{margin:0;padding-left:18px;font-size:12px;line-height:16px;color:var(--soft)}
+.news li{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:3px}
+.vgroup{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin:6px 0 2px}
+.vrow{position:relative;margin-left:16px;border:1px solid var(--cardline);border-radius:10px;background:var(--well)}
+.vrow+.vrow{margin-top:6px}
+.vrow.open{border-color:#3A4250}
+.vrow::before{content:'';position:absolute;left:-14px;top:15px;width:8px;height:8px;border-radius:4px;background:#3A4250}
+.vrow.new::before{background:var(--accent)}.vrow.mine::before{background:var(--ok)}
+.vrow>button{width:100%;min-height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--text)}
+.vrow .vn{font-weight:600;flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vrow .vs{flex:1;min-width:0;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vrow .vd{flex:none;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.vrow ul{margin:0;padding:0 14px 10px 32px;font-size:12px;line-height:17px;color:var(--soft)}
+.vrow .chev{transition:transform .15s;color:var(--mute);width:16px;height:16px}
+.vrow:not(.open) .chev{transform:rotate(-90deg)}
+/* The Lab's advice */
+.advice{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.advice .cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.advice .col{background:var(--well);border:1px solid var(--cardline);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.advice .col.here{border-color:var(--accent)}
+.advice .it{display:flex;gap:10px;align-items:flex-start;border-top:1px solid var(--rowline);padding-top:6px}
+.advice .it .w{flex:1;min-width:0}
+.advice .it .v{flex:none;font-weight:700;font-size:12px;color:var(--ok);white-space:nowrap}
+.tag.advice{color:var(--ok);border-color:#1F4A30}
 .ghost{height:30px;padding:0 12px;border-radius:9px;border:1px solid #2F3642;font-size:12px;font-weight:500;color:var(--soft);
   flex:none;text-align:center;white-space:nowrap}
 .ghost:hover:not(:disabled){background:#1A1F27;color:var(--text)}
@@ -914,13 +972,229 @@ function isFix(w) {
 function homeFixes() { return homeWarnings().filter(isFix); }
 function homeKnow() { return homeWarnings().filter(w => !isFix(w)); }
 
+// ---------------------------------------------------------------------------------------------
+// Home's Status: one row for each thing that can need you, shown only where it applies to this PC
+// (NVIDIA's shader memory only on an NVIDIA card), with its state
+// in a word, one more fact, and the action right there. Rows that are fine fold into one line.
+let statusOpen = false;   // the folded rows shown
+
+// A row: { id, name, level: bad|warn|news|wait|note|ok, state, info, acts: [{ label, icon, go, onclick, disabled, title, only }], extra }
+function statusRows() {
+  const rows = [];
+  const add = r => rows.push(r);
+  const fixes = facts ? homeFixes() : [];
+  const used = new Set();
+  const warnOf = re => { const w = fixes.find(x => re.test(x)); if (w) used.add(w); return w; };
+  const rest = w => String(w).replace(/^[^:]+:\s*/, '');
+  // The game.
+  const e = facts && facts.exe;
+  const looking = !facts && !factsError;
+  const searching = looking || (factsAsked && !e);
+  const browse = (go) => ({ label: 'Browse…', icon: 'files', go, id: 'st-game-browse', disabled: !init || !init.repo,
+    title: "Pick the game's .exe (in the folder with MicrosoftGame.config)", onclick: () => post('pick\nExe\n' + (S.Exe || (e && e.path) || '')) });
+  const again = { label: 'Search again', icon: 'search', only: true, id: 'st-game-search', disabled: !init || !init.repo || searching,
+    title: 'Forget the copy found before and search this PC again', onclick: searchAgain };
+  warnOf(/^Game:/);
+  if (searching) add({ id: 'game', name: 'Game', level: 'wait', state: 'Looking…', info: lookingText(), infoId: 'game-elapsed' });
+  else if (e && e.path && e.level === 'ok') add({ id: 'game', name: 'Game', level: 'ok', state: 'Found', info: e.path + (e.from ? ' (' + e.from + ')' : ''), acts: [Object.assign(browse(false), { label: 'Change', only: true })] });
+  else if (e && e.path && e.level !== 'bad') add({ id: 'game', name: 'Game', level: 'warn', state: 'Check it', info: e.text || e.path, acts: [browse(true)] });
+  else if (e) {
+    const notes = facts.search && Array.isArray(facts.search.notes) ? facts.search.notes : [];
+    const where = notes.length ? { label: 'Where it looked', icon: 'search', id: 'st-game-where',
+      onclick: () => { modal = { kind: 'list', title: 'Where the launcher looked', note: 'Also in ' + (facts.search.file || 'the logs folder') + '. Browse picks the game by hand.', text: notes.join('\n') }; renderModal(); } } : null;
+    add({ id: 'game', name: 'Game', level: 'bad', state: e.path ? 'Not the game' : 'Not found', info: e.text || '', acts: [browse(true), again, where].filter(Boolean) });
+  } else if (factsError) add({ id: 'game', name: 'Game', level: 'warn', state: 'Not checked', info: factsError, acts: [again] });
+  // The engine: only while it is missing, being made, or was not made.
+  warnOf(/^Not built/);
+  if (updRun && updRun.engine) add({ id: 'engine', name: 'Engine', level: 'wait', state: 'Being made', info: init && init.readyMade ? 'Putting the engine back' : 'hle.exe was missing: the launcher builds it with Rust (a few minutes, longer the first time).', extra: talkingBar() });
+  else if (updDone && updDone.code !== 0 && updDone.engine) add({ id: 'engine', name: 'Engine', level: 'bad', state: 'Not built', info: 'Details says why: most often a tool this PC lacks (README.md, Build).',
+    acts: [{ label: 'Details', icon: 'log', onclick: () => showUpdateDetails(updDone.lines) }, { label: 'Try again', icon: 'engine', go: true, id: 'engine-again', disabled: !!run, onclick: buildEngine }] });
+  else if (facts && !facts.built) add({ id: 'engine', name: 'Engine', level: 'bad', state: 'Not built', info: S.Build === 'diag' ? 'The diagnostic build is made by hand (README.md, Build).' : 'Play needs it: one click builds it.',
+    acts: S.Build === 'diag' ? [] : [{ label: init && init.readyMade ? 'Repair' : 'Build now', icon: 'engine', go: true, id: 'fix-engine', disabled: !!updRun || !!run, onclick: buildEngine }] });
+  // AMD's FSR files: only when FSR or frame generation can use them.
+  const fw = warnOf(/^AMD FSR files/);
+  const f = facts && facts.ffx;
+  if (f && (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path)) {
+    const busy = !!(ffxGet && ffxGet.busy);
+    const say = ffxGet && ffxGet.text ? ffxGet.text : '';
+    if (f.level === 'ok') add({ id: 'ffx', name: 'AMD FSR files', level: 'ok', state: 'In place', info: say || f.path || '' });
+    else add({ id: 'ffx', name: 'AMD FSR files', level: f.level === 'bad' ? 'bad' : 'warn', state: f.path ? 'Check them' : 'Missing', info: busy || say ? say : rest(fw || "Without them the game uses its own upscaler."),
+      acts: f.path ? [] : [{ label: busy ? 'Getting them…' : 'Get them', icon: 'update', go: true, id: 'fix-ffx', disabled: busy, onclick: () => getFfx(true) }] });
+  }
+  // What a start needs from the system's runtimes: missing only when launcher.ps1 says so.
+  for (const [id, name, re, what] of [['agility', 'Agility SDK', /^Agility SDK/, 'agility'], ['vcruntime', 'Visual C++ runtime', /^Runtime:/, 'vcruntime']]) {
+    if (!facts) continue;
+    const w = warnOf(re);
+    const g = got[what];
+    if (w) add({ id, name, level: 'warn', state: 'Missing', info: g && g.text ? g.text : rest(w),
+      acts: [{ label: g && g.busy ? 'Getting it…' : 'Get it', icon: 'update', go: true, id: 'fix-' + id, disabled: anyGetting() || !!run, onclick: () => getThing(what) }] });
+    else add({ id, name, level: 'ok', state: 'Present', info: g && g.text ? g.text : '' });
+  }
+  // The page file (the Memory tab's estimate).
+  warnOf(/^Page file/);
+  if (mem) {
+    const busy = !!(memSet && memSet.busy);
+    const said = memSet && memSet.text ? memSet.text : '';
+    if (mem.short) add({ id: 'pagefile', name: 'Page file', level: 'warn', state: 'Too small', info: said || rest(mem.short),
+      acts: [{ label: busy ? 'Setting it…' : 'Set it', icon: 'tuning', go: true, id: 'fix-pagefile', disabled: !mem.canSet || busy, title: 'Windows asks for administrator rights', onclick: askPageSet }] });
+    else add({ id: 'pagefile', name: 'Page file', level: 'ok', state: 'Enough', info: said || [mem.files, mem.limit ? tr('commit limit') + ' ' + mem.limit : ''].filter(Boolean).join(' · ') });
+  } else if (memError) add({ id: 'pagefile', name: 'Page file', level: 'note', state: 'Not read', info: memError, acts: [{ label: 'Look again', icon: 'search', only: true, onclick: askMemory }] });
+  // The shaders: while a start runs, its card on the right has them.
+  if (!run && init && init.repo) {
+    const blocked = !facts || !!facts.blocked;
+    const count = { label: 'Count again', icon: 'loading', only: true, id: 'plan-home-again', disabled: blocked || !canPlan() || planBusy, title: 'Counts the pipelines in the cache again', onclick: askPlan };
+    if (planBusy) add({ id: 'shaders', name: 'Shaders', level: 'wait', state: 'Counting…', info: planProg ? num(planProg.files) + ' ' + tr('pipelines') : '' });
+    else if (plan && plan.level === 'ok') add({ id: 'shaders', name: 'Shaders', level: 'ok', state: 'Prepared',
+      info: plan.files > 0 ? [num(plan.files) + (plan.more ? '+' : '') + ' ' + tr('pipelines'), num((plan.bytes || 0) / 1048576) + ' MB', plan.made ? tr('made') + ' ' + plan.made : ''].filter(Boolean).join(' · ') : (plan.short || ''), acts: [count] });
+    else if (plan) add({ id: 'shaders', name: 'Shaders', level: 'note', state: 'Not prepared', info: plan.short || '', title: plan.long || '', acts: [count] });
+  }
+  // Updates.
+  if (init && init.repo && !init.shot) {
+    const u = upd;
+    if (updRun && !updRun.engine) add({ id: 'update', name: 'Update', level: 'wait', state: 'Updating', info: 'The game cannot be started until it ends.', extra: talkingBar() });
+    else if (updDone && updDone.code !== 0 && !updDone.engine) add({ id: 'update', name: 'Update', level: 'bad', state: 'Did not work', info: 'The version you had is still the one that runs.',
+      acts: [{ label: 'Details', icon: 'log', onclick: () => showUpdateDetails(updDone.lines) }] });
+    else if (updateAvailable()) {
+      const blockedBy = run || u.running ? 'Close the game first.' : '';
+      add({ id: 'update', name: 'Update', level: 'news', state: u.state === 'rebuild' ? 'Rebuild' : 'Available',
+        info: blockedBy || (u.state === 'rebuild' ? 'The files are newer than this launcher.' : (u.latestShort ? u.latestShort + ' · ' : '') + tr(`${u.count} change${u.count === 1 ? '' : 's'} since this version.`)),
+        acts: [{ label: "What's new", icon: 'log', only: true, id: 'update-home-news', onclick: () => go('updates') },
+          { label: u.state === 'rebuild' ? 'Build now' : 'Update', icon: 'update', go: true, id: 'update-home-now', disabled: !u.canUpdate || !!run, title: u.canUpdate ? null : 'The Version tab says what is missing', onclick: askUpdate }] });
+    } else if (updChecking) add({ id: 'update', name: 'Update', level: 'wait', state: 'Checking…', info: '' });
+    else if (updError) add({ id: 'update', name: 'Update', level: 'note', state: 'Not checked', info: updError, acts: [{ label: 'Check again', icon: 'update', only: true, onclick: checkUpdates }] });
+    else if (u && (u.state === 'current' || u.state === 'ahead')) add({ id: 'update', name: 'Update', level: 'ok', state: 'Up to date', info: u.head ? (u.mode === 'release' ? u.head : String(u.head).slice(0, 8)) : '',
+      acts: [{ label: 'Check again', icon: 'update', only: true, id: 'update-check-home', onclick: checkUpdates }] });
+    else if (u && u.text) add({ id: 'update', name: 'Update', level: 'note', state: 'See Version', info: u.text, acts: [{ label: 'Version', icon: 'update', only: true, onclick: () => go('updates') }] });
+  }
+  // NVIDIA's shader memory: only on an NVIDIA card.
+  if (nvHeap && nvHeap.nvidia && !nvHeap.error) {
+    const low = nvHeapLow();
+    const said = nvHeapSay ? nvHeapSay.text : '';
+    if (low) add({ id: 'nvheap', name: 'NVIDIA shader memory', level: 'warn', state: "Driver's 512 MB", info: said || 'The game can close as it enters the world. Windows asks for an administrator.',
+      acts: [{ label: nvHeapBusy ? 'Waiting for Windows…' : `Set it to ${nvHeap.want} MB`, icon: 'engine', go: true, id: 'nvheap-set-home', disabled: nvHeapBusy || !!run, title: 'Windows asks for an administrator: answer Yes', onclick: () => nvHeapChange('nvHeapSet') }] });
+    else add({ id: 'nvheap', name: 'NVIDIA shader memory', level: 'ok', state: nvHeap.mb != null ? nvHeap.mb + ' MB' : 'Set', info: said });
+  }
+  // A card without DirectX ray tracing: only after a start found it.
+  if (last && last.code === 78) add({ id: 'nort', name: 'Ray tracing', level: 'bad', state: 'Card has none', info: 'The engine did not start the game. It can start with ray tracing off (not tested).',
+    acts: [{ label: 'Start without', icon: 'play', go: true, id: 'fix-nort', disabled: S.NoRayTracing === 'auto', onclick: () => setChoice('NoRayTracing', 'auto') }] });
+  else if (last && last.report && last.report.noRt) add({ id: 'nort', name: 'Ray tracing', level: 'note', state: 'Off', info: 'This card has no DirectX ray tracing: the game runs with it off (not tested).' });
+  // The saves' backups.
+  const sv = saves && saves.mine;
+  if (sv && Array.isArray(sv.saves) && sv.saves.length) {
+    const busy = savesBusy || !!run;
+    const lastB = saves.last ? backupWhen(saves.last, saves).text : '';
+    const now = { label: savesBusy ? 'Working…' : 'Back up now', icon: 'save', only: S.AutoBackup !== 'off', id: 'st-backup', disabled: busy, title: run ? 'Not while the game runs: it writes its saves.' : 'Back up now',
+      onclick: () => { savesBusy = true; render(); post(`savesBackup\n${sv.data}\n${sv.title}`); } };
+    const said = saves.said && saves.said.text ? saves.said.text : '';
+    if (S.AutoBackup === 'off') add({ id: 'backup', name: 'Saves backup', level: 'note', state: 'Off', info: said || tr('No backup before a start.') + (lastB ? ' ' + tr('Last one:') + ' ' + lastB : ''), acts: [now] });
+    else add({ id: 'backup', name: 'Saves backup', level: 'ok', state: 'Automatic', info: said || (lastB ? tr('Last one by hand:') + ' ' + lastB : 'The newest 5 automatic ones are kept.'), acts: [now] });
+  }
+  // Launcher.ps1's other notes: to fix (with the action they have) or good to know.
+  for (const w of fixes) {
+    if (used.has(w)) continue;
+    const a = warnAction(w, 'x' + rows.length);
+    const to = fixOf(w);
+    add({ id: 'w' + rows.length, name: w.replace(/:.*$/, '').slice(0, 40) || 'Note', level: isBlocking(w) ? 'bad' : 'warn', state: 'To fix', info: rest(w), title: w,
+      acts: a ? [] : to ? [{ label: 'Open', icon: 'tuning', onclick: () => { if (TABS[to] && TABS[to].expert) setExpert(true); go(to); } }] : [], node: a });
+  }
+  if (facts && !run) for (const w of homeKnow()) add({ id: 'k' + rows.length, name: w.replace(/:.*$/, '').slice(0, 40) || 'Note', level: 'note', state: 'Good to know', info: rest(w), title: w });
+  return rows;
+}
+
+const STATUS_COLOR = { bad: 'var(--bad)', warn: 'var(--warn)', news: 'var(--accent)', wait: 'var(--mute)', note: 'var(--mute2)', ok: 'var(--ok)' };
+const STATUS_ORDER = { bad: 0, warn: 1, news: 2, wait: 3, note: 4, ok: 5 };
+function statusTodo(rows) { return rows.filter(r => r.level === 'bad' || r.level === 'warn').length; }
+
+function statusAct(a) {
+  return h('button', { class: 'act' + (a.go ? ' go' : '') + (a.only ? ' only' : ''), id: a.id || null, disabled: !!a.disabled,
+    title: a.title || (a.only ? a.label : null), 'aria-label': a.only ? a.label : null, onclick: a.onclick },
+    a.icon ? icon(a.icon) : null, a.only ? null : a.label);
+}
+
+function statusRow(r) {
+  const color = STATUS_COLOR[r.level] || 'var(--mute)';
+  const row = h('div', { class: 'strow', id: 'st-' + r.id },
+    h('span', { class: 'dot', style: 'background:' + color }),
+    h('span', { class: 'nm' }, r.name),
+    h('span', { class: 'sv', style: 'color:' + color }, r.state),
+    h('span', { class: 'in selectable', id: r.infoId || null, title: r.title || r.info || null, 'data-cut': 'ok' }, r.info || ''),
+    h('span', { class: 'acts' }, (r.acts || []).map(statusAct), r.node || null));
+  return r.extra ? [row, h('div', { class: 'stextra' }, r.extra)] : row;
+}
+
+function statusCard(rows) {
+  const sorted = rows.slice().sort((a, b) => STATUS_ORDER[a.level] - STATUS_ORDER[b.level]);
+  const ok = sorted.filter(r => r.level === 'ok');
+  const shown = sorted.filter(r => r.level !== 'ok');
+  const todo = statusTodo(rows), news = rows.filter(r => r.level === 'news').length;
+  const anyBad = rows.some(r => r.level === 'bad');
+  // The rows that are fine: one wide button that says how many and what, and Show / Hide in words;
+  // open, they sit under it in a group of their own.
+  const fold = ok.length ? h('button', { class: 'stfine' + (statusOpen ? ' open' : ''), id: 'st-fine-toggle', 'aria-expanded': String(statusOpen),
+    onclick: () => { statusOpen = !statusOpen; render(); const l = statusOpen && document.querySelector('[data-scroll=status]'); if (l) l.scrollTop = l.scrollHeight; } },
+    h('span', { class: 'ok' }, icon('check')),
+    h('span', { class: 'n' }, ok.length === 1 ? '1 already fine' : `${ok.length} already fine`),
+    h('span', { class: 'what' }, ok.map(r => tr(r.name)).join(' · ')),
+    h('span', { class: 'sh' }, statusOpen ? 'Hide' : 'Show', chevStatus(statusOpen))) : null;
+  return h('div', { class: 'card status' + (anyBad ? ' bad' : ''), id: 'status-home', style: todo ? 'border-color:' + (anyBad ? '#5A2A2A' : '#5A4318') : null },
+    h('div', { class: 'head' }, h('h2', { class: 'disp' }, 'Status'),
+      todo ? h('span', { class: 'cnt', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, todo === 1 ? '1 to do' : `${todo} to do`) : null,
+      news ? h('span', { class: 'cnt', style: 'color:var(--accent)' }, news === 1 ? '1 new' : `${news} new`) : null),
+    h('div', { class: 'list', 'data-scroll': 'status' }, shown.map(statusRow), statusOpen && ok.length ? h('div', { class: 'stfinelist' }, ok.map(statusRow)) : null),
+    fold);
+}
+
+function chevStatus(open) {
+  const c = icon('chev');
+  if (open) c.style.transform = 'rotate(180deg)';
+  return c;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What's new, on Home once after an update (until the next game ends or Hide): the newest version of
+// this copy's CHANGELOG.md, when it is not the one seen last.
+let newsSeen = null;
+try { newsSeen = localStorage.getItem('hle-news-seen'); } catch (e) { newsSeen = null; }
+function newsHead() { const cl = init && Array.isArray(init.changelog) ? init.changelog : []; return cl.length ? cl[0] : null; }
+function newsSeenNow() {
+  const v = newsHead();
+  if (!v) return;
+  newsSeen = v.head;
+  try { localStorage.setItem('hle-news-seen', v.head); } catch (e) { /* this window only */ }
+}
+function newsCard() {
+  const v = newsHead();
+  if (!v || newsSeen === v.head || run) return null;
+  const items = (v.items || []).slice(0, 3);
+  const more = (v.items || []).length - items.length;
+  const [date, name] = splitHead(v.head);
+  return h('div', { class: 'card news', id: 'news-home' },
+    h('div', { style: 'display:flex;align-items:center;gap:10px' },
+      h('div', { class: 'round', style: 'width:28px;height:28px;background:#2A1B12;color:var(--accent)' }, icon('update', 'width:15px;height:15px')),
+      h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, "What's new in this version"),
+        h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, name + (date ? ' · ' + date : ''))),
+      h('button', { class: 'ghost small', id: 'news-all', onclick: () => go('updates') }, 'All versions'),
+      h('button', { class: 'ghost small', id: 'news-hide', onclick: () => { newsSeenNow(); render(); } }, 'Hide')),
+    h('ul', { class: 'selectable' }, items.map(t => h('li', { title: t }, t))),
+    more > 0 ? h('div', { class: 'note' }, more === 1 ? '…and 1 more on the Version tab.' : `…and ${more} more on the Version tab.`) : null);
+}
+
+// A CHANGELOG.md heading, "2026-12-11 Less processor work", as [date, name].
+function splitHead(head) {
+  const m = /^(\d{4}-\d{2}-\d{2})\s+(.*)$/.exec(String(head || ''));
+  if (!m) return ['', String(head || '')];
+  const d = new Date(+m[1].slice(0, 4), +m[1].slice(5, 7) - 1, +m[1].slice(8, 10));
+  const months = LANG === 'it' ? ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'] : MONTHS;
+  return [`${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`, m[2]];
+}
+
 function state() {
-  const n = homeFixes().length;
+  const n = facts ? statusTodo(statusRows()) : homeFixes().length;
   if (init && !init.repo) return { level: 'bad', eyebrow: 'NOT READY', head: 'Not set up' };
   if (run) return { level: 'run', eyebrow: run.preload ? 'PRELOADING' : 'RUNNING', head: run.preload ? 'Preloading' : run.cachesDone ? 'Playing' : 'Starting' };
   if (!facts && factsError) return { level: 'warn', eyebrow: 'COULD NOT CHECK', head: 'Not checked' };
   if (!facts) return { level: 'wait', eyebrow: 'CHECKING', head: 'One moment' };
-  if (facts.blocked) return { level: 'bad', eyebrow: 'NOT READY', head: 'Start waits' };
+  if (facts.blocked) return { level: 'bad', eyebrow: 'NOT READY', head: 'Play waits' };
   if (n) return { level: 'warn', eyebrow: 'ALMOST READY', head: n === 1 ? 'One thing to fix' : `${n} things to fix` };
   return { level: 'ok', eyebrow: 'READY TO PLAY', head: "Everything's set" };
 }
@@ -1017,14 +1291,6 @@ function warnAction(w, i) {
       updRun && updRun.engine ? 'Building…' : init && init.readyMade ? 'Repair' : 'Build now');
   }
   return null;
-}
-
-// How a Get went, under its warning: the step it is at, or why it was not got.
-function gotText(w) {
-  const what = getWhat(w);
-  const g = what ? got[what] : /^AMD FSR files/.test(w) ? ffxGet : null;
-  if (!g || !g.text) return null;
-  return h('span', { style: 'display:block;margin-top:3px;color:' + (g.busy ? 'var(--accent)' : LEVEL[g.level] || 'var(--mute)') }, g.text);
 }
 
 // Get what a start needs from where its maker publishes it (launcher.ps1 -Get <what>): one click, nothing
@@ -1126,31 +1392,11 @@ function renderHome() {
     h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(tr(label), k))),
     otherChoicesLine());
 
-  const left = [quick];
-  const rowOf = (w, i, dot) => h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:' + dot }),
-    h('span', { class: 't' }, w, gotText(w)), warnAction(w, i));
-  if (fixes.length) {
-    const anyBad = fixes.some(isBlocking);
-    left.push(h('div', { class: 'card attention' + (anyBad ? ' bad' : '') },
-      h('div', { class: 'lbl', style: 'color:' + (anyBad ? 'var(--bad)' : 'var(--warn)') }, 'To fix'),
-      h('div', { class: 'list', 'data-scroll': 'warnings' }, fixes.map((w, i) => rowOf(w, i, isBlocking(w) ? 'var(--bad)' : 'var(--warn)')))));
-  } else if (factsError && facts) {
-    left.push(h('div', { class: 'card attention' }, h('div', { class: 'lbl', style: 'color:var(--warn)' }, 'Not checked again'),
-      h('div', { class: 'warnrow' }, h('span', { class: 'dot', style: 'background:var(--warn)' }), h('span', { class: 't' }, factsError))));
-  }
-  const know = facts && !run ? homeKnow() : [];
-  if (know.length) {
-    left.push(h('div', { class: 'card', style: 'padding:10px 14px;display:flex;flex-direction:column;gap:8px;' + (fixes.length ? 'flex:none' : 'flex:1 1 0;min-height:64px') },
-      h('div', { class: 'lbl' }, 'Good to know'),
-      h('div', { class: 'list', 'data-scroll': 'know', style: 'overflow:auto;display:flex;flex-direction:column;gap:8px' },
-        know.map((w, i) => rowOf(w, 'k' + i, 'var(--mute)')))));
-  }
-
-  // The game's card only while it is looked for or not right; the update and the engine's build when
-  // there is one; the shaders while a start runs; else the last start.
-  const e = facts && facts.exe;
-  const gameOk = e && e.path && e.level === 'ok' && !factsAsked;
-  const right = [gameOk ? null : gameCard(), nvHeapTile(), updateTile(), continueCard(), preloadCard(), run ? null : lastCard()];
+  // Left: the quick settings and the Status list (what can need you, with its action right there).
+  const left = [quick, statusCard(statusRows())];
+  if (factsError && facts) left.push(h('div', { class: 'note', style: 'color:var(--warn);flex:none' }, tr('Not checked again') + ': ' + factsError));
+  // Right: what is new after an update, where you left off, the shaders while a start runs, the last start.
+  const right = [newsCard(), continueCard(), run ? preloadCard() : null, run ? null : lastCard()];
   return h('div', { class: 'home' }, hero,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
       h('div', { class: 'col right' }, right)),
@@ -1283,7 +1529,7 @@ function preloadCard() {
 
 // Why Start waits a moment: what changes what a start reads.
 function busyWhy() {
-  if (updRun) return updRun.engine ? 'The engine is being made: Start when it ends.' : 'An update is running: Start when it ends (Version tab).';
+  if (updRun) return updRun.engine ? 'The engine is being made: Play when it ends.' : 'An update is running: Play when it ends (Version tab).';
   if (planBusy) return 'Counting the shaders in the cache first (a moment).';
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
   if (anyGetting()) return 'Getting: ' + (Object.values(got).find(g => g && g.busy).text || '…');
@@ -1309,27 +1555,6 @@ function nvHeapButton(id) {
   return h('button', { class: 'ghost' + (done ? ' small' : ''), id, disabled: done || nvHeapBusy || !!run,
     title: 'Windows asks for an administrator: answer Yes', onclick: () => nvHeapChange('nvHeapSet') },
     done ? '✓ Set' : nvHeapBusy ? 'Waiting for Windows…' : `Set it to ${nvHeap.want} MB`);
-}
-function nvHeapTile() {
-  if (!nvHeapLow() && !(nvHeap && nvHeap.nvidia && nvHeapSay)) return null;
-  const low = nvHeapLow();
-  return h('div', { class: 'card tile', id: 'nvheap-home', style: 'flex:none' + (low ? ';border-color:#5A4A2A' : '') },
-    h('div', { class: 'round', style: low ? 'background:#2A2414;color:var(--warn)' : 'background:#15291E;color:var(--ok)' }, icon('engine')),
-    h('div', { class: 'body' }, h('div', { class: 'title' }, 'NVIDIA shader memory'),
-      low ? h('div', { class: 'note' }, "Still the driver's 512 MB: the game can close as it enters the world. One click sets it; Windows asks for an administrator.") : null,
-      nvHeapSay ? h('div', { class: 'note', id: 'nvheap-say-home', style: 'color:' + (LEVEL[nvHeapSay.level] || 'var(--soft)') }, nvHeapSay.text) : null),
-    nvHeapButton('nvheap-set-home'));
-}
-
-function shortcutCard() {
-  const there = !!shortcutThere;
-  return h('div', { class: 'card tile', id: 'shortcut-home', style: 'flex:none' },
-    h('div', { class: 'round', style: 'background:' + (there ? '#15291E' : '#1A1F27') + ';color:var(--' + (there ? 'ok' : 'mute2') + ')' }, icon('home')),
-    h('div', { class: 'body' }, h('div', { class: 'title' }, 'Desktop shortcut'),
-      h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: shortcutThere || '' },
-        there ? 'On the desktop: it opens this window.' : 'Not on the desktop yet.'),
-      shortcutSay && shortcutSay.level === 'bad' ? h('div', { class: 'note', style: 'color:var(--bad)' }, shortcutSay.text) : null),
-    shortcutButton('make-shortcut-home'));
 }
 
 function lastCard() {
@@ -1500,8 +1725,8 @@ function bottom() {
     const busy = busyWhy();
     // AMD's DLLs got after Start offered them: how it went, until the next start.
     const got = !busy && ffxFromStart && ffxGet && ffxGet.text ? ffxGet : null;
-    hint = noRepo ? 'Start needs the repository folder: run hle-launcher.exe from target\\<build>\\ there.'
-      : blocked ? `Start waits for ${blocked}.`
+    hint = noRepo ? 'Play needs the repository folder: run hle-launcher.exe from target\\<build>\\ there.'
+      : blocked ? `Play waits for ${blocked}.`
       : busy ? (planBusy && !updRun && planProg ? planCountView(planProg) : busy)
       : waiting ? 'Looking at this PC and the choices first (a few seconds).'
       : got ? got.text
@@ -1510,10 +1735,10 @@ function bottom() {
         h('span', null, h('kbd', null, 'Alt+Enter'), tr('Window')));
     if (got && !noRepo && !blocked && !waiting) hintColor = LEVEL[got.level] || null;
     const off = !!(noRepo || blocked || waiting || busy || startPending);
-    btn = h('button', { class: 'start', id: 'start', disabled: off, 'aria-label': 'Start', onclick: startClick },
+    btn = h('button', { class: 'start', id: 'start', disabled: off, 'aria-label': 'Play', onclick: startClick },
       playGlyph(),
       h('span', { style: 'display:flex;flex-direction:column;align-items:flex-start' },
-        h('span', { class: 'big disp' }, 'Start'),
+        h('span', { class: 'big disp' }, 'Play'),
         h('span', { class: 'sub' }, startPending ? 'Starting…' : noRepo || blocked ? 'Not ready' : busy ? (planBusy ? 'Counting' : 'One moment') : waiting ? 'Checking'
           : homeWarnings().length ? 'Ready, read the notes' : 'Ready')));
   }
@@ -1555,46 +1780,6 @@ function stopGlyph() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Your copy of the game, on Home: found (where, and how), or not found with Browse and where it looked.
-function gameCard() {
-  const e = facts && facts.exe;
-  const search = facts && facts.search;
-  const looking = !facts && !factsError;
-  let level = 'wait', title = 'Looking for the game…', sub = 'Searching the usual places: Xbox app folders, Steam libraries, Desktop, Documents, Downloads, every drive.';
-  if (e) {
-    level = e.level || 'warn';
-    if (e.path && e.level !== 'bad') {
-      title = e.level === 'ok' ? 'Game found' : 'Game found: check it';
-      sub = e.path + (e.from ? ' (' + e.from + ')' : '');
-    } else {
-      title = e.path ? 'This is not the game' : 'Game not found';
-      sub = e.text || '';
-    }
-  } else if (factsError) {
-    level = 'warn'; title = 'Could not look'; sub = factsError;
-  }
-  const notes = search && Array.isArray(search.notes) ? search.notes : [];
-  const searching = looking || (factsAsked && !e);
-  if (searching) { title = 'Looking for the game…'; level = 'wait'; }
-  const showWhere = notes.length && e && (!e.path || e.level === 'bad');
-  const color = level === 'wait' ? 'var(--mute)' : LEVEL[level] || 'var(--mute)';
-  return h('div', { class: 'card tile', id: 'game-home', style: 'flex:none' + (e && !e.path ? ';border-color:#5A2A2A' : '') },
-    h('div', { class: 'round', style: 'background:#1A1F27;color:' + color }, icon(looking ? 'search' : 'game')),
-    h('div', { class: 'body' },
-      h('div', { class: 'title', style: e && e.level === 'bad' ? 'color:var(--bad)' : null }, title),
-      searching
-        ? h('div', null, h('div', { class: 'bar busy', role: 'progressbar' }, h('i')),
-          h('div', { class: 'note', id: 'game-elapsed', style: 'margin-top:4px' }, lookingText()))
-        : h('div', { class: 'note selectable', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', 'data-cut': 'ok', title: sub }, sub),
-      showWhere ? h('button', { class: 'more', id: 'game-where', style: 'margin-left:0',
-        onclick: () => { modal = { kind: 'list', title: 'Where the launcher looked', note: 'Also in ' + (search.file || 'the logs folder') + '. Browse picks the game by hand.', text: notes.join('\n') }; renderModal(); } },
-        'Where it looked') : null),
-    h('div', { style: 'display:flex;gap:8px;flex:none' },
-      h('button', { class: e && !e.path ? 'primary' : 'ghost', id: 'game-browse', disabled: !init || !init.repo,
-        title: "Pick the game's .exe (in the folder with MicrosoftGame.config)", onclick: () => post('pick\nExe\n' + (S.Exe || (e && e.path) || '')) }, 'Browse…'),
-      h('button', { class: 'ghost', id: 'game-search', disabled: !init || !init.repo || looking || factsAsked,
-        title: 'Forget the copy found before and search this PC again', onclick: searchAgain }, 'Search again')));
-}
 
 // How long the search has run: it ends by itself within about 12 s (launcher.ps1's cap).
 let lookSince = Date.now();
@@ -1634,31 +1819,6 @@ function updateAvailable() {
   return !!(upd && (upd.state === 'available' || upd.state === 'rebuild'));
 }
 
-// What is new in broad lines: the new versions of CHANGELOG.md, else the new commits' titles.
-function changesView(u) {
-  if (u && Array.isArray(u.changes) && u.changes.length) {
-    return h('div', { class: 'changes selectable', 'data-scroll': 'changes' }, u.changes.map(v => [
-      h('div', { class: 'vh' }, v.head),
-      h('ul', null, (v.items || []).map(t => h('li', null, t)))]));
-  }
-  if (u && Array.isArray(u.commits) && u.commits.length) {
-    return h('div', { class: 'changes selectable', 'data-scroll': 'changes' },
-      u.commits.map(c => h('div', null, h('span', { style: 'color:var(--mute)' }, c.date + '  '), c.title)),
-      u.count > u.commits.length ? h('div', { class: 'note' }, `…and ${u.count - u.commits.length} more.`) : null);
-  }
-  return null;
-}
-
-function changesText(u) {
-  if (u && Array.isArray(u.changes) && u.changes.length) return u.changes.map(v => v.head + '\n' + (v.items || []).map(t => '  • ' + t).join('\n')).join('\n\n');
-  return u && Array.isArray(u.commits) ? u.commits.map(c => c.date + '  ' + c.title).join('\n') : '';
-}
-
-function showChanges() {
-  modal = { kind: 'list', title: "What's new", note: upd && upd.latestShort ? 'Version ' + upd.latestShort : '', text: changesText(upd) };
-  renderModal();
-}
-
 // An update under way, said in words, with its bar: step, what is built, how far.
 function talkingBar() {
   const st = (updRun && updRun.state) || {};
@@ -1681,43 +1841,6 @@ function showUpdateDetails(lines) {
   renderModal();
 }
 
-// The tile on Home when there is something new: what, and Update now, right there.
-function updateTile() {
-  if (updRun) {
-    return h('div', { class: 'card', id: 'update-home', style: 'flex:none;padding:10px 14px;display:flex;flex-direction:column;gap:6px' },
-      h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, updRun.engine ? (init && init.readyMade ? 'Putting the engine back' : 'Building the engine') : 'Updating'),
-      updRun.engine && !(init && init.readyMade) ? h('div', { class: 'note' }, 'hle.exe was missing: the launcher builds it with Rust (a few minutes, longer the first time).') : null,
-      talkingBar());
-  }
-  if (updDone && updDone.code !== 0 && updDone.engine) {
-    return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none;border-color:#5A2A2A' },
-      h('div', { class: 'round', style: 'background:#2A1414;color:var(--bad)' }, icon('engine')),
-      h('div', { class: 'body' }, h('div', { class: 'title' }, 'The engine was not built'),
-        h('div', { class: 'note' }, 'Details says why: most often a tool this PC lacks (README.md, Build).')),
-      h('div', { style: 'display:flex;gap:8px;flex:none' },
-        h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'),
-        h('button', { class: 'ghost small', id: 'engine-again', disabled: !!run, onclick: buildEngine }, 'Try again')));
-  }
-  if (updDone && updDone.code !== 0) {
-    return h('div', { class: 'card tile', id: 'update-home', style: 'flex:none;border-color:#5A2A2A' },
-      h('div', { class: 'round', style: 'background:#2A1414;color:var(--bad)' }, icon('update')),
-      h('div', { class: 'body' }, h('div', { class: 'title' }, 'The update did not work'),
-        h('div', { class: 'note' }, 'The version you had is still the one that runs.')),
-      h('button', { class: 'ghost small', onclick: () => showUpdateDetails(updDone.lines) }, 'Details'));
-  }
-  if (!updateAvailable()) return null;
-  const blockedBy = run ? 'Close the game first.' : upd.running ? 'Close the game first.' : '';
-  return h('div', { class: 'card', id: 'update-home', style: 'flex:none;border-color:#4A3218;padding:10px 14px;display:flex;flex-direction:column;gap:8px' },
-    h('div', { style: 'display:flex;align-items:center;gap:12px' },
-      h('div', { class: 'round', style: 'background:#2A1B12;color:var(--accent)' }, icon('update')),
-      h('div', { style: 'flex:1;min-width:0' }, h('div', { class: 'title', style: 'font-size:14px;font-weight:600' }, upd.state === 'rebuild' ? 'Rebuild available' : 'Update available'),
-        h('div', { class: 'note' }, blockedBy || (upd.state === 'rebuild' ? 'The files are newer than this launcher.' : `${upd.count} change${upd.count === 1 ? '' : 's'} since this version.`)))),
-    h('div', { class: 'btnrow' },
-      h('button', { class: 'primary', id: 'update-home-now', disabled: !upd.canUpdate || !!run, title: upd.canUpdate ? null : 'The Version tab says what is missing', onclick: askUpdate },
-        upd.state === 'rebuild' ? 'Build now' : 'Update now'),
-      upd.state === 'available' ? h('button', { class: 'ghost', id: 'update-home-news', onclick: showChanges }, "What's new") : null));
-}
-
 function renderUpdates() {
   const u = upd;
   const fact = (k, v, color) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable', style: color ? 'color:' + color : null }, v == null || v === '' ? '-' : v)];
@@ -1737,7 +1860,6 @@ function renderUpdates() {
       fact('From', u ? `${u.source} (${u.branch})` : 'https://github.com/LibsMQG/hle-d3d12-amd')),
     h('div', { class: 'say', id: 'update-state', style: 'font-size:13px;line-height:18px;color:' + stateColor },
       updChecking ? 'Checking for updates…' : updError ? updError : u ? u.text : 'Not checked yet.'),
-    changesView(u) ? h('div', null, h('div', { class: 'lbl', style: 'margin-bottom:6px' }, "What's new"), changesView(u)) : null,
     h('div', { class: 'btnrow' },
       h('button', { class: 'primary', id: 'update-now', disabled: !u || !u.canUpdate || busy || !!run, title: blockedBy || null, onclick: askUpdate },
         busy ? 'Updating…' : u && u.state === 'rebuild' ? 'Build now' : 'Update now'),
@@ -1765,8 +1887,46 @@ function renderUpdates() {
       h('button', { class: 'ghost', id: 'uninstall', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null,
         onclick: () => ask('Uninstall hle-d3d12-amd? This window closes, the copy\'s folder and shortcut are removed; your saves and settings are kept.',
           'Uninstall', 'Not now', () => post('uninstall')) }, 'Uninstall…'))) : null;
-  return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, h('div', { class: 'grid2' }, left, right), remove);
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, h('div', { class: 'grid2' }, left, right), versionsCard(u), remove);
 }
+
+// Every version, newest first: the ones the update brings (to install), then this copy's CHANGELOG.md
+// (installed), its first one yours. One open at a time on a click; the newest open at first. The ten
+// newest installed ones, the others on a click.
+let verOpen = null;       // the heading open ('' none); null: the newest
+let verAll = false;
+function versionsCard(u) {
+  const mine = init && Array.isArray(init.changelog) ? init.changelog : [];
+  const fresh = u && Array.isArray(u.changes) ? u.changes : [];
+  const commits = !fresh.length && u && Array.isArray(u.commits) ? u.commits : [];
+  if (!mine.length && !fresh.length && !commits.length) return null;
+  const first = fresh.length ? fresh[0].head : mine.length ? mine[0].head : '';
+  const openHead = verOpen == null ? first : verOpen;
+  const row = (v, kind, i) => {
+    const open = openHead === v.head;
+    const [date, name] = splitHead(v.head);
+    const id = 'ver-' + kind + '-' + i;
+    return h('div', { class: 'vrow' + (open ? ' open' : '') + (kind === 'new' ? ' new' : i === 0 ? ' mine' : '') },
+      h('button', { id, 'aria-expanded': String(open), onclick: () => { verOpen = open ? '' : v.head; render(); } },
+        chevIconPlain(), h('span', { class: 'vn' }, name),
+        h('span', { class: 'vs' }, open ? '' : (v.items && v.items[0]) || ''),
+        kind === 'mine' && i === 0 ? h('span', { class: 'vd', style: 'color:var(--ok);font-weight:600' }, 'your version') : h('span', { class: 'vd' }, date)),
+      open ? h('ul', { class: 'selectable' }, (v.items || []).map(t => h('li', null, t))) : null);
+  };
+  const shownMine = verAll ? mine : mine.slice(0, 10);
+  return h('div', { class: 'card pane', id: 'versions' },
+    h('h2', { class: 'disp' }, "What's new"),
+    fresh.length ? [h('div', { class: 'vgroup', style: 'color:var(--accent)' }, fresh.length === 1 ? 'To install · 1' : `To install · ${fresh.length}`),
+      h('div', null, fresh.map((v, i) => row(v, 'new', i)))] : null,
+    commits.length ? [h('div', { class: 'vgroup', style: 'color:var(--accent)' }, 'To install'),
+      h('div', { class: 'changes selectable', style: 'height:auto;max-height:180px' }, commits.map(c => h('div', null, h('span', { style: 'color:var(--mute)' }, c.date + '  '), c.title)),
+        u.count > commits.length ? h('div', { class: 'note' }, `…and ${u.count - commits.length} more.`) : null)] : null,
+    mine.length ? [h('div', { class: 'vgroup', style: 'color:var(--mute)' }, 'Installed'),
+      h('div', null, shownMine.map((v, i) => row(v, 'mine', i))),
+      mine.length > 10 ? h('div', null, h('button', { class: 'ghost small', id: 'ver-all', 'aria-expanded': String(verAll), onclick: () => { verAll = !verAll; render(); } },
+        verAll ? 'Show fewer' : `Show the others (${mine.length - 10})`)) : null] : null);
+}
+function chevIconPlain() { const c = icon('chev'); c.classList.add('chev'); return c; }
 
 function progressPane() {
   if (updRun) return talkingBar();
@@ -2430,7 +2590,7 @@ function renderEngineTests(q, onlyChanged) {
       h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, e.key + '=' + (now || '(release default, not passed)'))];
     return h('div', { class: 'row' },
       h('div', { class: 'what' },
-        h('div', { class: 'name' }, e.label, now ? h('span', { class: 'tag changed' }, 'Changed') : null),
+        h('div', { class: 'name' }, e.label, now ? h('span', { class: 'tag changed' }, 'Changed') : null, adviceTag('engine', e.key)),
         h('div', { class: 'note' }, e.about, ' ', h('button', { class: 'more', id: 'more-lab-engine-' + e.key, 'aria-expanded': String(open),
           onclick: () => { if (open) opened.delete('lab-engine-' + e.key); else opened.add('lab-engine-' + e.key); render(); } }, open ? 'Less' : 'More')),
         open ? details : null,
@@ -2450,6 +2610,92 @@ function renderEngineTests(q, onlyChanged) {
     h('div', { class: 'note' }, 'Engine switches for a test, each as in the release until you set it. Extra settings (More) win for the same switch. Changed with the game closed.'),
     rows);
 }
+// ---------------------------------------------------------------------------------------------
+// The Lab's advice: what our tests say to set, for a high-end and for a low-end PC, each with what
+// it did and where it was tried. A low-end PC has had no Lab test yet (no testers' logs): it says so.
+// part: 'engine' (an engine test, value '' = the release's) or 'game' (a game setting, 'default' = the game's own).
+const LAB_ADVICE = {
+  high: [
+    { part: 'engine', key: 'HLE_HEAP_PASS_THREADS', value: '4', shown: 'On (4)', why: 'The heap pass 1.3-1.5 times shorter in the city. One graphics card hang at a world load, cause not known: turn on the crash report with it.' },
+    { part: 'engine', key: 'HLE_STREAM_ASIDE', value: '1', shown: 'On', why: "Sending a frame's work from 17.4 to 11.3 ms, the median frame the same. No hang in 8 world loads on 11 Dec; one in 4 with release 2100." },
+    { part: 'engine', key: 'HLE_D3D12_DRED', value: '1', shown: 'On', why: 'With the two above: if the card hangs, the log says where.' },
+    { part: 'game', key: 'global_illumination_quality', value: 'high', shown: 'high', why: 'Tried with Lighting quality high: no frame rate cost seen.' },
+    { part: 'game', key: 'lighting_quality', value: 'high', shown: 'high', why: 'Tried with Global illumination quality high: no frame rate cost seen.' },
+    { part: 'game', key: 'rt_local_shadows', value: 'default', shown: 'low', why: 'Above low, the edges of shadows indoors come out stair-stepped.' },
+  ],
+  low: [
+    { part: 'note', key: 'engine-all', label: 'Every engine test', value: '', shown: 'Release', why: 'None tried on a low-end PC yet (no testers’ logs): keep the release values.' },
+    { part: 'engine', key: 'HLE_HEAP_PASS_THREADS', value: '', shown: 'Off', why: 'It takes up to 4 more threads: not tried with few.' },
+    { part: 'engine', key: 'HLE_STREAM_ASIDE', value: '', shown: 'Off', why: 'Not tried on a low-end PC.' },
+    { part: 'game', key: 'rt_local_shadows', value: 'default', shown: 'low', why: 'As on a high-end PC: above low, stair-stepped shadow edges indoors.' },
+    { part: 'note', key: 'pagefile', label: 'Page file (outside the Lab)', value: '', shown: 'Set it', why: "Tried on a PC of 16 GB: without a large page file the game closed. Home's Status list sets it." },
+  ],
+};
+const LAB_PC = { high: 'High-end PC', low: 'Low-end PC' };
+const LAB_PC_WHAT = { high: '16 threads or more, 32 GB of RAM, a 16 GB card. Tried on a Ryzen 9 5900X with an RX 7900 XTX.', low: '16 GB of RAM or less, a card under 10 GB, or 12 threads or fewer.' };
+
+// This PC as the advice sorts it: 'high', 'low', 'mid' (between: the low-end advice), '' (not read yet).
+function pcKind() {
+  const p = facts && facts.pc;
+  const threads = p ? Number(p.threads) || 0 : 0, ram = p ? Number(p.ramGB) || 0 : 0;
+  const card = init && init.pc ? (Number(init.pc.cardMB) || 0) / 1024 : 0;
+  if (!threads || !ram || !card) return '';
+  if (ram <= 16 || card < 10 || threads <= 12) return 'low';
+  if (threads >= 16 && ram >= 32 && card >= 15) return 'high';
+  return 'mid';
+}
+function adviceFor(kind) { return LAB_ADVICE[kind === 'high' ? 'high' : 'low']; }
+// The advice for this PC on a Lab row (a tag on its name), when there is some.
+function adviceTag(part, key) {
+  const kind = pcKind();
+  if (!kind || labAdviceHidden) return null;
+  const a = adviceFor(kind).find(x => x.part === part && x.key === key);
+  if (!a) return null;
+  const now = part === 'engine' ? engineValue(key) : labValue(key);
+  const done = now === a.value;
+  return h('span', { class: 'tag advice', title: a.why }, (done ? '✓ ' : '') + tr('Advised here:') + ' ' + tr(a.shown));
+}
+let labAdviceHidden = false;
+try { labAdviceHidden = localStorage.getItem('hle-lab-advice') === 'hidden'; } catch (e) { labAdviceHidden = false; }
+function setAdviceHidden(v) {
+  labAdviceHidden = v;
+  try { localStorage.setItem('hle-lab-advice', v ? 'hidden' : 'shown'); } catch (e) { /* this window only */ }
+  render();
+}
+function adviceName(a) {
+  if (a.label) return a.label;
+  const list = a.part === 'engine' ? ENGINE : LAB;
+  const t = (list || []).find(x => x.key === a.key);
+  return t ? t.label : a.key;
+}
+function adviceBox() {
+  if (labAdviceHidden) {
+    return h('div', { style: 'display:flex;justify-content:flex-end' },
+      h('button', { class: 'more', id: 'lab-advice-show', onclick: () => setAdviceHidden(false) }, 'Show what to set'));
+  }
+  const kind = pcKind();
+  const here = kind === 'high' ? 'high' : kind ? 'low' : '';
+  const badge = kind === 'high' ? 'This PC: high-end' : kind === 'low' ? 'This PC: low-end' : kind === 'mid' ? 'This PC: between the two (low-end advice)' : 'This PC: not read yet';
+  const col = k => h('div', { class: 'col' + (here === k ? ' here' : '') },
+    h('div', { class: 'vgroup', style: 'margin:0;color:' + (here === k ? 'var(--accent)' : 'var(--mute)') }, LAB_PC[k]),
+    h('div', { class: 'note' }, LAB_PC_WHAT[k]),
+    LAB_ADVICE[k].map(a => h('div', { class: 'it' },
+      h('div', { class: 'w' },
+        a.part === 'note' ? h('div', { style: 'font-weight:600' }, adviceName(a))
+          : h('button', { class: 'linkish', style: 'font-weight:600', title: 'Show it in the Lab',
+            onclick: () => { labPart = a.part; labGroup = ''; labOnlyChanged = false; query = adviceName(a); render(); } }, adviceName(a)),
+        h('div', { class: 'note' }, a.why)),
+      h('span', { class: 'v', style: a.value === '' && a.part !== 'note' ? 'color:var(--soft)' : null }, a.shown))));
+  return h('div', { class: 'card advice', id: 'lab-advice' },
+    h('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' },
+      icon('lab', 'width:18px;height:18px;color:var(--accent)'),
+      h('span', { class: 'secname', style: 'flex:1' }, 'What to set'),
+      h('span', { class: 'chip' }, h('span', { class: 'dot', style: 'background:' + (here ? 'var(--accent)' : 'var(--mute)') }), badge),
+      h('button', { class: 'ghost small', id: 'lab-advice-hide', onclick: () => setAdviceHidden(true) }, 'Hide')),
+    h('div', { class: 'note' }, 'The Lab tries one thing at a time: change it, play, close; the report says what it did. Below, what our tests say is worth setting, by kind of PC. Nothing here changes by itself.'),
+    h('div', { class: 'cols' }, col('high'), col('low')));
+}
+
 // The Lab's view: which part (engine tests or the game's settings), which group, only the changed.
 let labPart = 'engine';
 let labGroup = '';
@@ -2463,6 +2709,7 @@ function renderLab() {
     h('button', { class: now === v ? 'on' : null, id: id + '-' + (v || 'all'), role: 'radio', 'aria-checked': String(now === v), onclick: () => { set(v); render(); } }, label)));
   const nEngine = engineChanged().length, nGame = lab ? labChanged().length : 0;
   const groupsAll = [...new Set((LAB || []).map(s => s.group))];
+  out.push(adviceBox());
   out.push(h('div', { class: 'labbar' },
     seg('lab-part', [['engine', 'Engine tests' + (nEngine ? ` (${nEngine})` : '')], ['game', 'Game settings' + (nGame ? ` (${nGame})` : '')]], labPart, v => { labPart = v; }),
     labPart === 'game' ? seg('lab-group', [['', 'All'], ...groupsAll.map(g => [g, g])], labGroup, v => { labGroup = v; }) : null,
@@ -2500,7 +2747,7 @@ function renderLab() {
           : F10_KEYS.includes(s.key) ? 'Also in the F10 menu (Shadows), at once; the last change counts.'
             : 'Also in the classic F10 menu style; the last change counts.';
         return h('div', { class: 'row' },
-          h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
+          h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null, adviceTag('game', s.key)),
             h('div', { class: 'note' }, s.about + ' ' + where),
             TRIED && TRIED[s.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[s.key]) : null),
           h('div', { class: 'ctl' }, ctl));
@@ -3196,7 +3443,7 @@ function onMessage(m) {
     case 'ffxDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
       let text = lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`;
-      if (m.code === 0 && ffxFromStart) text += ' Press Start.';
+      if (m.code === 0 && ffxFromStart) text += ' Press Play.';
       ffxGet = { busy: false, text, level: m.code === 0 ? 'ok' : 'bad' };
       // Looked for again: the folder they went to is the first place.
       askFacts();
@@ -3315,6 +3562,8 @@ function onMessage(m) {
       if (picAsked) post('picGet');
       stopArmed = false;
       last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null };
+      // Home's What's new goes once a game was played with this version.
+      if (!m.preload && !m.stoppedIn) newsSeenNow();
       out.idle = false;
       planWanted = true;
       render();
@@ -3597,7 +3846,7 @@ function padHint() {
   // The browser lays every pad out by place: the bottom face button presses, the right one goes back
   // (on a Nintendo pad those are B and A).
   const names = { xbox: ['A', 'B', 'LB RB', 'Start'], ps: ['✕', '○', 'L1 R1', 'Options'], nin: ['B', 'A', 'L R', '+'] }[padKind];
-  const keys = [[names[0], 'Select'], [names[1], 'Back'], [names[2], 'Tabs'], [names[3], 'Start']];
+  const keys = [[names[0], 'Select'], [names[1], 'Back'], [names[2], 'Tabs'], [names[3], 'Play']];
   el.replaceChildren(...keys.map(([k, w]) => h('span', null, h('b', null, k), w)));
 }
 

@@ -1047,7 +1047,7 @@ fn hello() {
         None => "null".to_string(),
     };
     send(format!(
-        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"icon":{},"readyMade":{},"setup":{},"pc":{}}}"#,
+        r#"{{"kind":"init","settings":{},"settingsPath":{},"repo":{},"logs":{},"view":{},"version":{},"commit":{},"shot":{shot},"running":{running},"last":{last},"shortcut":{},"icon":{},"readyMade":{},"setup":{},"pc":{},"changelog":{}}}"#,
         settings.as_deref().map_or("null".to_string(), json_str),
         json_path(&p.settings),
         p.repo.as_deref().map_or("null".to_string(), json_path),
@@ -1064,7 +1064,44 @@ fn hello() {
             "null".to_string()
         },
         pc_values(),
+        p.repo.as_deref().map_or("[]".to_string(), |r| changelog_json(&fs::read_to_string(r.join("CHANGELOG.md")).unwrap_or_default())),
     ));
+}
+
+/// CHANGELOG.md as its versions, newest first, for the Version tab and Home's What's new: each `## `
+/// heading (date and name) with the `- ` lines under it; an indented line goes on with the line above
+/// (as launcher.ps1's Get-Changelog reads it).
+fn changelog_versions(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if let Some(head) = line.strip_prefix("## ") {
+            out.push((head.trim().to_string(), Vec::new()));
+        } else if let Some((_, items)) = out.last_mut() {
+            let t = line.trim_start();
+            if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+                items.push(item.trim().to_string());
+            } else if !t.is_empty()
+                && line.starts_with(char::is_whitespace)
+                && let Some(prev) = items.last_mut()
+            {
+                prev.push(' ');
+                prev.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+fn changelog_json(text: &str) -> String {
+    let v = changelog_versions(text);
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|(head, items)| format!(r#"{{"head":{},"items":{}}}"#, json_str(head), json_lines(items)))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
 }
 
 /// What an Automatic choice comes to on this PC (`sysinfo`): the card's own memory, the HDR screen,
@@ -2959,6 +2996,19 @@ impl ICoreWebView2CapturePreviewCompletedHandler_Impl for Photographed_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHANGELOG.md's versions: the headings with their items, a wrapped item joined, the intro left out.
+    #[test]
+    fn changelog_reads_versions_and_wrapped_items() {
+        let text = "# Changelog\n\nWhat is new.\n\n## 2026-12-11 Two\n\n- First item\n- Second item,\n  wrapped\n\n## 2026-12-10 One\n- Only item\n";
+        let v = changelog_versions(text);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].0, "2026-12-11 Two");
+        assert_eq!(v[0].1, vec!["First item".to_string(), "Second item, wrapped".to_string()]);
+        assert_eq!(v[1].1, vec!["Only item".to_string()]);
+        assert_eq!(changelog_json(""), "[]");
+        assert!(changelog_json(text).starts_with(r#"[{"head":"2026-12-11 Two","items":["First item""#));
+    }
 
     /// Change folder: hle-d3d12-amd inside the folder picked, or the folder itself when it has that
     /// name; nothing left behind by the check.
