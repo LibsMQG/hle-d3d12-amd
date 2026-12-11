@@ -648,7 +648,11 @@ pub(crate) fn changed(start: u64, end: u64) {
         return;
     }
     {
+        let began = crate::cpulever::detail().then(std::time::Instant::now);
         let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(began) = began {
+            crate::cpulever::fix_changes_wait(began.elapsed());
+        }
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
@@ -762,7 +766,12 @@ pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
     if upto <= after {
         return Some(Vec::new());
     }
-    changes_from(&CHANGES.lock().unwrap_or_else(|e| e.into_inner()), after, upto)
+    let began = crate::cpulever::detail().then(std::time::Instant::now);
+    let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(began) = began {
+        crate::cpulever::fix_changes_wait(began.elapsed());
+    }
+    changes_from(&log, after, upto)
 }
 
 /// Adds `change` (count, start, end) to `log`, which keeps the last [`LOG`].
@@ -774,12 +783,23 @@ fn log_change(log: &mut VecDeque<(u64, u64, u64)>, change: (u64, u64, u64)) {
     log.push_back(change);
 }
 
-/// [`changes_in`] of `log`.
+/// [`changes_in`] of `log`. Sequence counts are contiguous from `log.front()`,
+/// so the requested `(after, upto]` window is indexed directly rather than
+/// scanning newer entries that landed after `upto`.
 fn changes_from(log: &VecDeque<(u64, u64, u64)>, after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
-    if log.front().is_none_or(|c| c.0 > after + 1) {
+    if upto <= after {
+        return Some(Vec::new());
+    }
+    let first = log.front()?.0;
+    if first > after + 1 {
         return None;
     }
-    Some(log.iter().rev().skip_while(|c| c.0 > upto).take_while(|c| c.0 > after).map(|c| (c.1, c.2)).collect())
+    let start = usize::try_from(after + 1 - first).unwrap_or(log.len()).min(log.len());
+    let end = usize::try_from(upto.saturating_sub(first).saturating_add(1))
+        .unwrap_or(log.len())
+        .min(log.len());
+    debug_assert!(start == end || (log[start].0 == after + 1 && log[end - 1].0 <= upto));
+    Some(log.range(start..end).rev().map(|c| (c.1, c.2)).collect())
 }
 
 /// A buffer view's host copy as `super::host::buffer_copy` resolved it: the
@@ -2725,6 +2745,24 @@ mod tests {
         assert_eq!(log.len(), LOG);
         assert_eq!(changes_from(&log, 9, full), None);
         assert_eq!(changes_from(&log, 10, full).map(|v| v.len()), Some(LOG));
+        // Small range near the front followed by a large newer suffix on a
+        // wrapped ring buffer, plus a range straddling the wrap boundary.
+        assert_eq!(changes_from(&log, 10, 11), Some(vec![(11 << 8, (11 << 8) + 16)]));
+        assert_eq!(
+            changes_from(&log, 12, 14),
+            Some(vec![(14 << 8, (14 << 8) + 16), (13 << 8, (13 << 8) + 16)])
+        );
+        let wrap = LOG as u64;
+        assert_eq!(
+            changes_from(&log, wrap - 1, wrap + 1),
+            Some(vec![
+                ((wrap + 1) << 8, ((wrap + 1) << 8) + 16),
+                (wrap << 8, (wrap << 8) + 16),
+            ])
+        );
+        assert_eq!(changes_from(&log, full, full + 5), Some(Vec::new()));
+        assert_eq!(changes_from(&log, 14, 12), Some(Vec::new()));
+        assert_eq!(changes_from(&VecDeque::new(), 0, 1), None);
     }
 
     fn fake_kept(key: u64, range: Option<(u64, u64)>) -> Arc<Kept> {

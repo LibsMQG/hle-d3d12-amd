@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-12 Less contention between the game's threads
+
+- Engine: seven processor fixes, on by default, that make the game's threads wait less for each other: a cache per thread for the sub-render lookups, the table fills of a list checked once at its close, the mip lock let go before reading upload memory, pending table work kept while entries are rebuilt, the change logs indexed instead of walked, the frame line's copy time counted in nanoseconds, and free card-memory pieces found by length. Mostly community work. No frame rate gain is claimed: in our test the frame rate was about the same, the threads' waits shorter.
+- The launcher's Lab turns the switchable ones off ("Turn a fix off").
+
 ## 2026-12-11 Night balance (Lab test)
 
 - Lab, "Try something new": **Night balance**, off by default. It lightens the darkest parts of the picture a little and softens very bright lights before the game's own tone curve, for nights that look too dark and lights that burn out signs. Off, the picture is exactly as before.

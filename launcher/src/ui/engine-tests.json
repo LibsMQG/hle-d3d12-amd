@@ -188,6 +188,46 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_SUBRENDER_TLS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Recording threads' own cache (off)",
+  "about": "The game's extra recording threads look up their queue slots and shadow views in a small cache of their own instead of one shared table behind a lock.",
+  "look": "shadows of people and cars: wrong or missing shadows with it on and right ones with it off would point here.",
+  "cost": "None: a few kilobytes per thread.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_FILLCLOSE_BATCH",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "One check per list for its constant fills (off)",
+  "about": "When the game closes a command list, the constants it copies are checked once for the whole list instead of once per copy, each check taking five shared locks.",
+  "look": "flashes, black or wrongly lit objects for a frame.",
+  "cost": "None.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_MIP_IMAGE_UNLOCKED",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Texture reads outside the texture lock (off)",
+  "about": "When the game reads back a texture that was just loaded (wind, grass, colour ramps), the copy is made after the shared texture lock is let go, so loading and drawing do not wait for it.",
+  "look": "grass and trees moving with the wind, sky and colour ramps, short stutters when new textures arrive.",
+  "cost": "None.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_PIECES_BY_SIZE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Free space found by size (off)",
+  "about": "On the game's streaming thread, room for a new piece of memory is found by its size instead of walking every free gap in turn.",
+  "look": "stutters while driving fast through the city; textures and models that arrive late.",
+  "cost": "None: the gaps chosen can differ, the memory used stays the same.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_REAP_SMALL_LISTS",
   "values": ["0"],
   "labels": ["Off (as before)"],

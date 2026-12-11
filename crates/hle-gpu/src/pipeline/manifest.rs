@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 18] = [
+const RUNTIME_ONLY: [&str; 24] = [
     "HLE_PRELOAD",
     "HLE_KEEP_GRAPHICS_PIPELINES",
     "HLE_KEEP_DRAWN_PIPELINES",
@@ -67,6 +67,17 @@ const RUNTIME_ONLY: [&str; 18] = [
     "HLE_WARM_DIAG_KEEP",
     "HLE_WARM_MODULE_BYTES",
     "HLE_WARM_PLAYER_KEEP",
+    // The CPU convolution reverb's bypass (`hle-system` `dsp`) and the
+    // title's recording-thread count (`apps/hle` `subrender`): neither
+    // reaches a pipeline's description.
+    "HLE_DSP_REVERB",
+    "HLE_SUBRENDER_WORKERS",
+    // The community CPU fixes' switches in the launcher's Lab: host-side locks and
+    // caches only, so turning one off keeps the manifest.
+    "HLE_SUBRENDER_TLS",
+    "HLE_FILLCLOSE_BATCH",
+    "HLE_MIP_IMAGE_UNLOCKED",
+    "HLE_PIECES_BY_SIZE",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
 const DIAGNOSTIC_ONLY: [&str; 6] = [
@@ -757,10 +768,19 @@ mod tests {
     }
 
     #[test]
-    fn changing_tracy_settings_reuses_the_warm_manifest() {
+    fn changing_runtime_knobs_reuses_the_warm_manifest() {
         let base = parts();
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
-        for (key, value) in [("HLE_TRACY_FINE", "1"), ("HLE_TRACY_WAIT", "10")] {
+        for (key, value) in [
+            ("HLE_TRACY_FINE", "1"),
+            ("HLE_TRACY_WAIT", "10"),
+            ("HLE_DSP_REVERB", "0"),
+            ("HLE_SUBRENDER_WORKERS", "6"),
+            ("HLE_SUBRENDER_TLS", "0"),
+            ("HLE_FILLCLOSE_BATCH", "0"),
+            ("HLE_MIP_IMAGE_UNLOCKED", "0"),
+            ("HLE_PIECES_BY_SIZE", "0"),
+        ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
             let entries = decode(&bytes, &recording.identity())

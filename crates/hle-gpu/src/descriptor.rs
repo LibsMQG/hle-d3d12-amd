@@ -1498,12 +1498,23 @@ pub(crate) fn ended_in(after: u64, upto: u64) -> Option<Vec<u32>> {
     ended_from(&ENDED.lock().unwrap_or_else(|e| e.into_inner()), after, upto)
 }
 
-/// [`ended_in`] of `log`.
+/// [`ended_in`] of `log`. Sequence counts are contiguous from `log.front()`,
+/// so the requested `(after, upto]` window is indexed directly rather than
+/// scanning newer entries that landed after `upto`.
 fn ended_from(log: &std::collections::VecDeque<(u64, u32)>, after: u64, upto: u64) -> Option<Vec<u32>> {
-    if log.front().is_none_or(|e| e.0 > after + 1) {
+    if upto <= after {
+        return Some(Vec::new());
+    }
+    let first = log.front()?.0;
+    if first > after + 1 {
         return None;
     }
-    Some(log.iter().rev().skip_while(|e| e.0 > upto).take_while(|e| e.0 > after).map(|e| e.1).collect())
+    let start = usize::try_from(after + 1 - first).unwrap_or(log.len()).min(log.len());
+    let end = usize::try_from(upto.saturating_sub(first).saturating_add(1))
+        .unwrap_or(log.len())
+        .min(log.len());
+    debug_assert!(start == end || (log[start].0 == after + 1 && log[end - 1].0 <= upto));
+    Some(log.range(start..end).rev().map(|e| e.1).collect())
 }
 
 /// Adds `ended` (count after it, entry) to `log`, which keeps the last
@@ -2042,6 +2053,18 @@ mod tests {
         assert_eq!(log.len(), ENDED_LOG);
         assert_eq!(ended_from(&log, 9, full), None);
         assert_eq!(ended_from(&log, 10, full).map(|v| v.len()), Some(ENDED_LOG));
+        // Small range near the front followed by a large newer suffix on a
+        // wrapped ring buffer, plus a range straddling the wrap boundary.
+        assert_eq!(ended_from(&log, 10, 11), Some(vec![11]));
+        assert_eq!(ended_from(&log, 12, 15), Some(vec![15, 14, 13]));
+        let wrap = ENDED_LOG as u64;
+        assert_eq!(
+            ended_from(&log, wrap - 2, wrap + 2),
+            Some(vec![(wrap + 2) as u32, (wrap + 1) as u32, wrap as u32, (wrap - 1) as u32])
+        );
+        assert_eq!(ended_from(&log, full, full + 5), Some(Vec::new()));
+        assert_eq!(ended_from(&log, 15, 12), Some(Vec::new()));
+        assert_eq!(ended_from(&std::collections::VecDeque::new(), 0, 1), None);
     }
 
     #[test]

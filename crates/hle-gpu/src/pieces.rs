@@ -110,7 +110,7 @@
 //! Diagnostics builds count it in the frame lines ([`report`]), with the
 //! title's premises the design rests on.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
@@ -249,7 +249,7 @@ struct Buffer {
     /// The slots it takes.
     slots: u32,
     /// A large buffer's free units: first unit → units, apart.
-    free: Option<BTreeMap<u32, u32>>,
+    free: Option<Free>,
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
@@ -455,7 +455,7 @@ impl State {
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
-        let free = large.then(|| BTreeMap::from([(0, UNITS)]));
+        let free = large.then(|| Free::whole(UNITS));
         self.buffers.insert(slot, Buffer { resource, slots, free, sparse });
         if large {
             self.large_made += 1;
@@ -477,6 +477,7 @@ impl State {
             return Some((slot, 0, None));
         }
         let n = (len / UNIT) as u32;
+        let began = crate::cpulever::detail().then(std::time::Instant::now);
         let mut found = None;
         for (&slot, b) in &mut self.buffers {
             let Some(free) = b.free.as_mut() else { continue };
@@ -484,6 +485,10 @@ impl State {
                 found = Some((slot, first));
                 break;
             }
+        }
+        if let Some(began) = began {
+            crate::cpulever::fix_note(crate::cpulever::LP_PIECES_SEARCH_NS, began.elapsed().as_nanos() as u64);
+            crate::cpulever::fix_note(crate::cpulever::LP_PIECES_SEARCHES, 1);
         }
         let (slot, first) = match found {
             Some(found) => found,
@@ -624,30 +629,142 @@ fn upload(len: u64) -> Option<Cut> {
     Some(cut)
 }
 
-/// `n` units from the first free run that has them.
-fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
-    let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
-    free.remove(&first);
+/// A large buffer's free units, as runs apart: by their first unit, and by
+/// their length (length, first unit) so that a search finds a run that is
+/// long enough without walking all of them.
+#[derive(Debug, Default)]
+struct Free {
+    at: BTreeMap<u32, u32>,
+    by_len: BTreeSet<(u32, u32)>,
+}
+
+impl Free {
+    /// All of `units` free.
+    fn whole(units: u32) -> Self {
+        let mut free = Self::default();
+        free.put(0, units);
+        free
+    }
+
+    fn put(&mut self, first: u32, n: u32) {
+        self.at.insert(first, n);
+        self.by_len.insert((n, first));
+    }
+
+    fn take_out(&mut self, first: u32) -> Option<u32> {
+        let n = self.at.remove(&first)?;
+        self.by_len.remove(&(n, first));
+        Some(n)
+    }
+}
+
+/// `HLE_PIECES_BY_SIZE`: whether a piece's room is the shortest free run
+/// that is long enough, found by length (default); `0` (or
+/// `off`/`false`/`no`) walks the runs from the first unit for the first that
+/// is long enough, as before (read once).
+fn by_size() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("HLE_PIECES_BY_SIZE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "pieces: free space found by length, not by walking every free run (HLE_PIECES_BY_SIZE)");
+        on
+    })
+}
+
+/// `n` units from a free run that has them: with [`by_size`] the shortest
+/// (of those, the first), else the first.
+fn take_units(free: &mut Free, n: u32) -> Option<u32> {
+    take_units_as(free, n, by_size())
+}
+
+fn take_units_as(free: &mut Free, n: u32, by_size: bool) -> Option<u32> {
+    let first = if by_size {
+        free.by_len.range((n, 0)..).next().map(|&(_, first)| first)?
+    } else {
+        free.at.iter().find(|&(_, &len)| len >= n).map(|(&first, _)| first)?
+    };
+    let len = free.take_out(first)?;
     if len > n {
-        free.insert(first + n, len - n);
+        free.put(first + n, len - n);
     }
     Some(first)
 }
 
 /// Units `[first, first + n)` free again, joined with their neighbours.
-fn give(free: &mut BTreeMap<u32, u32>, mut first: u32, mut n: u32) {
-    if let Some((&a, &len)) = free.range(..first).next_back()
+fn give(free: &mut Free, mut first: u32, mut n: u32) {
+    if let Some((&a, &len)) = free.at.range(..first).next_back()
         && a + len == first
     {
-        free.remove(&a);
+        free.take_out(a);
         first = a;
         n += len;
     }
-    if let Some(&len) = free.get(&(first + n)) {
-        free.remove(&(first + n));
+    if let Some(len) = free.take_out(first + n) {
         n += len;
     }
-    free.insert(first, n);
+    free.put(first, n);
+}
+
+#[cfg(test)]
+mod free_tests {
+    use super::{Free, give, take_units_as};
+
+    fn runs(free: &Free) -> Vec<(u32, u32)> {
+        assert_eq!(free.at.len(), free.by_len.len());
+        for (&first, &n) in &free.at {
+            assert!(free.by_len.contains(&(n, first)));
+        }
+        free.at.iter().map(|(&a, &n)| (a, n)).collect()
+    }
+
+    #[test]
+    fn by_length_takes_the_shortest_run_that_fits_and_joins_on_give() {
+        for by_size in [true, false] {
+            let mut free = Free::whole(100);
+            let a = take_units_as(&mut free, 10, by_size).unwrap();
+            let b = take_units_as(&mut free, 5, by_size).unwrap();
+            let c = take_units_as(&mut free, 20, by_size).unwrap();
+            assert_eq!((a, b, c), (0, 10, 15));
+            give(&mut free, a, 10);
+            give(&mut free, c, 20);
+            // Runs [0, 10) and [15, 100) are free.
+            assert_eq!(runs(&free), vec![(0, 10), (15, 85)]);
+            let d = take_units_as(&mut free, 8, by_size).unwrap();
+            assert_eq!(d, 0, "both ways take the first run here");
+            let e = take_units_as(&mut free, 2, by_size).unwrap();
+            // By length: the 2 left of [0, 10); first fit: the same.
+            assert_eq!(e, 8);
+            assert_eq!(take_units_as(&mut free, 86, by_size), None);
+            give(&mut free, b, 5);
+            give(&mut free, d, 8);
+            give(&mut free, e, 2);
+            assert_eq!(runs(&free), vec![(0, 100)]);
+        }
+    }
+
+    #[test]
+    fn by_length_prefers_a_short_later_run_to_a_long_earlier_one() {
+        let mut free = Free::whole(100);
+        let a = take_units_as(&mut free, 50, true).unwrap();
+        let _b = take_units_as(&mut free, 10, true).unwrap();
+        let _c = take_units_as(&mut free, 4, true).unwrap();
+        let d = take_units_as(&mut free, 6, true).unwrap();
+        give(&mut free, a, 50);
+        give(&mut free, _c, 4);
+        // Free: [0, 50), [60, 64), [70, 100).
+        assert_eq!(runs(&free), vec![(0, 50), (60, 4), (70, 30)]);
+        assert_eq!(take_units_as(&mut free, 4, true), Some(60));
+        let _ = d;
+        let mut first_fit = Free::whole(100);
+        let a = take_units_as(&mut first_fit, 50, false).unwrap();
+        let _ = take_units_as(&mut first_fit, 10, false).unwrap();
+        let c = take_units_as(&mut first_fit, 4, false).unwrap();
+        let _ = take_units_as(&mut first_fit, 6, false).unwrap();
+        give(&mut first_fit, a, 50);
+        give(&mut first_fit, c, 4);
+        assert_eq!(take_units_as(&mut first_fit, 4, false), Some(0));
+    }
 }
 
 static SAID_SLOTS: std::sync::Once = std::sync::Once::new();

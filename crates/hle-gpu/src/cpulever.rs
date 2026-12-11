@@ -82,6 +82,38 @@ pub fn detail() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("HLE_CPU_REPORT").ok().as_deref().map(str::trim) == Some("1"))
 }
+/// The community CPU fixes' counts (with [`detail`]): lists whose fills at the
+/// close were checked once / one by one, fills retried one by one after a
+/// batch, mip levels copied from upload memory outside / under the mip
+/// lock, microseconds waited for the change log's lock (summed, longest),
+/// and the pieces' free space searches (nanoseconds, searches).
+pub static CPU_FIX: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+pub const LP_FILL_BATCHED: usize = 0;
+pub const LP_FILL_EACH: usize = 1;
+pub const LP_FILL_RETRIED: usize = 2;
+pub const LP_MIP_UNLOCKED: usize = 3;
+pub const LP_MIP_LOCKED: usize = 4;
+pub const LP_CHANGES_WAIT_US: usize = 5;
+pub const LP_CHANGES_WAIT_MAX_US: usize = 6;
+pub const LP_PIECES_SEARCH_NS: usize = 7;
+pub const LP_PIECES_SEARCHES: usize = 8;
+
+/// Adds `n` to the community CPU fix count `i`, with [`detail`] only.
+#[inline]
+pub fn fix_note(i: usize, n: u64) {
+    if detail() {
+        CPU_FIX[i].fetch_add(n, Relaxed);
+    }
+}
+
+/// A wait for the change log's lock (with [`detail`]: the caller reads the
+/// clock only then).
+pub fn fix_changes_wait(waited: std::time::Duration) {
+    let us = waited.as_micros() as u64;
+    CPU_FIX[LP_CHANGES_WAIT_US].fetch_add(us, Relaxed);
+    CPU_FIX[LP_CHANGES_WAIT_MAX_US].fetch_max(us, Relaxed);
+}
+
 /// The heap pass's microseconds (with [`detail`]): views made, the copy each
 /// slot shows looked up, the kept maps updated, the copies refreshed, the
 /// whole pass, the whole pass when it ran inside a translation of a deferred
@@ -343,6 +375,21 @@ pub(crate) fn line(frames: f64) {
             n(lk[8]) / 1e3,
             n(lk[9]) / 1e3,
             n(lk[11]),
+        );
+        let lp = take(&CPU_FIX);
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) cpu fixes per frame: list closes' fills {:.1} lists checked once, {:.1} one by one, \
+             {:.2} fills retried; mip levels copied outside the mip lock {:.2}, under it {:.2}; change log lock waited {:.3} ms \
+             (longest {:.2} ms since the last line); free space searches {:.0} in {:.3} ms",
+            n(lp[LP_FILL_BATCHED]),
+            n(lp[LP_FILL_EACH]),
+            n(lp[LP_FILL_RETRIED]),
+            n(lp[LP_MIP_UNLOCKED]),
+            n(lp[LP_MIP_LOCKED]),
+            n(lp[LP_CHANGES_WAIT_US]) / 1e3,
+            lp[LP_CHANGES_WAIT_MAX_US] as f64 / 1e3,
+            n(lp[LP_PIECES_SEARCHES]),
+            n(lp[LP_PIECES_SEARCH_NS]) / 1e6,
         );
         let m = take(&MAKE);
         tracing::info!(
