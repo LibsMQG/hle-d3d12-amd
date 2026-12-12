@@ -3105,6 +3105,14 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// Whether [`hle_shader::emit::ps_keep_waterfall_enabled`] defaults on:
+/// only on Windows AMD GPUs without native `SV_Barycentrics` (RDNA 1 / RX 5000),
+/// where `amdxc64.dll` hangs (`0x887A0006`) on pixel-shader
+/// `createHandleFromHeap(..., nonUniform=true)` feeding implicit-LOD samples (#417).
+fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, missing_barycentrics: bool) -> bool {
+    is_amd && !wine && missing_barycentrics
+}
+
 /// Whether the device supports `SV_Barycentrics`
 /// (`D3D12_OPTIONS3.BarycentricsSupported`), `None` if the query fails.
 pub(crate) fn barycentrics_supported(device: &ID3D12Device) -> Option<bool> {
@@ -3313,6 +3321,29 @@ fn required_shader_caps_covers_all_probe_combinations() {
             mesh_shaders_unknown: true,
         }
     );
+}
+
+#[cfg(test)]
+#[test]
+fn ps_keep_waterfall_default_is_windows_amd_without_barycentrics_only() {
+    let cases = [
+        // (is_amd, wine, missing_barycentrics, expected)
+        (false, false, false, false), // Windows NVIDIA/Intel with barycentrics
+        (false, false, true, false),  // Windows NVIDIA/Intel without barycentrics (e.g. Pascal)
+        (false, true, false, false),  // Linux/Wine NVIDIA/Intel with barycentrics
+        (false, true, true, false),   // Linux/Wine NVIDIA/Intel without barycentrics
+        (true, false, false, false),  // Windows AMD RDNA 2+ (native barycentrics)
+        (true, false, true, true),    // Windows AMD RDNA 1 (RX 5000) — only case enabled
+        (true, true, false, false),   // Linux/Wine AMD RDNA 2+ (RADV)
+        (true, true, true, false),    // Linux/Wine AMD RDNA 1 (RADV)
+    ];
+    for (is_amd, wine, missing_barycentrics, expected) in cases {
+        assert_eq!(
+            ps_keep_waterfall_default_for(is_amd, wine, missing_barycentrics),
+            expected,
+            "is_amd={is_amd} wine={wine} missing_barycentrics={missing_barycentrics}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3831,11 +3862,22 @@ fn create() -> windows::core::Result<Host> {
                 "HLE_NO_LIVE_QUADS: entries that are no 16-digit shader hash (nor all); the value is read as unset unless all is in it"
             );
         }
-        let nvidia = adapter
+        let vendor = adapter
             .as_ref()
             .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+            .map(|d| d.VendorId);
+        let nvidia = vendor == Some(0x10de);
+        let amd = vendor == Some(0x1002);
         hle_shader::emit::set_host_nvidia(nvidia);
+        let ps_keep_waterfall_default =
+            ps_keep_waterfall_default_for(amd, on_wine(), barycentrics_supported(&device) == Some(false));
+        hle_shader::emit::set_ps_keep_waterfall_default(ps_keep_waterfall_default);
+        if hle_shader::emit::ps_keep_waterfall_enabled() {
+            tracing::info!(
+                default = ps_keep_waterfall_default,
+                "shader translation: keeping console pixel-shader waterfall loops (HLE_PS_KEEP_WATERFALL)"
+            );
+        }
         if nvidia && hle_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = hle_shader::emit::host_float_bits(),

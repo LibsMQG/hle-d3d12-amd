@@ -21,6 +21,8 @@
 //!   condition was made of (both terms of an `and` that held, the opposite
 //!   comparison). The lowering branches on a lane's condition and then
 //!   guards each instruction behind the branch with the same condition.
+//!   On AMD hosts, a test made again behind a join of "not found"
+//!   constants ([`Module::thread`]) is that side's constant too.
 //! - [`LOADS`]: within a block, a read of the same place as an earlier read
 //!   gives that one's result while no store, atomic, barrier or other call
 //!   with an effect stands between them (another thread's unsynchronised
@@ -144,8 +146,9 @@ fn inst_key_hash(insts: &[Inst], types: &[TypeDef], i: u32) -> Option<u64> {
             v.hash(&mut h);
         }
         Op::Cmp(p, a, b) => {
+            let (p, a, b) = canonical_cmp(*p, *a, *b);
             h.add(2);
-            h.add(u64::from(*p));
+            h.add(u64::from(p));
             a.hash(&mut h);
             b.hash(&mut h);
         }
@@ -204,7 +207,9 @@ fn inst_key_eq(insts: &[Inst], types: &[TypeDef], a_idx: u32, b_idx: u32) -> boo
             x1 == x2 && y1 == y2
         }
         (Op::Cast(op1, v1), Op::Cast(op2, v2)) => op1 == op2 && ia.ty == ib.ty && v1 == v2,
-        (Op::Cmp(p1, x1, y1), Op::Cmp(p2, x2, y2)) => p1 == p2 && x1 == x2 && y1 == y2,
+        (Op::Cmp(p1, x1, y1), Op::Cmp(p2, x2, y2)) => {
+            canonical_cmp(*p1, *x1, *y1) == canonical_cmp(*p2, *x2, *y2)
+        }
         (Op::Select(c1, t1, f1), Op::Select(c2, t2, f2)) => c1 == c2 && t1 == t2 && f1 == f2,
         (Op::Extract(x1, n1), Op::Extract(x2, n2)) => x1 == x2 && n1 == n2,
         (Op::Call(f1, args1), Op::Call(f2, args2)) => f1 == f2 && args1 == args2,
@@ -336,9 +341,44 @@ enum UsageCall {
 /// it, and each block's children in the dominator tree.
 struct Tree {
     order: Vec<usize>,
+    /// Per block: its immediate dominator (the entry its own; `usize::MAX`
+    /// for a block not reached).
+    idom: Vec<usize>,
     children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
     preds: Vec<Vec<usize>>,
+}
+
+/// Canonical `(pred, a, b)` for comparison equivalence: symmetric predicates
+/// order operands `a <= b`, and greater-than predicates flip to less-than by
+/// swapping `(a, b)`. Preserves IEEE-754 NaN semantics for every float
+/// predicate (ordered stays ordered, unordered stays unordered).
+fn canonical_cmp(p: u8, a: V, b: V) -> (u8, V, V) {
+    match p {
+        pred::EQ
+        | pred::NE
+        | pred::OEQ
+        | pred::UEQ
+        | pred::ONE
+        | pred::UNE
+        | pred::ORD
+        | pred::UNO => {
+            if b < a {
+                (p, b, a)
+            } else {
+                (p, a, b)
+            }
+        }
+        pred::IUGT => (pred::IULT, b, a),
+        pred::IUGE => (pred::IULE, b, a),
+        pred::SGT => (pred::SLT, b, a),
+        pred::SGE => (pred::SLE, b, a),
+        pred::OGT => (pred::OLT, b, a),
+        pred::OGE => (pred::OLE, b, a),
+        pred::UGT => (pred::ULT, b, a),
+        pred::UGE => (pred::ULE, b, a),
+        _ => (p, a, b),
+    }
 }
 
 /// The comparison that holds exactly when `p` does not (floats 0-15,
@@ -355,7 +395,11 @@ fn opposite(p: u8) -> u8 {
         pred::SGT => pred::SLE,
         pred::SLE => pred::SGT,
         pred::SGE => pred::SLT,
-        _ => pred::SGE,
+        pred::SLT => pred::SGE,
+        _ => {
+            debug_assert!(false, "unexpected icmp predicate {p}");
+            pred::SGE
+        }
     }
 }
 
@@ -427,6 +471,91 @@ fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
     }
 }
 
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use crate::emit::bitcode::{Attr, Bin, Term, pred};
+
+    /// The shape of dd24ff46af3ae6ee's two record searches, cut down: `count == 0` skips
+    /// the first search with "not found" (-1), the join of that with what it found is asked
+    /// whether it is -1, and the "found" side tests `count == 0` again (or, without
+    /// `second_on_same_test`, another value). Returns the module and the blocks (skip, body,
+    /// work, exit).
+    fn searches(second_on_same_test: bool) -> (Module, [usize; 4]) {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let tid_fn = m.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let [entry, skip, search, join, body, skip2, work, exit] = [(); 8].map(|_| m.new_block());
+        let (op_tid, zero, one, seven, none) =
+            (m.i32(93), m.i32(0), m.i32(1), m.i32(7), m.i32(u32::MAX));
+        let count = m.call(entry, tid_fn, vec![op_tid, zero]);
+        let empty = m.cmp(entry, pred::EQ, count, zero);
+        m.terminate(entry, Term::CondBr(empty, skip, search));
+        m.terminate(skip, Term::Br(join));
+        let found = m.bin(search, Bin::Add, count, one);
+        m.terminate(search, Term::Br(join));
+        let record = m.phi(join, i32t);
+        m.set_phi(record, vec![(none, skip), (found, search)]);
+        let some = m.cmp(join, pred::NE, none, record);
+        m.terminate(join, Term::CondBr(some, body, exit));
+        let again = if second_on_same_test {
+            empty
+        } else {
+            m.cmp(body, pred::EQ, count, seven)
+        };
+        m.bin(body, Bin::Add, record, one);
+        m.terminate(body, Term::CondBr(again, skip2, work));
+        m.terminate(skip2, Term::Br(exit));
+        m.terminate(work, Term::Br(exit));
+        m.terminate(exit, Term::Ret);
+        (m, [skip, body, work, exit])
+    }
+
+    /// `searches(second_on_same_test)` optimised as on an AMD host or another.
+    fn optimised(second_on_same_test: bool, amd: bool) -> (Module, [usize; 4]) {
+        let (mut m, blocks) = searches(second_on_same_test);
+        crate::emit::lower::TEST_HOST_AMD.set(Some(amd));
+        // FACTS alone: this tree's FOLD also folds the empty blocks the shape needs.
+        m.optimise(FACTS);
+        crate::emit::lower::TEST_HOST_AMD.set(None);
+        (m, blocks)
+    }
+
+    #[test]
+    fn a_test_made_again_behind_a_not_found_join_is_folded_on_amd() {
+        let (m, [skip, body, work, exit]) = optimised(true, true);
+        assert!(
+            matches!(m.blocks[skip].term, Some(Term::Br(to)) if to == exit),
+            "the skip goes straight out"
+        );
+        // (FACTS alone here: the branch is left on the constant for FOLD to prune.)
+        assert!(
+            matches!(m.blocks[body].term, Some(Term::Br(to)) if to == work)
+                || matches!(m.blocks[body].term, Some(Term::CondBr(V::Const(_), _, to)) if to == work),
+            "the second test is the first one's other outcome: {:?}",
+            m.blocks[body].term
+        );
+    }
+
+    #[test]
+    fn other_hosts_keep_the_test_made_again() {
+        let (m, [_, body, ..]) = optimised(true, false);
+        assert!(matches!(m.blocks[body].term, Some(Term::CondBr(..))));
+    }
+
+    #[test]
+    fn a_not_found_join_without_a_test_made_again_is_left_alone() {
+        let (m, [skip, body, ..]) = optimised(false, true);
+        let (unchanged, _) = searches(false);
+        assert!(matches!(
+            (m.blocks[skip].term, unchanged.blocks[skip].term),
+            (Some(Term::Br(a)), Some(Term::Br(b))) if a == b
+        ));
+        assert!(matches!(m.blocks[body].term, Some(Term::CondBr(..))));
+    }
+}
+
 /// What a call does besides returning its result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Effect {
@@ -483,6 +612,15 @@ impl Module {
                 // the values it made the same, `HLE_LEGACY_MUL=data`.)
                 self.nonfinite_cache = None;
                 let mut changed = self.merge(passes, effects, &mut tree);
+                // (AMD only, `HLE_AMD_REPEATED_TESTS`: a test made again behind a join.)
+                if passes & FACTS != 0
+                    && crate::emit::lower::host_is_amd()
+                    && crate::emit::lower::amd_repeated_tests()
+                    && self.thread()
+                {
+                    changed = true;
+                    tree = None;
+                }
                 let mut reached = None;
                 if passes & FOLD != 0 {
                     if crate::emit::float_bitcasts() {
@@ -628,6 +766,7 @@ impl Module {
         }
         Tree {
             order,
+            idom,
             children,
             preds,
         }
@@ -635,7 +774,8 @@ impl Module {
 
     /// Notes that `v` (an i1) is `holds` in the block being walked, and what
     /// follows from it for the values `v` was made of.
-    fn learn(&self, v: V, holds: bool, facts: &mut Facts, depth: u32) {
+    fn learn(&self, repl: &[Option<V>], v: V, holds: bool, facts: &mut Facts, depth: u32) {
+        let v = resolve(repl, v);
         let V::Inst(i) = v else { return };
         if facts.bits[i as usize] != 0 {
             return;
@@ -649,27 +789,36 @@ impl Module {
             // Both terms of an `and` that holds hold; neither of an `or`
             // that does not.
             Op::Bin(Bin::And, a, b) if holds => {
-                self.learn(a, true, facts, depth - 1);
-                self.learn(b, true, facts, depth - 1);
+                self.learn(repl, a, true, facts, depth - 1);
+                self.learn(repl, b, true, facts, depth - 1);
             }
             Op::Bin(Bin::Or, a, b) if !holds => {
-                self.learn(a, false, facts, depth - 1);
-                self.learn(b, false, facts, depth - 1);
+                self.learn(repl, a, false, facts, depth - 1);
+                self.learn(repl, b, false, facts, depth - 1);
             }
             Op::Bin(Bin::Xor, a, b) => {
+                let (a, b) = (resolve(repl, a), resolve(repl, b));
                 let (x, k) = match (self.int_k(a), self.int_k(b)) {
                     (None, Some((1, k))) => (a, k),
                     (Some((1, k)), None) => (b, k),
                     _ => return,
                 };
-                self.learn(x, holds != (k != 0), facts, depth - 1);
+                self.learn(repl, x, holds != (k != 0), facts, depth - 1);
             }
-            // The opposite comparison of the same operands.
+            // The comparison itself and its opposite, both canonicalised so
+            // flipped operands (`b > a` vs `a < b`) hit the same entry.
             Op::Cmp(p, a, b) => {
-                let key = (opposite(p), a, b);
-                if let std::collections::hash_map::Entry::Vacant(e) = facts.compares.entry(key) {
-                    e.insert(!holds);
-                    facts.compares_undo.push(key);
+                let (a, b) = (resolve(repl, a), resolve(repl, b));
+                for (key, val) in [
+                    (canonical_cmp(p, a, b), holds),
+                    (canonical_cmp(opposite(p), a, b), !holds),
+                ] {
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        facts.compares.entry(key)
+                    {
+                        e.insert(val);
+                        facts.compares_undo.push(key);
+                    }
                 }
             }
             _ => {}
@@ -1628,7 +1777,7 @@ impl Module {
                 && let Some(Term::CondBr(c, t, f)) = self.blocks[p].term
                 && t != f
             {
-                self.learn(resolve(&repl, c), b == t, &mut facts, 8);
+                self.learn(&repl, c, b == t, &mut facts, 8);
             }
             let has_bits = !facts.bits_undo.is_empty();
             let known_bit = |facts_bits: &[u8], v: V| match v {
@@ -1704,7 +1853,7 @@ impl Module {
                 });
                 if !facts.compares.is_empty()
                     && let Op::Cmp(p, x, y) = self.insts[i as usize].op
-                    && let Some(&holds) = facts.compares.get(&(p, x, y))
+                    && let Some(&holds) = facts.compares.get(&canonical_cmp(p, x, y))
                 {
                     repl[i as usize] = Some(if holds { yes } else { no });
                     changed = true;
@@ -1810,6 +1959,256 @@ impl Module {
             }
         }
         true
+    }
+
+    /// [`FACTS`]: a test made again behind a join. The lowering joins a
+    /// register's "not found" constant (`v_mov_b32 v, -1` ahead of a
+    /// search the console code skips when a uniform test says so) with what
+    /// the search found, asks whether the join is that constant, and the
+    /// console code then makes the same test again on the "found" side
+    /// (dd24ff46af3ae6ee: `count == 0` before each of two record searches).
+    /// Every path to that second test has the first one's other outcome,
+    /// but no branch dominates it, so [`FACTS`] cannot say so. AMD's D3D12
+    /// compiler (RX 7900 XTX, 32.0.32029.2010; RDNA 3 and 3.5 by Radeon GPU
+    /// Analyzer) takes such a second branch the wrong way: the program
+    /// stores nothing. Run on AMD hosts only: once the test is folded,
+    /// [`REUSE`] may give the code after a divergent loop a handle made in
+    /// the loop's header, which WARP loses for the lanes that left early.
+    ///
+    /// A block of joins and at most a compare of one of them with an
+    /// integer constant, its branch's condition, is passed by on each way
+    /// in whose joined constant decides the branch: that way goes straight
+    /// to the side taken. Only where it lets [`FACTS`] fold a test made
+    /// again: the ways moved hold the opposite of what the ways left all
+    /// hold (the nearest block above them, by single-way branches), and a
+    /// branch on that same condition lies below the side not taken. Exact:
+    /// the side taken has no joins, and the block's values are read
+    /// nowhere but below its other side, which only the block leads to.
+    /// Returns whether a way changed.
+    fn thread(&mut self) -> bool {
+        if self.blocks.len() < 2 {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        let mut number = vec![usize::MAX; self.blocks.len()];
+        for (k, &b) in tree.order.iter().enumerate() {
+            number[b] = k;
+        }
+        let dominates = |a: usize, mut x: usize| loop {
+            if x == a {
+                return true;
+            }
+            if x == 0 || number[x] == usize::MAX {
+                return false;
+            }
+            x = tree.idom[x];
+        };
+        // The branches as the tree was made (a way moved below changes them).
+        let terms: Vec<Option<Term>> = self.blocks.iter().map(|blk| blk.term).collect();
+        // What the single-way branches above `x` say there (as [`FACTS`]
+        // learns them, without what they were made of); none where a way
+        // changed in this call (the tree is out of date there).
+        let said = |x: usize, touched: &[bool]| {
+            let mut held = Vec::new();
+            let mut y = x;
+            while number[y] != usize::MAX {
+                if touched[y] {
+                    return None;
+                }
+                if let [p] = tree.preds[y][..]
+                    && let Some(Term::CondBr(c, t, f)) = terms[p]
+                    && t != f
+                {
+                    if touched[p] {
+                        return None;
+                    }
+                    held.push((c, y == t));
+                }
+                if y == 0 {
+                    break;
+                }
+                y = tree.idom[y];
+            }
+            Some(held)
+        };
+        // The branching blocks by their condition, and the blocks that read
+        // each instruction (a join reads at the end of the block its value
+        // comes from).
+        let mut branches: FxHashMap<V, Vec<usize>> = FxHashMap::default();
+        let mut readers: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        for &b in &tree.order {
+            let blk = &self.blocks[b];
+            for &i in &blk.phis {
+                if let Op::Phi(incoming) = &self.insts[i as usize].op {
+                    for &(v, from) in incoming {
+                        if let V::Inst(x) = v {
+                            readers.entry(x).or_default().push(from);
+                        }
+                    }
+                }
+            }
+            for &i in &blk.body {
+                for_each_operand(&self.insts[i as usize].op, |v| {
+                    if let V::Inst(x) = v {
+                        readers.entry(x).or_default().push(b);
+                    }
+                });
+            }
+            if let Some(Term::CondBr(c, t, f)) = blk.term
+                && t != f
+            {
+                branches.entry(c).or_default().push(b);
+                if let V::Inst(x) = c {
+                    readers.entry(x).or_default().push(b);
+                }
+            }
+        }
+        // Blocks whose ways changed in this call: the tree is out of date
+        // there until the next.
+        let mut touched = vec![false; self.blocks.len()];
+        let mut changed = false;
+        for &b in &tree.order {
+            let Some(Term::CondBr(V::Inst(ci), t, f)) = self.blocks[b].term else {
+                continue;
+            };
+            if t == f || t == b || f == b || touched[b] || touched[t] || touched[f] {
+                continue;
+            }
+            // The join the branch is decided by, and the compare that decides it.
+            let phis = &self.blocks[b].phis;
+            let (join, cmp) = match (&self.blocks[b].body[..], &self.insts[ci as usize].op) {
+                ([], _) if phis.contains(&ci) => (ci, None),
+                ([only], &Op::Cmp(p, x, y))
+                    if *only == ci && (pred::EQ..=pred::SLE).contains(&p) =>
+                {
+                    match (x, y) {
+                        (V::Inst(j), k) if phis.contains(&j) && self.int_k(k).is_some() => {
+                            (j, Some((p, k, false)))
+                        }
+                        (k, V::Inst(j)) if phis.contains(&j) && self.int_k(k).is_some() => {
+                            (j, Some((p, k, true)))
+                        }
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let Op::Phi(incoming) = &self.insts[join as usize].op else {
+                continue;
+            };
+            // The ways in whose constant decides the branch, all to one side.
+            let mut moved: Vec<usize> = Vec::new();
+            let mut sides = None;
+            for &(v, from) in incoming {
+                let Some((bits, x)) = self.int_k(v) else {
+                    continue;
+                };
+                let holds = match cmp {
+                    None => x != 0,
+                    Some((p, k, swapped)) => {
+                        let (_, y) = self.int_k(k).expect("a constant");
+                        let (l, r) = if swapped { (y, x) } else { (x, y) };
+                        let (sl, sr) = (signed(bits, l), signed(bits, r));
+                        match p {
+                            pred::EQ => l == r,
+                            pred::NE => l != r,
+                            pred::IUGT => l > r,
+                            pred::IUGE => l >= r,
+                            pred::IULT => l < r,
+                            pred::IULE => l <= r,
+                            pred::SGT => sl > sr,
+                            pred::SGE => sl >= sr,
+                            pred::SLT => sl < sr,
+                            _ => sl <= sr,
+                        }
+                    }
+                };
+                let these = if holds { (t, f) } else { (f, t) };
+                if from == b || touched[from] || *sides.get_or_insert(these) != these {
+                    moved.clear();
+                    break;
+                }
+                if !moved.contains(&from) {
+                    moved.push(from);
+                }
+            }
+            let Some((side, other)) = sides else { continue };
+            let left: Vec<usize> = tree.preds[b]
+                .iter()
+                .copied()
+                .filter(|p| !moved.contains(p))
+                .collect();
+            if moved.is_empty()
+                || left.is_empty()
+                || !self.blocks[side].phis.is_empty()
+                || tree.preds[other][..] != [b]
+            {
+                continue;
+            }
+            // Exact: the block's values are read only here and below the side not taken.
+            let own = phis.iter().copied().chain(std::iter::once(ci));
+            if !own.into_iter().all(|i| {
+                readers
+                    .get(&i)
+                    .is_none_or(|rs| rs.iter().all(|&r| r == b || dominates(other, r)))
+            }) {
+                continue;
+            }
+            // Worth it: a test the ways left all hold one way and the ways moved
+            // the other, made again below the side not taken.
+            let mut above = left[0];
+            for &p in &left[1..] {
+                let (mut x, mut y) = (above, p);
+                while x != y {
+                    while number[x] > number[y] {
+                        x = tree.idom[x];
+                    }
+                    while number[y] > number[x] {
+                        y = tree.idom[y];
+                    }
+                }
+                above = x;
+            }
+            let Some(moved_said) = moved
+                .iter()
+                .map(|&from| said(from, &touched))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let again = said(above, &touched).is_some_and(|held| {
+                held.into_iter().any(|(c, holds)| {
+                    moved_said.iter().all(|s| s.contains(&(c, !holds)))
+                        && branches
+                            .get(&c)
+                            .is_some_and(|bs| bs.iter().any(|&x| dominates(other, x)))
+                })
+            });
+            if !again {
+                continue;
+            }
+            for &from in &moved {
+                let to = |s: usize| if s == b { side } else { s };
+                self.blocks[from].term = match self.blocks[from].term {
+                    Some(Term::Br(s)) => Some(Term::Br(to(s))),
+                    Some(Term::CondBr(_, s1, s2)) if to(s1) == to(s2) => Some(Term::Br(to(s1))),
+                    Some(Term::CondBr(c, s1, s2)) => Some(Term::CondBr(c, to(s1), to(s2))),
+                    term => term,
+                };
+                touched[from] = true;
+            }
+            for k in 0..self.blocks[b].phis.len() {
+                let p = self.blocks[b].phis[k];
+                if let Op::Phi(incoming) = &mut self.insts[p as usize].op {
+                    incoming.retain(|&(_, from)| !moved.contains(&from));
+                }
+            }
+            touched[b] = true;
+            touched[side] = true;
+            touched[other] = true;
+            changed = true;
+        }
+        changed
     }
 
     /// [`FOLD`]: a branch on a constant goes one way. The side not taken
@@ -2895,7 +3294,10 @@ mod tests {
                 RefKey::Bin(*op as u8, a, b)
             }
             Op::Cast(op, v) => RefKey::Cast(*op as u8, inst.ty, *v),
-            Op::Cmp(p, a, b) => RefKey::Cmp(*p, *a, *b),
+            Op::Cmp(p, a, b) => {
+                let (p, a, b) = canonical_cmp(*p, *a, *b);
+                RefKey::Cmp(p, a, b)
+            }
             Op::Select(c, t, f) => RefKey::Select(*c, *t, *f),
             Op::Extract(a, n) => RefKey::Extract(*a, *n),
             Op::Call(f, args) => RefKey::Call(*f, args.clone()),
@@ -2929,7 +3331,15 @@ mod tests {
             }
             for k in 0..16u32 {
                 insts.push(Inst { ty: f32t, op: Op::Cast(Cast::Bitcast, vals[(k % 6) as usize]) });
-                insts.push(Inst { ty: i1t, op: Op::Cmp(pred::EQ, vals[(k % 6) as usize], vals[((k + 1) % 6) as usize]) });
+                let a = vals[(k % 6) as usize];
+                let b = vals[((k + 1) % 6) as usize];
+                let (pred, x, y) = match k % 4 {
+                    0 => (pred::EQ, b, a),
+                    1 => (pred::IUGT, b, a),
+                    2 => (pred::OGT, b, a),
+                    _ => (pred::IULT, a, b),
+                };
+                insts.push(Inst { ty: i1t, op: Op::Cmp(pred, x, y) });
                 insts.push(Inst { ty: i32t, op: Op::Select(vals[0], vals[(k % 6) as usize], vals[((k + 2) % 6) as usize]) });
                 insts.push(Inst { ty: i32t, op: Op::Extract(vals[(k % 6) as usize], k % 4) });
                 insts.push(Inst { ty: i32t, op: Op::Call(k % 3, vec![vals[0], vals[(k % 6) as usize], vals[((k + 3) % 6) as usize]]) });
@@ -3459,6 +3869,34 @@ mod tests {
             b,
             reads,
             writes,
+        }
+    }
+
+    struct Diamond {
+        k: Kit,
+        x: V,
+        y: V,
+        then: usize,
+        other: usize,
+    }
+
+    fn diamond() -> Diamond {
+        let mut k = kit();
+        let (one, two) = (k.m.i32(1), k.m.i32(2));
+        let x = k.m.call(k.b, k.reads, vec![one, one]);
+        let y = k.m.call(k.b, k.reads, vec![two, two]);
+        let c = k.m.cmp(k.b, pred::IULT, x, y);
+        let (then, other, join) = (k.m.new_block(), k.m.new_block(), k.m.new_block());
+        k.m.terminate(k.b, Term::CondBr(c, then, other));
+        k.m.terminate(then, Term::Br(join));
+        k.m.terminate(other, Term::Br(join));
+        k.m.terminate(join, Term::Ret);
+        Diamond {
+            k,
+            x,
+            y,
+            then,
+            other,
         }
     }
 
@@ -4759,6 +5197,607 @@ mod tests {
             consts_before,
             "failed select-bitcast fold must not leak first-arm f32 constant"
         );
+    }
+
+    #[test]
+    fn canonical_facts_propagate_flipped_comparisons() {
+        let Diamond {
+            k: Kit { mut m, writes, .. },
+            x,
+            y,
+            then,
+            other,
+        } = diamond();
+        // Entry branches on `x <u y`.
+        // In `then`: `y >u x` is true, `y <=u x` is false.
+        let flipped_true = m.cmp(then, pred::IUGT, y, x);
+        let flipped_false = m.cmp(then, pred::IULE, y, x);
+        let s1 = m.select(then, flipped_true, x, y);
+        let s2 = m.select(then, flipped_false, x, y);
+        m.call(then, writes, vec![s1, s2]);
+        // In `other`: `y <=u x` is true, `y >u x` is false.
+        let o1 = m.cmp(other, pred::IULE, y, x);
+        let o2 = m.cmp(other, pred::IUGT, y, x);
+        let s3 = m.select(other, o1, x, y);
+        let s4 = m.select(other, o2, x, y);
+        m.call(other, writes, vec![s3, s4]);
+        m.optimise(FOLD | FACTS | DEAD);
+        assert_eq!(stores(&m, then), [[x, y]]);
+        assert_eq!(stores(&m, other), [[x, y]]);
+        m.write();
+    }
+
+    #[test]
+    fn canonical_reuse_dedups_flipped_int_and_float_compares() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let fx = m.cast(b, Cast::Bitcast, x, f32t);
+        let fy = m.cast(b, Cast::Bitcast, y, f32t);
+
+        let ci1 = m.cmp(b, pred::IULT, x, y);
+        let ci2 = m.cmp(b, pred::IUGT, y, x);
+        let eq1 = m.cmp(b, pred::EQ, x, y);
+        let eq2 = m.cmp(b, pred::EQ, y, x);
+        let cf1 = m.cmp(b, pred::OLT, fx, fy);
+        let cf2 = m.cmp(b, pred::OGT, fy, fx);
+        let uf1 = m.cmp(b, pred::ULT, fx, fy);
+        let uf2 = m.cmp(b, pred::UGT, fy, fx);
+
+        let s_int = m.select(b, ci2, x, y);
+        let s_eq = m.select(b, eq2, x, y);
+        let s_ord = m.select(b, cf2, x, y);
+        let s_unord = m.select(b, uf2, x, y);
+        m.call(b, writes, vec![s_int, s_eq]);
+        m.call(b, writes, vec![s_ord, s_unord]);
+        m.terminate(b, Term::Ret);
+
+        m.optimise(REUSE | DEAD);
+        let body = &m.blocks[b].body;
+        assert_eq!(body.iter().filter(|&&id| matches!(m.insts[id as usize].op, Op::Cmp(..))).count(), 4);
+        let cmp_conds: Vec<V> = body
+            .iter()
+            .filter_map(|&id| match m.insts[id as usize].op {
+                Op::Select(c, _, _) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cmp_conds, vec![ci1, eq1, cf1, uf1]);
+        m.write();
+    }
+
+    fn eval_float_cmp(p: u8, x_bits: u32, y_bits: u32) -> bool {
+        let a = f32::from_bits(x_bits);
+        let b = f32::from_bits(y_bits);
+        if a.is_nan() || b.is_nan() {
+            (p & 8) != 0
+        } else {
+            (p & 1 != 0 && a == b) || (p & 2 != 0 && a > b) || (p & 4 != 0 && a < b)
+        }
+    }
+
+    fn eval_int_cmp(p: u8, x: u32, y: u32) -> bool {
+        match p {
+            pred::EQ => x == y,
+            pred::NE => x != y,
+            pred::IUGT => x > y,
+            pred::IUGE => x >= y,
+            pred::IULT => x < y,
+            pred::IULE => x <= y,
+            pred::SGT => (x as i32) > (y as i32),
+            pred::SGE => (x as i32) >= (y as i32),
+            pred::SLT => (x as i32) < (y as i32),
+            pred::SLE => (x as i32) <= (y as i32),
+            _ => panic!("unexpected integer predicate {p}"),
+        }
+    }
+
+    #[test]
+    fn canonical_cmp_preserves_semantics_exhaustively() {
+        let float_vals: [u32; 10] = [
+            0x7fc0_0001, // +qNaN
+            0xffc0_0001, // -qNaN
+            0xff80_0000, // -inf
+            (-1.0f32).to_bits(),
+            0x8000_0000, // -0.0
+            0x0000_0000, // +0.0
+            0x8000_0001, // -denorm
+            0x0000_0001, // +denorm
+            1.0f32.to_bits(),
+            0x7f80_0000, // +inf
+        ];
+        for p in 1..=14u8 {
+            for (vx, vy) in [(V::Inst(0), V::Inst(1)), (V::Inst(1), V::Inst(0))] {
+                let (cp, cx, cy) = canonical_cmp(p, vx, vy);
+                let (cp2, cx2, cy2) = canonical_cmp(cp, cx, cy);
+                assert_eq!((cp, cx, cy), (cp2, cx2, cy2), "idempotence failed for fcmp {p}");
+                for &x in &float_vals {
+                    for &y in &float_vals {
+                        let (rx, ry) = if vx == V::Inst(0) { (x, y) } else { (y, x) };
+                        let (cx_bits, cy_bits) = if cx == vx { (rx, ry) } else { (ry, rx) };
+                        assert_eq!(
+                            eval_float_cmp(p, rx, ry),
+                            eval_float_cmp(cp, cx_bits, cy_bits),
+                            "fcmp {p} -> {cp} mismatch on ({x:#x}, {y:#x})"
+                        );
+                    }
+                }
+            }
+        }
+        let int_vals: [u32; 5] = [0, 1, i32::MAX as u32, i32::MIN as u32, u32::MAX];
+        for p in pred::EQ..=pred::SLE {
+            for (vx, vy) in [(V::Inst(0), V::Inst(1)), (V::Inst(1), V::Inst(0))] {
+                let (cp, cx, cy) = canonical_cmp(p, vx, vy);
+                let (cp2, cx2, cy2) = canonical_cmp(cp, cx, cy);
+                assert_eq!((cp, cx, cy), (cp2, cx2, cy2), "idempotence failed for icmp {p}");
+                for &x in &int_vals {
+                    for &y in &int_vals {
+                        let (rx, ry) = if vx == V::Inst(0) { (x, y) } else { (y, x) };
+                        let (cx_bits, cy_bits) = if cx == vx { (rx, ry) } else { (ry, rx) };
+                        assert_eq!(
+                            eval_int_cmp(p, rx, ry),
+                            eval_int_cmp(cp, cx_bits, cy_bits),
+                            "icmp {p} -> {cp} mismatch on ({x:#x}, {y:#x})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_is_exact_negation() {
+        let float_vals: [u32; 8] = [
+            0x7fc0_0001,
+            0xffc0_0000,
+            0xff80_0000,
+            0x8000_0000,
+            0x0000_0000,
+            0x8000_0001,
+            1.0f32.to_bits(),
+            0x7f80_0000,
+        ];
+        for p in 1..=14u8 {
+            let opp = opposite(p);
+            for &x in &float_vals {
+                for &y in &float_vals {
+                    assert_eq!(
+                        eval_float_cmp(opp, x, y),
+                        !eval_float_cmp(p, x, y),
+                        "opposite({p})={opp} failed on ({x:#x}, {y:#x})"
+                    );
+                }
+            }
+        }
+        let int_vals: [u32; 5] = [0, 1, i32::MAX as u32, i32::MIN as u32, u32::MAX];
+        for p in pred::EQ..=pred::SLE {
+            let opp = opposite(p);
+            for &x in &int_vals {
+                for &y in &int_vals {
+                    assert_eq!(
+                        eval_int_cmp(opp, x, y),
+                        !eval_int_cmp(p, x, y),
+                        "opposite({p})={opp} failed on ({x:#x}, {y:#x})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inst_key_hash_eq_contract_all_cmp_preds() {
+        let Kit { mut m, b, reads, .. } = kit();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let a = m.call(b, reads, vec![one, one]);
+        let c = m.call(b, reads, vec![two, two]);
+        let preds: Vec<u8> = (1..=14).chain(pred::EQ..=pred::SLE).collect();
+        let mut ids = Vec::new();
+        for &p in &preds {
+            for (x, y) in [(a, c), (c, a), (a, a)] {
+                let V::Inst(id) = m.cmp(b, p, x, y) else { unreachable!() };
+                ids.push(id);
+            }
+        }
+        let hashes: Vec<u64> = ids
+            .iter()
+            .map(|&id| inst_key_hash(&m.insts, &m.types, id).expect("cmp keyable"))
+            .collect();
+        for (i_idx, &id1) in ids.iter().enumerate() {
+            for (j_idx, &id2) in ids.iter().enumerate() {
+                if inst_key_eq(&m.insts, &m.types, id1, id2) {
+                    assert_eq!(
+                        hashes[i_idx], hashes[j_idx],
+                        "hash mismatch for equal cmp instructions {id1} and {id2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn facts_float_else_arm_keeps_ordered_ge() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let fx = m.cast(b, Cast::Bitcast, x, f32t);
+        let fy = m.cast(b, Cast::Bitcast, y, f32t);
+        let cond = m.cmp(b, pred::OLT, fx, fy);
+        let (then, other, join) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(cond, then, other));
+        m.terminate(join, Term::Ret);
+
+        // `then`: `fx <o fy` holds -> `fy >o fx` is true, `fx >=u fy` is false.
+        let t_ogt = m.cmp(then, pred::OGT, fy, fx);
+        let t_uge = m.cmp(then, pred::UGE, fx, fy);
+        let s_t1 = m.select(then, t_ogt, x, y);
+        let s_t2 = m.select(then, t_uge, x, y);
+        m.call(then, writes, vec![s_t1, s_t2]);
+        m.terminate(then, Term::Br(join));
+
+        // `other`: `!(fx <o fy)` does NOT imply `fx >=o fy` (both false on NaN!),
+        // so `OGE(fx, fy)` MUST remain; `UGE(fx, fy)` and `ULE(fy, fx)` fold true,
+        // `OGT(fy, fx)` folds false.
+        let o_oge = m.cmp(other, pred::OGE, fx, fy);
+        let o_uge = m.cmp(other, pred::UGE, fx, fy);
+        let o_ule = m.cmp(other, pred::ULE, fy, fx);
+        let o_ogt = m.cmp(other, pred::OGT, fy, fx);
+        let s_keep = m.select(other, o_oge, x, y);
+        let s_uge = m.select(other, o_uge, x, y);
+        let s_ule = m.select(other, o_ule, x, y);
+        let s_ogt = m.select(other, o_ogt, x, y);
+        m.call(other, writes, vec![s_keep, s_uge]);
+        m.call(other, writes, vec![s_ule, s_ogt]);
+        m.terminate(other, Term::Br(join));
+
+        m.optimise(FOLD | FACTS | DEAD);
+        assert_eq!(stores(&m, then), [[x, y]]);
+        assert_eq!(stores(&m, other), [[s_keep, x], [x, y]]);
+        let V::Inst(oge_id) = o_oge else { unreachable!() };
+        assert!(m.blocks[other].body.contains(&oge_id));
+        m.write();
+    }
+
+    #[test]
+    fn facts_symmetric_eq_ord_flipped() {
+        // Integer `EQ` / `NE` and float `OEQ` / `UNE` plus `ORD` / `UNO`.
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let fx = m.cast(b, Cast::Bitcast, x, f32t);
+        let fy = m.cast(b, Cast::Bitcast, y, f32t);
+
+        let ceq = m.cmp(b, pred::EQ, x, y);
+        let (t1, e1, mid) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(ceq, t1, e1));
+        let t_eq = m.cmp(t1, pred::EQ, y, x);
+        let t_ne = m.cmp(t1, pred::NE, y, x);
+        let s1 = m.select(t1, t_eq, x, y);
+        let s2 = m.select(t1, t_ne, x, y);
+        m.call(t1, writes, vec![s1, s2]);
+        m.terminate(t1, Term::Br(mid));
+        let e_ne = m.cmp(e1, pred::NE, y, x);
+        let e_eq = m.cmp(e1, pred::EQ, y, x);
+        let s3 = m.select(e1, e_ne, x, y);
+        let s4 = m.select(e1, e_eq, x, y);
+        m.call(e1, writes, vec![s3, s4]);
+        m.terminate(e1, Term::Br(mid));
+
+        let foeq = m.cmp(mid, pred::OEQ, fx, fy);
+        let (t2, e2, mid2) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(mid, Term::CondBr(foeq, t2, e2));
+        let ft_eq = m.cmp(t2, pred::OEQ, fy, fx);
+        let ft_une = m.cmp(t2, pred::UNE, fy, fx);
+        let fs1 = m.select(t2, ft_eq, x, y);
+        let fs2 = m.select(t2, ft_une, x, y);
+        m.call(t2, writes, vec![fs1, fs2]);
+        m.terminate(t2, Term::Br(mid2));
+        let fe_une = m.cmp(e2, pred::UNE, fy, fx);
+        let fe_oeq = m.cmp(e2, pred::OEQ, fy, fx);
+        let fs3 = m.select(e2, fe_une, x, y);
+        let fs4 = m.select(e2, fe_oeq, x, y);
+        m.call(e2, writes, vec![fs3, fs4]);
+        m.terminate(e2, Term::Br(mid2));
+
+        let cord = m.cmp(mid2, pred::ORD, fx, fy);
+        let (t3, e3, exit) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(mid2, Term::CondBr(cord, t3, e3));
+        let t_ord = m.cmp(t3, pred::ORD, fy, fx);
+        let t_uno = m.cmp(t3, pred::UNO, fy, fx);
+        let os1 = m.select(t3, t_ord, x, y);
+        let os2 = m.select(t3, t_uno, x, y);
+        m.call(t3, writes, vec![os1, os2]);
+        m.terminate(t3, Term::Br(exit));
+        let e_uno = m.cmp(e3, pred::UNO, fy, fx);
+        let e_ord = m.cmp(e3, pred::ORD, fy, fx);
+        let os3 = m.select(e3, e_uno, x, y);
+        let os4 = m.select(e3, e_ord, x, y);
+        m.call(e3, writes, vec![os3, os4]);
+        m.terminate(e3, Term::Br(exit));
+        m.terminate(exit, Term::Ret);
+
+        m.optimise(FOLD | FACTS | DEAD);
+        for blk in [t1, e1, t2, e2, t3, e3] {
+            assert_eq!(stores(&m, blk), [[x, y]], "block {blk} failed symmetric facts");
+        }
+        m.write();
+    }
+
+    #[test]
+    fn facts_signed_unsigned_not_conflated() {
+        let Diamond { k: Kit { mut m, writes, .. }, x, y, then, other } = diamond();
+        let sgt = m.cmp(then, pred::SGT, y, x);
+        let s = m.select(then, sgt, x, y);
+        m.call(then, writes, vec![s, x]);
+        m.optimise(FOLD | FACTS | DEAD);
+        assert_eq!(stores(&m, then), [[s, x]], "unsigned branch must not fold signed SGT");
+        let _ = other;
+        m.write();
+    }
+
+    #[test]
+    fn facts_through_and_or_xor_flipped() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let fx = m.cast(b, Cast::Bitcast, x, f32t);
+        let fy = m.cast(b, Cast::Bitcast, y, f32t);
+        let tr = m.bool(true);
+
+        let ci = m.cmp(b, pred::IULT, x, y);
+        let cf = m.cmp(b, pred::OLT, fx, fy);
+        let conj = m.bin(b, Bin::And, ci, cf);
+        let (then_and, next1, join1) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(conj, then_and, next1));
+        let ci_flip = m.cmp(then_and, pred::IUGT, y, x);
+        let cf_flip = m.cmp(then_and, pred::OGT, fy, fx);
+        let ci_neg = m.cmp(then_and, pred::IULE, y, x);
+        let cf_neg = m.cmp(then_and, pred::ULE, fy, fx);
+        let sa1 = m.select(then_and, ci_flip, x, y);
+        let sa2 = m.select(then_and, cf_flip, x, y);
+        let sa3 = m.select(then_and, ci_neg, x, y);
+        let sa4 = m.select(then_and, cf_neg, x, y);
+        m.call(then_and, writes, vec![sa1, sa2]);
+        m.call(then_and, writes, vec![sa3, sa4]);
+        m.terminate(then_and, Term::Br(join1));
+
+        let disj = m.bin(next1, Bin::Or, ci, cf);
+        let (then_or, else_or) = (m.new_block(), m.new_block());
+        m.terminate(next1, Term::CondBr(disj, then_or, else_or));
+        m.terminate(then_or, Term::Br(join1));
+        let ci_le = m.cmp(else_or, pred::IULE, y, x);
+        let cf_ule = m.cmp(else_or, pred::ULE, fy, fx);
+        let ci_pos = m.cmp(else_or, pred::IUGT, y, x);
+        let cf_pos = m.cmp(else_or, pred::OGT, fy, fx);
+        let so1 = m.select(else_or, ci_le, x, y);
+        let so2 = m.select(else_or, cf_ule, x, y);
+        let so3 = m.select(else_or, ci_pos, x, y);
+        let so4 = m.select(else_or, cf_pos, x, y);
+        m.call(else_or, writes, vec![so1, so2]);
+        m.call(else_or, writes, vec![so3, so4]);
+        m.terminate(else_or, Term::Br(join1));
+
+        let inv = m.bin(join1, Bin::Xor, ci, tr);
+        let (t_xor, e_xor, exit) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(join1, Term::CondBr(inv, t_xor, e_xor));
+        let x_le = m.cmp(t_xor, pred::IULE, y, x);
+        let x_gt = m.cmp(t_xor, pred::IUGT, y, x);
+        let stx1 = m.select(t_xor, x_le, x, y);
+        let stx2 = m.select(t_xor, x_gt, x, y);
+        m.call(t_xor, writes, vec![stx1, stx2]);
+        m.terminate(t_xor, Term::Br(exit));
+        let e_gt = m.cmp(e_xor, pred::IUGT, y, x);
+        let e_le = m.cmp(e_xor, pred::IULE, y, x);
+        let sex1 = m.select(e_xor, e_gt, x, y);
+        let sex2 = m.select(e_xor, e_le, x, y);
+        m.call(e_xor, writes, vec![sex1, sex2]);
+        m.terminate(e_xor, Term::Br(exit));
+        m.terminate(exit, Term::Ret);
+
+        m.optimise(FOLD | FACTS | DEAD);
+        assert_eq!(stores(&m, then_and), [[x, x], [y, y]]);
+        assert_eq!(stores(&m, else_or), [[x, x], [y, y]]);
+        assert_eq!(stores(&m, t_xor), [[x, y]]);
+        assert_eq!(stores(&m, e_xor), [[x, y]]);
+        m.write();
+    }
+
+    #[test]
+    fn facts_learn_resolves_replaced_operands() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let x_dup = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let c = m.cmp(b, pred::IULT, x_dup, y);
+        let (then, other, join) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(c, then, other));
+        let t_cmp = m.cmp(then, pred::IUGT, y, x);
+        let s_then = m.select(then, t_cmp, x, y);
+        m.call(then, writes, vec![s_then, x]);
+        m.terminate(then, Term::Br(join));
+        let o_cmp = m.cmp(other, pred::IULE, y, x);
+        let s_other = m.select(other, o_cmp, x, y);
+        m.call(other, writes, vec![s_other, x]);
+        m.terminate(other, Term::Br(join));
+        m.terminate(join, Term::Ret);
+
+        m.optimise(FOLD | LOADS | FACTS | DEAD);
+        assert_eq!(stores(&m, then), [[x, x]]);
+        assert_eq!(stores(&m, other), [[x, x]]);
+        m.write();
+    }
+
+    #[test]
+    fn reuse_rejects_wrong_flips() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let fx = m.cast(b, Cast::Bitcast, x, f32t);
+        let fy = m.cast(b, Cast::Bitcast, y, f32t);
+
+        let c_ogt = m.cmp(b, pred::OGT, fx, fy);
+        let c_ult = m.cmp(b, pred::ULT, fy, fx);
+        let c_olt = m.cmp(b, pred::OLT, fx, fy);
+        let c_iugt = m.cmp(b, pred::IUGT, x, y);
+        let c_sgt = m.cmp(b, pred::SGT, x, y);
+        let s1 = m.select(b, c_ogt, x, y);
+        let s2 = m.select(b, c_ult, x, y);
+        let s3 = m.select(b, c_olt, x, y);
+        let s4 = m.select(b, c_iugt, x, y);
+        let s5 = m.select(b, c_sgt, x, y);
+        m.call(b, writes, vec![s1, s2]);
+        m.call(b, writes, vec![s3, s4]);
+        m.call(b, writes, vec![s5, x]);
+        m.terminate(b, Term::Ret);
+
+        m.optimise(REUSE | DEAD);
+        let cmp_count = m.blocks[b]
+            .body
+            .iter()
+            .filter(|&&id| matches!(m.insts[id as usize].op, Op::Cmp(..)))
+            .count();
+        assert_eq!(cmp_count, 5, "distinct compare variants must not merge");
+        m.write();
+    }
+
+    #[test]
+    fn reuse_symmetric_const_operand_order() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let one = m.i32(1);
+        let k42 = m.i32(42);
+        let fk42 = m.f32(42.0f32.to_bits());
+        let x = m.call(b, reads, vec![one, one]);
+        let fx = m.cast(b, Cast::Bitcast, x, f32t);
+
+        let e1 = m.cmp(b, pred::EQ, k42, x);
+        let e2 = m.cmp(b, pred::EQ, x, k42);
+        let fe1 = m.cmp(b, pred::OEQ, fk42, fx);
+        let fe2 = m.cmp(b, pred::OEQ, fx, fk42);
+        let s1 = m.select(b, e1, x, one);
+        let s2 = m.select(b, e2, x, one);
+        let s3 = m.select(b, fe1, x, one);
+        let s4 = m.select(b, fe2, x, one);
+        m.call(b, writes, vec![s1, s2]);
+        m.call(b, writes, vec![s3, s4]);
+        m.terminate(b, Term::Ret);
+
+        m.optimise(REUSE | DEAD);
+        let cmp_count = m.blocks[b]
+            .body
+            .iter()
+            .filter(|&&id| matches!(m.insts[id as usize].op, Op::Cmp(..)))
+            .count();
+        assert_eq!(cmp_count, 2, "symmetric const/inst EQ and OEQ pairs must merge");
+        m.write();
+    }
+
+    #[test]
+    fn fold_float_self_cmp_untouched() {
+        let Kit { mut m, b, reads, writes } = kit();
+        let f32t = m.float();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let a = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let fa = m.cast(b, Cast::Bitcast, a, f32t);
+
+        let i_self = m.cmp(b, pred::EQ, a, a);
+        let f_oeq = m.cmp(b, pred::OEQ, fa, fa);
+        let f_olt = m.cmp(b, pred::OLT, fa, fa);
+        let s_i = m.select(b, i_self, a, y);
+        let s_oeq = m.select(b, f_oeq, a, y);
+        let s_olt = m.select(b, f_olt, a, y);
+        m.call(b, writes, vec![s_i, s_oeq]);
+        m.call(b, writes, vec![s_olt, y]);
+        m.terminate(b, Term::Ret);
+
+        m.optimise(FOLD | DEAD);
+        assert_eq!(stores(&m, b), [[a, s_oeq], [s_olt, y]]);
+        m.write();
+    }
+
+    #[test]
+    fn canonical_reuse_ab_reduces_live_flipped_compares_and_inst_count() {
+        let build = || {
+            let Kit { mut m, b, reads, writes } = kit();
+            let f32t = m.float();
+            let (one, two) = (m.i32(1), m.i32(2));
+            let a = m.call(b, reads, vec![one, one]);
+            let y = m.call(b, reads, vec![two, two]);
+            let fa = m.cast(b, Cast::Bitcast, a, f32t);
+            let fy = m.cast(b, Cast::Bitcast, y, f32t);
+
+            // Both sides of each equivalent reversed pair (`a < b` vs `b > a`)
+            // are consumed by distinct live selects so `DEAD` alone keeps all 8.
+            let pairs = [
+                (m.cmp(b, pred::SLT, a, y), m.cmp(b, pred::SGT, y, a)),
+                (m.cmp(b, pred::IULE, a, y), m.cmp(b, pred::IUGE, y, a)),
+                (m.cmp(b, pred::OLT, fa, fy), m.cmp(b, pred::OGT, fy, fa)),
+                (m.cmp(b, pred::ULE, fa, fy), m.cmp(b, pred::UGE, fy, fa)),
+            ];
+            let mut kept = Vec::with_capacity(pairs.len());
+            for (c1, c2) in pairs {
+                let s1 = m.select(b, c1, a, y);
+                let s2 = m.select(b, c2, y, a);
+                m.call(b, writes, vec![s1, s2]);
+                kept.push(c1);
+            }
+            m.terminate(b, Term::Ret);
+            (m, b, kept)
+        };
+
+        let cmp_count = |m: &Module, b: usize| {
+            m.blocks[b]
+                .body
+                .iter()
+                .filter(|&&id| matches!(m.insts[id as usize].op, Op::Cmp(..)))
+                .count()
+        };
+
+        let (mut baseline, b_base, _) = build();
+        baseline.optimise(DEAD);
+        let base_cmps = cmp_count(&baseline, b_base);
+        let base_insts = baseline.blocks[b_base].body.len();
+        let base_bytes = baseline.write().len();
+
+        let (mut optimized, b_opt, kept) = build();
+        optimized.optimise(REUSE | DEAD);
+        let opt_cmps = cmp_count(&optimized, b_opt);
+        let opt_insts = optimized.blocks[b_opt].body.len();
+        let opt_bytes = optimized.write().len();
+
+        assert_eq!(base_cmps, 8);
+        assert_eq!(opt_cmps, 4, "all 4 reversed live compare pairs must deduplicate");
+        assert_eq!(
+            opt_insts,
+            base_insts - 4,
+            "deduplicating 4 live reversed compares must remove 4 instructions"
+        );
+        assert!(
+            opt_bytes < base_bytes,
+            "deduplicated bitcode ({opt_bytes} B) must be smaller than baseline ({base_bytes} B)"
+        );
+
+        let select_conds: Vec<V> = optimized.blocks[b_opt]
+            .body
+            .iter()
+            .filter_map(|&id| match optimized.insts[id as usize].op {
+                Op::Select(c, _, _) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<V> = kept.into_iter().flat_map(|c| [c, c]).collect();
+        assert_eq!(select_conds, expected);
     }
 }
 

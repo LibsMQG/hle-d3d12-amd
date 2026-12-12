@@ -127,6 +127,7 @@ pub fn aux_sources() -> &'static [&'static str] {
 /// The switches the translation of a shader reads (`HLE_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
+    "HLE_AMD_REPEATED_TESTS",
     "HLE_BRANCH_CHAINS",
     "HLE_BVH_FENCES",
     "HLE_COHERENT_VIEWS",
@@ -142,6 +143,7 @@ pub const SWITCHES: &[&str] = &[
     "HLE_LOWER_BATCH",
     "HLE_MEDIAN_BOUNDS",
     "HLE_MESH_EDGE_FLAGS",
+    "HLE_PS_KEEP_WATERFALL",
     "HLE_SHADER_LOOP_LIMIT",
     "HLE_SHADER_OPT",
 ];

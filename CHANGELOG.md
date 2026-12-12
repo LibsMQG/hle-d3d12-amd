@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-12 Fewer first-time stutters, better shadows, shader fixes
+
+- Engine: the sun's cascaded shadow pass is rebuilt in a structured form (the old form is kept and the Lab can bring it back); shadows look better and it no longer runs out of compiler memory on some NVIDIA drivers.
+- Engine, AMD: ray-traced skinning of people fixed (a test made again behind a join); root signatures put constants first, deny unused stages and mark read-only views as static, so the driver prepares less; pixel-shader loops kept as the console has them on RDNA 1 cards.
+- Shader translator: about ten correctness fixes (wave-wide decisions, overflow flags, comparisons, 16-bit operands, ray extents, idle shared-memory reads and more).
+- Mostly community work. Every new behaviour is on by default; the launcher's Lab turns each off ("Turn a fix off").
+- **The first start after this update rebuilds the whole shader and pipeline cache once** (the root signatures and the translator changed): on our test PC the first menu took about 10 minutes. Later starts are as fast as before.
+
 ## 2026-12-12 Less contention between the game's threads
 
 - Engine: seven processor fixes, on by default, that make the game's threads wait less for each other: a cache per thread for the sub-render lookups, the table fills of a list checked once at its close, the mip lock let go before reading upload memory, pending table work kept while entries are rebuilt, the change logs indexed instead of walked, the frame line's copy time counted in nanoseconds, and free card-memory pieces found by length. Mostly community work. No frame rate gain is claimed: in our test the frame rate was about the same, the threads' waits shorter.

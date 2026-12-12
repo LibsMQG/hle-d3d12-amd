@@ -305,6 +305,9 @@ fn replacements() {
         // (`HLE_NIGHT_BALANCE=1` picks it: hle-gpu shader_replace.rs).
         let night_balance = name == "7c649c422f6208e4.pixel";
         let nb = Some("HLE_NIGHT_BALANCE=1");
+        // The cascades' tile shadows, also built in their earlier flat form
+        // (`HLE_SHADOW_TILES_COMPACT=0` picks it: hle-gpu shader_replace.rs).
+        let flat = Some("HLE_SHADOW_TILES_FLAT=1");
         let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
@@ -317,6 +320,10 @@ fn replacements() {
         .chain(night_balance.then(|| (out.join("night-balance"), uses_layout.then_some(1_000_000), "-O3", nb)))
         .chain((night_balance && uses_layout).then(|| {
             (out.join("night-balance").join("heap-2097152"), Some(2_097_152), "-O3", nb)
+        }))
+        .chain(needs_nvidia_od.then(|| (out.join("shadow-tiles-flat"), uses_layout.then_some(1_000_000), "-O3", flat)))
+        .chain((needs_nvidia_od && uses_layout).then(|| {
+            (out.join("shadow-tiles-flat").join("heap-2097152"), Some(2_097_152), "-O3", flat)
         }))
         .collect();
         for (dir, heap_size, opt_flag, define) in variants {

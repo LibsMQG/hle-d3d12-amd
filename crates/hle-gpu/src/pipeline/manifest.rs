@@ -554,6 +554,9 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     // `HLE_HOST_FLOAT`: the shader cache hashes it, so a warm entry made
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
+    if hle_shader::emit::ps_keep_waterfall_enabled() {
+        hash.update(b"ps_keep_waterfall");
+    }
     hash.update(&hle_shader::emit::shader_opt().to_le_bytes());
     hash.update(&(hle_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in hle_shader::SWITCHES {

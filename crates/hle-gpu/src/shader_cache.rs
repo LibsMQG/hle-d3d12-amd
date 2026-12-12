@@ -89,6 +89,12 @@ fn build() -> &'static [u8; 32] {
             u8::from(hle_shader::emit::join_edges()),
         ]);
         hash.update(&hle_shader::emit::host_float_bits().to_le_bytes());
+        // And whether pixel shaders keep the console's own waterfall loops (Windows RDNA 1),
+        // separating enabled vs. disabled translations within the same build (even when
+        // `HLE_PS_KEEP_WATERFALL` is unset and resolved from the host default).
+        if hle_shader::emit::ps_keep_waterfall_enabled() {
+            hash.update(b"ps_keep_waterfall");
+        }
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

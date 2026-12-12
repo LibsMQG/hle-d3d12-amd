@@ -208,6 +208,66 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_SHADOW_TILES_COMPACT",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Sun shadows: rewritten tile program (off)",
+  "about": "The program that draws the sun's shadows tile by tile is the community's rewrite: the same result in a shorter, structured form. Off uses the earlier long form.",
+  "look": "sun shadows: dots or dark squares on their edges, flicker, a different look with it on and off.",
+  "cost": "The next start prepares the graphics again at the menu (a long first menu).",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_AMD_REPEATED_TESTS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "AMD: people in ray-traced reflections and shadows (off)",
+  "about": "On AMD cards the driver read one test of the ray-tracing step for people and animals the wrong way, so their shapes in reflections and shadows came out as garbage. The translation now removes that repeated test.",
+  "look": "people and animals in reflections and ray-traced shadows: strange shapes or a halo around moving bodies with it off.",
+  "cost": "The next start prepares the graphics again at the menu (a long first menu).",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_PS_KEEP_WATERFALL",
+  "values": ["0", "1"],
+  "labels": ["Off", "On"],
+  "label": "RX 5000: console sampling loops in pixel shaders",
+  "about": "On Radeon RX 5000 cards (RDNA 1) the driver can hang on one form of texture sampling; the game's own sampling loops are kept there instead. On by itself only on those cards; this forces it.",
+  "look": "RX 5000: the game no longer stops with a driver hang. Other cards: nothing should change.",
+  "cost": "The next start prepares the graphics again at the menu (a long first menu).",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_ROOT_CONSTANTS_FIRST",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "AMD: shader constants first in the root signature (off)",
+  "about": "On AMD cards each stage's constants go before its other root entries, so they stay in the card's fastest registers instead of being read from memory (community work). Speed not measured yet.",
+  "look": "fps and frame times in the city; anything drawn wrong with it on and right with it off.",
+  "cost": "The next start prepares the graphics again at the menu (a long first menu).",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_ROOT_DENY_UNUSED",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "AMD: unused stages left out of the root signature (off)",
+  "about": "On AMD cards the stages a pipeline does not use are told not to read its root entries, so the driver can skip them (community work). Speed not measured yet.",
+  "look": "fps and frame times in the city; anything drawn wrong with it on and right with it off.",
+  "cost": "The next start prepares the graphics again at the menu (a long first menu).",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_ROOT_DATA_STATIC",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Read-only slot tables marked static (off)",
+  "about": "Two small read-only tables every shader reads are marked as not changing while a list runs, so the driver can keep them in a fast cache (community work).",
+  "look": "fps and frame times; anything drawn wrong with it on and right with it off.",
+  "cost": "The next start prepares the graphics again at the menu (a long first menu).",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_MIP_IMAGE_UNLOCKED",
   "values": ["0"],
   "labels": ["Off (as before)"],
