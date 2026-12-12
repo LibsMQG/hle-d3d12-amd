@@ -1600,9 +1600,11 @@ function lastCard() {
   return box;
 }
 
-// How the last game went (launcher/src/report.rs): a line of the frame rate over the game with its
+// How the last game went (launcher/src/report.rs): a line of the frame rate in play with its
 // average dashed, four numbers, and under a click the full account (switches, Lab, errors, why a
-// number is missing). HLE_UI=classic in the extra settings shows the log's lines as before.
+// number is missing). The frame rate, its line and the longest frame are of the game itself: the
+// loads and menus (the pause menu, the world map) are left out, and the note under the line says
+// how long each was. HLE_UI=classic in the extra settings shows the log's lines as before.
 let reportOpen = false;
 function reportView(r) {
   const n = t => { const m = String(t == null ? '' : t).match(/^([\d.]+)/); return m ? parseFloat(m[1]) : null; };
@@ -1619,6 +1621,7 @@ function reportView(r) {
     tile(longest, ' ms', 'Longest frame', longest != null && longest > 100 ? 'var(--warn)' : null),
     tile(menu, ' s', 'To the menu')));
   if (series.length > 1) box.append(fpsLine(series, avg));
+  if (r.play) box.append(h('div', { class: 'note', id: 'report-play' }, 'Game only: ' + r.play));
   // The card has no DirectX ray tracing and the game ran without it (System > Card without ray tracing).
   if (r.noRt) box.append(h('div', { class: 'note', id: 'report-no-rt', style: 'color:var(--warn)' },
     'This graphics card has no DirectX ray tracing: the game ran with ray tracing off. Not tested: the picture can look wrong and the game can stall or stop in 3D scenes.'));
@@ -1634,7 +1637,7 @@ function reportView(r) {
       .filter(([, t]) => n(t) == null || /\(/.test(String(t))).map(([l, t]) => l + ': ' + t);
     const full = h('div', { class: 'rfull' });
     if (said.length) full.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
-    full.append(h('div', { class: 'note' }, 'Stutters (worst 99th percentile / longest frame): ' + (r.stutter || '–')));
+    full.append(h('div', { class: 'note' }, 'Stutters in play (worst 99th percentile / longest frame): ' + (r.stutter || '–')));
     const sw = Array.isArray(r.switches) ? r.switches : [];
     full.append(h('div', { class: 'note' }, sw.length ? 'Switches on:' : 'No extra switches: the preset and this page only.'));
     if (sw.length) full.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, x))));
@@ -1651,17 +1654,18 @@ function reportView(r) {
   return box;
 }
 
-// The frame rate over the game as a line (one point a five-second stretch), the average dashed, the
-// lowest point marked; a click opens the full report.
+// The frame rate in play as one continuous line (one point a five-second stretch in play, the loads
+// and menus between them left out), the average dashed, the lowest point marked; a click opens the
+// full report.
 function fpsLine(v, avg) {
   const W = 400, H = 90, top = Math.max(...v, avg || 0) * 1.1, lowAt = v.indexOf(Math.min(...v));
   const x = i => (i / (v.length - 1)) * (W - 8) + 4, y = f => H - 6 - (f / top) * (H - 14);
   const pts = v.map((f, i) => x(i).toFixed(1) + ',' + y(f).toFixed(1)).join(' ');
-  const svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="fpsline" role="img" aria-label="${tr('Frame rate over the game')}">`
+  const svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="fpsline" role="img" aria-label="${tr('Frame rate in play')}">`
     + (avg ? `<line x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}" stroke="#4FDDA0" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : '')
     + `<polyline points="${pts}" fill="none" stroke="#F36A78" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`
     + `<circle cx="${x(lowAt).toFixed(1)}" cy="${y(v[lowAt]).toFixed(1)}" r="3.5" fill="#FFB458"/></svg>`;
-  const wrap = h('button', { class: 'fpswrap', title: tr('Frame rate over the game: the dashed line is the average, the dot the lowest stretch.'),
+  const wrap = h('button', { class: 'fpswrap', title: tr('Frame rate in play, loads and menus left out: the dashed line is the average, the dot the lowest stretch.'),
     onclick: () => { reportOpen = !reportOpen; render(); } });
   wrap.innerHTML = svg;
   return wrap;

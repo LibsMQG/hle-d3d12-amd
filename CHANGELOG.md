@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-12 The frame rate of the game itself
+
+- Launcher, Home, "How the last game went": the average, the lowest 5 s, the line and the longest frame are now of the game itself. The loads, the title's menu, the pause menu, the world map and the moments a setting is changed in the F10 menu are left out, and so are the 5 s on each side of them, which hold part of them (the fade in, the load's last hitch). The line is one continuous line of the time in play. A note under it says how long was in play and how long was left out. The log still has everything.
+- Before, those menus at 60 to 120 fps lifted the average: in one of our runs it said 70 fps for a game that ran at 33, and its longest frame (2.3 s) was a load's.
+- Launcher: the error count of the report now finds every error line in the log (before, none with the engine's full-precision times), and logs written with console colours are read too.
+
 ## 2026-12-12 Fewer first-time stutters, better shadows, shader fixes
 
 - Engine: the sun's cascaded shadow pass is rebuilt in a structured form (the old form is kept and the Lab can bring it back); shadows look better and it no longer runs out of compiler memory on some NVIDIA drivers.
