@@ -83,6 +83,7 @@ pub(crate) fn engine_changed(pairs: &str) -> Vec<String> {
 }
 
 /// Whether `name` is one of the engine tests.
+#[cfg(test)]
 pub(crate) fn is_engine_test(name: &str) -> bool {
     engine_tests().iter().any(|(k, _)| k.eq_ignore_ascii_case(name.trim()))
 }

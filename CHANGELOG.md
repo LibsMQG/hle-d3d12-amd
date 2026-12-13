@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-13 The log pack and the switches in the report
+
+- Launcher: the zip made by "Make the log pack" no longer looks empty in Windows Explorer. The files were in it, but their names began with `./`, which Explorer does not show.
+- Launcher, "How the last game went" and the report beside the log: the switches a game ran with are listed again. "Switches on" said none at every start, and the Lab's engine tests were missing from "Lab settings changed". The page's own choices (frame rate, upscaler and so on) are not listed as switches.
+
 ## 2026-12-13 Frame generation on NVIDIA cards
 
 - Engine, NVIDIA cards only: with frame generation on, the game's thread and frame generation's no longer call the graphics queue at the same time. On NVIDIA driver 621.47 other players had the game close there after 10 to 35 minutes. The present is asked not to wait meanwhile, so the game is not held up.

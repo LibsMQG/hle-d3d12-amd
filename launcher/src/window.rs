@@ -2437,14 +2437,13 @@ fn watch(mut child: Child, state: &Path, log: &Path, preload: bool) {
     } else {
         match crate::report::read(log) {
             Some(mut r) => {
-                // The Lab settings it ended with: they go with the report, and with the logs sent.
+                // The Lab settings it ended with, before the Lab's engine tests it ran with (the log
+                // says those): they go with the report, and with the logs sent.
                 if let Ok(file) = game_settings_file() {
-                    r.lab = crate::lab::changed(&fs::read_to_string(file).unwrap_or_default());
+                    let mut lab = crate::lab::changed(&fs::read_to_string(file).unwrap_or_default());
+                    lab.append(&mut r.lab);
+                    r.lab = lab;
                 }
-                // The Lab's engine tests the game ran with (its extra settings, the Lab's or More's):
-                // listed with the Lab's, not again with the other switches.
-                r.lab.extend(crate::lab::engine_changed(&r.switches.join(";")));
-                r.switches.retain(|s| !s.split_once('=').is_some_and(|(k, _)| crate::lab::is_engine_test(k)));
                 let file = crate::report::path_beside(log);
                 let _ = fs::write(&file, crate::report::markdown(&r, log, seconds, code));
                 crate::report::json(&r, &file)

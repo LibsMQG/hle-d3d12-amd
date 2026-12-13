@@ -1639,9 +1639,9 @@ function reportView(r) {
     if (said.length) full.append(h('div', { class: 'note' }, ...said.map(t => h('div', null, t))));
     full.append(h('div', { class: 'note' }, 'Stutters in play (worst 99th percentile / longest frame): ' + (r.stutter || '–')));
     const sw = Array.isArray(r.switches) ? r.switches : [];
-    full.append(h('div', { class: 'note' }, sw.length ? 'Switches on:' : 'No extra switches: the preset and this page only.'));
-    if (sw.length) full.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, x))));
+    if (sw.length) full.append(h('div', { class: 'note' }, 'Switches on:'), h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...sw.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono)' }, x))));
     const labOn = Array.isArray(r.lab) ? r.lab : [];
+    if (!sw.length && !labOn.length) full.append(h('div', { class: 'note' }, 'No extra switches: the preset and this page only.'));
     if (labOn.length) {
       full.append(h('div', { class: 'note' }, 'Lab settings changed:'));
       full.append(h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, ...labOn.map(x => h('span', { class: 'chip selectable', style: 'font-family:var(--mono);cursor:pointer', onclick: () => go('lab') }, x))));

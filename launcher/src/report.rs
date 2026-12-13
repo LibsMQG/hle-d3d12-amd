@@ -20,6 +20,46 @@ use std::path::{Path, PathBuf};
 /// under 20, the world map 450 to 600, the world itself thousands.
 const WORLD_DRAWS: f64 = 1000.0;
 
+/// The engine settings the page passes from its own choices (`Get-PlayArgs` in `scripts/launcher.ps1`),
+/// at their defaults too: they are in every start's `-More`, so they are not switches of this one.
+const PAGE_CHOICES: &[&str] = &[
+    "HLE_ALLOW_NO_RT", "HLE_ANTILAG2", "HLE_CONTROLS", "HLE_DATA_DIR", "HLE_DS_HAPTICS", "HLE_DS_TRIGGERS",
+    "HLE_EXPOSURE", "HLE_FRAMETIMES", "HLE_FRAME_GENERATION", "HLE_FRAME_RATE", "HLE_FSR_VERSION",
+    "HLE_GAME_LANGUAGE", "HLE_HDR", "HLE_HDR_MAX_NITS", "HLE_HDR_PAPER_WHITE", "HLE_HUD_PLACEMENT", "HLE_HUD_SCALE",
+    "HLE_KEYBOARD_DRIVING", "HLE_LANGUAGE", "HLE_MOUSE_INVERT_Y", "HLE_MOUSE_SENS", "HLE_NO_MODS", "HLE_NO_TEARING",
+    "HLE_PROMPTS", "HLE_SHARPENING", "HLE_STRETCH", "HLE_TEXTURE_DETAIL", "HLE_VEHICLE_AUTO_CENTER",
+];
+
+/// The extra settings of the line a start begins its log with (`scripts\play.ps1 ... -More "A=1;B=2"`,
+/// what is inside the quotes). The line after it (`play.ps1 [release, ...] 22 settings: A=1 ...`) has
+/// every setting together, the script's own included; older launchers had `-More` there.
+fn more_of(line: &str) -> Option<&str> {
+    if !(line.starts_with("scripts\\play.ps1 ") || line.starts_with("play.ps1 [")) {
+        return None;
+    }
+    let rest = &line[line.find(" -More \"")? + 8..];
+    Some(&rest[..rest.find('"').unwrap_or(rest.len())])
+}
+
+/// The extra settings `more` sorted: those typed in Extra settings, and the Lab's engine tests at one
+/// of their test values. The page's own choices are in neither.
+fn sorted(more: &str) -> (Vec<String>, Vec<String>) {
+    let lab = crate::lab::engine_changed(more);
+    let typed = more
+        .split(';')
+        .map(str::trim)
+        .filter(|s| {
+            let name = s.split('=').next().unwrap_or(s).trim();
+            let same = |other: &str| other.eq_ignore_ascii_case(name);
+            !name.is_empty()
+                && !PAGE_CHOICES.iter().any(|p| same(p))
+                && !lab.iter().any(|l| l.split('=').next().is_some_and(same))
+        })
+        .map(String::from)
+        .collect();
+    (typed, lab)
+}
+
 /// One stretch of the frame line ("58.0 fps, 17.2 ms/frame ..., 7200 draws/frame ...") after the
 /// menu took input.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,7 +80,7 @@ pub(crate) struct Stretch {
 /// What a log says of its start.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Report {
-    /// The extra settings (`-More "A=1;B=2"`), each `NAME=value`.
+    /// The extra settings (`-More "A=1;B=2"`) but the page's own and the Lab's, each `NAME=value`.
     pub(crate) switches: Vec<String>,
     /// Seconds from the log's first line to the title's menu taking input.
     pub(crate) menu_s: Option<f64>,
@@ -319,12 +359,10 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
             first = t;
         }
         if r.switches.is_empty()
-            && line.starts_with("play.ps1 [")
-            && let Some(at) = line.find("-More \"")
+            && r.lab.is_empty()
+            && let Some(more) = more_of(&line)
         {
-            let rest = &line[at + 7..];
-            let more = &rest[..rest.find('"').unwrap_or(rest.len())];
-            r.switches = more.split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+            (r.switches, r.lab) = sorted(more);
         }
         // The F10 menu's change of a setting (`hle-system` `settings/menu.rs`, `extra.rs`).
         if line.starts_with("settings ") && line.contains(" menu: ") && line.contains(" -> ") {
@@ -415,7 +453,11 @@ pub(crate) fn markdown(r: &Report, log: &Path, seconds: u64, code: i32) -> Strin
     o.push_str(&format!("- Played: {} min {} s, exit code {code}\n", seconds / 60, seconds % 60));
     o.push_str("\n## Switches on\n\n");
     if r.switches.is_empty() {
-        o.push_str("- none (only the preset's and the page's choices)\n");
+        o.push_str(if r.lab.is_empty() {
+            "- none (only the preset's and the page's choices)\n"
+        } else {
+            "- none in Extra settings (the Lab's are below)\n"
+        });
     }
     for s in &r.switches {
         o.push_str(&format!("- `{s}`\n"));
@@ -505,6 +547,55 @@ mod tests {
         assert_eq!(r.stutter, Some((24.5, 41.0)));
         assert_eq!(r.errors, 1);
         assert_eq!(r.broke, 0);
+    }
+
+    /// The two lines a start writes today: the switches are in the first one's `-More`, with the page's
+    /// own choices; the Lab's go with the Lab's settings.
+    #[test]
+    fn reads_the_switches_of_todays_start_line() {
+        let more = "HLE_ALLOW_NO_RT=1;HLE_ANTILAG2=0;HLE_CONTROLS=pad;HLE_FRAME_GENERATION=off;\
+                    HLE_FRAMETIMES=C:\\a b\\frametimes-20261213-025253.txt;HLE_HUD_PLACEMENT=screen edges;\
+                    HLE_NV_COMPILER_CORES=0;HLE_OF_MINE=7;HLE_RT_COUNTS_ON_CARD=0;HLE_TEXTURE_DETAIL=full";
+        let log = format!(
+            "scripts\\play.ps1 -Exe \"C:\\a game\\game.exe\" -Build release -Window borderless -FrameRate 120 -More \"{more}\"\n\
+             play.ps1 [release, console by the preset] 22 settings: ALLOW_NO_RT=1 ANTILAG2=0 NV_COMPILER_CORES=0 OF_MINE=7\n"
+        );
+        let r = from_lines(lines(&log));
+        assert_eq!(r.switches, ["HLE_OF_MINE=7"]);
+        let mut lab = r.lab.clone();
+        lab.sort();
+        assert_eq!(lab, ["HLE_NV_COMPILER_CORES=0", "HLE_RT_COUNTS_ON_CARD=0"]);
+        let md = markdown(&r, Path::new("run-20261213-025253.log"), 60, 0);
+        assert!(md.contains("- `HLE_OF_MINE=7`") && md.contains("- `HLE_NV_COMPILER_CORES=0`"), "{md}");
+        assert!(!md.contains("HLE_ANTILAG2"), "{md}");
+    }
+
+    /// A start with the page's choices alone has no switch, and the report says so.
+    #[test]
+    fn the_pages_choices_are_no_switches() {
+        let r = from_lines(lines("scripts\\play.ps1 -Build release -More \"HLE_ANTILAG2=1;HLE_EXPOSURE=0\"\n"));
+        assert!(r.switches.is_empty() && r.lab.is_empty());
+        assert!(markdown(&r, Path::new("run-1.log"), 60, 0).contains("- none (only the preset's and the page's choices)"));
+    }
+
+    /// The page's choices here are those `launcher.ps1` passes: one added there is added here too.
+    #[test]
+    fn the_pages_choices_are_the_scripts() {
+        let script = include_str!("../../scripts/launcher.ps1");
+        let from = script.find("function Get-PlayArgs").expect("Get-PlayArgs");
+        let body = &script[from..from + script[from..].find("\nfunction ").expect("the next function")];
+        let mut theirs: Vec<&str> = body
+            .split("$more.")
+            .skip(1)
+            .map(|s| &s[..s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(s.len())])
+            .filter(|s| s.starts_with("HLE_"))
+            .collect();
+        theirs.sort_unstable();
+        theirs.dedup();
+        let mut ours = PAGE_CHOICES.to_vec();
+        ours.sort_unstable();
+        assert_eq!(ours, theirs);
+        assert!(!ours.iter().any(|n| crate::lab::is_engine_test(n)), "a page choice is a Lab test too");
     }
 
     #[test]

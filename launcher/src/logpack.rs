@@ -359,8 +359,19 @@ mod pack {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    /// `dir`'s files into `zip`, by Windows' own `tar.exe` (`-a`: the format from the name).
+    /// `dir`'s files into `zip`, by Windows' own `tar.exe` (`-a`: the format from the name). Each file is
+    /// named: given the folder (`.`), tar writes `./name`, and Explorer shows such a zip as empty.
     fn tar_zip(dir: &Path, zip: &Path) -> Result<u64, String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .map_err(|e| format!("the files to pack could not be listed: {e}"))?
+            .flatten()
+            .filter(|f| f.path().is_file())
+            .map(|f| f.file_name())
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return Err("there is no file to pack".to_owned());
+        }
         let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
         let tar = windows.join("System32").join("tar.exe");
         let _ = fs::remove_file(zip);
@@ -370,7 +381,7 @@ mod pack {
             .arg(zip)
             .arg("-C")
             .arg(dir)
-            .arg(".")
+            .args(&names)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -452,6 +463,37 @@ mod tests {
         assert_eq!(s.line("mac 0A:1b:2C:3d:4E:5f, mac2 00-11-22-33-44-55"), "mac <mac>, mac2 <mac>");
         assert_eq!(s.line("mail mario.rossi+x@example.com. Then a@b stays"), "mail <email>. Then a@b stays");
         assert_eq!(s.line("windows@0.62.2"), "windows@0.62.2");
+    }
+
+    /// The names in a zip, from its central directory (`PK\1\2`: 46 bytes, the name's length at 28).
+    #[cfg(windows)]
+    fn names_in(zip: &[u8]) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut at = 0;
+        while let Some(i) = zip[at..].windows(4).position(|w| w == b"PK\x01\x02") {
+            let h = at + i;
+            let len = usize::from(u16::from_le_bytes([zip[h + 28], zip[h + 29]]));
+            names.push(String::from_utf8_lossy(&zip[h + 46..h + 46 + len]).into_owned());
+            at = h + 46 + len;
+        }
+        names
+    }
+
+    /// Explorer shows a zip whose names start with `./` as empty: the pack has each file's bare name.
+    #[cfg(windows)]
+    #[test]
+    fn the_pack_has_bare_names() {
+        let dir = std::env::temp_dir().join(format!("hle-launcher-pack-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("run-20261213-025253.log");
+        fs::write(&log, "a line\n").unwrap();
+        fs::write(dir.join("report-20261213-025253.md"), "# How the game went\n").unwrap();
+        let (zip, size) = make(&dir, &dir, &log, &Scrub::default(), "about").unwrap();
+        let bytes = fs::read(&zip).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(size, bytes.len() as u64);
+        assert_eq!(names_in(&bytes), ["about.txt", "report-20261213-025253.md", "run-20261213-025253.log"]);
     }
 
     #[test]
