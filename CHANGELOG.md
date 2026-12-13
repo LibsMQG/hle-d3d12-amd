@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-13 Less in the game's way on NVIDIA cards
+
+- Engine, NVIDIA cards only: after a start the graphics driver compiles the shaders again in the background for many minutes, and on a tester's PC with an RTX 3060 and 6 cores that took 4 of the 12 processor threads while the game ran. In play those compiles now keep to a few threads (2 of 12) and leave the others, and most of the processor's cache, to the game. While shaders are prepared at the menu they have every thread, as before.
+- Engine, NVIDIA cards only: the counters of the ray-traced passes now lie in the graphics card's own memory, not in the PC's, where every count went over the bus and held the pass up. Community measurements give 1 to 4 ms less a frame on RTX cards, more at higher render resolutions. The picture stays the same and no shader or pipeline is rebuilt. Community work.
+- Nothing changes on AMD and Intel cards: the engine looks at the card's maker and leaves them as they were. We have no NVIDIA card: neither change has been measured on one by us yet, testers' numbers are welcome.
+- The launcher's Lab turns each off ("Turn a fix off": **NVIDIA: the driver's shader compiles kept aside** and **NVIDIA: ray-tracing counters in the card's memory**).
+
 ## 2026-12-12 The frame rate of the game itself
 
 - Launcher, Home, "How the last game went": the average, the lowest 5 s, the line and the longest frame are now of the game itself. The loads, the title's menu, the pause menu, the world map and the moments a setting is changed in the F10 menu are left out, and so are the 5 s on each side of them, which hold part of them (the fade in, the load's last hitch). The line is one continuous line of the time in play. A note under it says how long was in play and how long was left out. The log still has everything.

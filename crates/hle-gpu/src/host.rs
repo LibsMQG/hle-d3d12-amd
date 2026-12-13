@@ -3770,10 +3770,12 @@ fn create() -> windows::core::Result<Host> {
         crate::aftermath::initialize(&device);
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
-        // made or loaded) is left as it is: while those threads ran, the
+        // made or loaded) is not turned off: while those threads ran, the
         // same shot took 1,000-1,200 ms a frame, and 830-950 ms from the
         // moment they stopped (one run), but whether
         // the card is slower with the shaders it then keeps is not known.
+        // On an NVIDIA card they are held to a few processors in play
+        // (`crate::nvcompiler`, started below).
         // the widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute programs whose
         // cross-lane code stays in 32-lane halves translated for waves of 32
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
@@ -3869,6 +3871,7 @@ fn create() -> windows::core::Result<Host> {
         let nvidia = vendor == Some(0x10de);
         let amd = vendor == Some(0x1002);
         hle_shader::emit::set_host_nvidia(nvidia);
+        crate::nvcompiler::start(nvidia);
         let ps_keep_waterfall_default =
             ps_keep_waterfall_default_for(amd, on_wine(), barycentrics_supported(&device) == Some(false));
         hle_shader::emit::set_ps_keep_waterfall_default(ps_keep_waterfall_default);

@@ -244,11 +244,23 @@ fn make_ready() -> Option<Ready> {
         return None;
     };
     tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
-    let dwords = COUNTS_DWORDS;
-    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
+    let on_card = counts_on_card(
+        host.is_discrete_nvidia(),
+        cfg!(feature = "diagnostics"),
+        std::env::var("HLE_RT_COUNTS_ON_CARD").ok().as_deref(),
+    );
+    let (counts, data) = counts_buffer(host, on_card)?;
+    // Its reader is in the diagnostics build only, which never has the buffer on the card.
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = data;
+    static SAY: OnceLock<bool> = OnceLock::new();
+    if hle_core::logging::report_on(&SAY, "HLE_LOG_PARTS") {
+        tracing::info!(
+            on_card = data.is_null(),
+            "host ray tracing: the shaders' counters in the card's own memory (HLE_RT_COUNTS_ON_CARD)"
+        );
+    }
     crate::host::name(&counts, || "host ray tracing counts".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -312,6 +324,35 @@ const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
 
 /// Dwords of the counts buffer.
 const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const COUNTS_BYTES: u64 = COUNTS_DWORDS as u64 * 4;
+
+/// Whether the counts buffer lies in the card's own memory: on an NVIDIA card only, unless the
+/// CPU reads it (`diagnostics` builds) or `HLE_RT_COUNTS_ON_CARD` is `0` (or
+/// `off`/`false`/`no`). Every other card keeps it in the PC's memory as before, whatever the
+/// switch says. The replacements that trace the screen's rays add to it once a wave; on an
+/// NVIDIA card an atomic on the PC's memory goes over the bus one after the other and holds the
+/// pass up: community measurements of `6d7fe7745ab9c6d8` went from 1.4-4.2 ms to 0.15-0.19 ms a
+/// frame (RTX 4070, 5070 Ti, 5080). An RX 7900 XTX has no such cost: the pass took 0.22 ms with
+/// the buffer in the PC's memory.
+fn counts_on_card(nvidia: bool, cpu_reads: bool, switch: Option<&str>) -> bool {
+    nvidia
+        && !cpu_reads
+        && !switch.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// The counts buffer, zeroed: `on_card` in the card's own memory, with no mapping (null), else
+/// (or where the card has no room) in the PC's, mapped.
+fn counts_buffer(host: &crate::host::Host, on_card: bool) -> Option<(ID3D12Resource, *mut u8)> {
+    let pool = crate::hostmem::Pool::RayTracing;
+    // A buffer made on its own in the card's memory is zeroed by its creation.
+    if let Some(counts) = on_card.then(|| host.uav_buffer(pool, COUNTS_BYTES)).flatten() {
+        return Some((counts, std::ptr::null_mut()));
+    }
+    let (counts, data) = host.shared_buffer(pool, COUNTS_BYTES)?;
+    // SAFETY: the mapping of a buffer of that many bytes.
+    unsafe { std::ptr::write_bytes(data, 0, COUNTS_BYTES as usize) };
+    Some((counts, data))
+}
 
 // ---- the pool ----
 
@@ -5577,6 +5618,169 @@ mod live_parts_tests {
         // Same AS buffer and no positions copy: single barrier.
         let (targets, len) = pre_copy_uav_targets(1u32, 1, None);
         assert_eq!(&targets[..len], &[1]);
+    }
+}
+
+#[cfg(test)]
+mod counts_tests {
+    use super::*;
+
+    #[test]
+    fn the_counts_are_on_an_nvidia_card_unless_the_cpu_reads_them_or_the_switch_is_off() {
+        assert!(counts_on_card(true, false, None));
+        assert!(counts_on_card(true, false, Some("1")));
+        assert!(counts_on_card(true, false, Some("")));
+        for off in ["0", " 0 ", "off", "False", "no"] {
+            assert!(!counts_on_card(true, false, Some(off)), "{off}");
+        }
+        assert!(!counts_on_card(true, true, None));
+        assert!(!counts_on_card(true, true, Some("1")));
+    }
+
+    #[test]
+    fn another_card_keeps_the_counts_in_the_pcs_memory_whatever_the_switch() {
+        for switch in [None, Some("1"), Some("on"), Some(""), Some("0")] {
+            for cpu_reads in [false, true] {
+                assert!(!counts_on_card(false, cpu_reads, switch), "{switch:?} {cpu_reads}");
+            }
+        }
+    }
+
+    /// The buffer holds the sites' counters and the replacements' at the byte their sources state.
+    #[test]
+    fn the_counts_buffer_holds_every_counter() {
+        assert_eq!(POSITION_COUNTS_AT * 4, 34000);
+        assert!(COUNTS_BYTES >= u64::from(COUNT_DWORDS) * 4);
+        assert_eq!(COUNTS_BYTES, 34000 + u64::from(POSITION_COUNTS) * 4);
+    }
+
+    /// One addition a wave to five counters, as the replacements make them.
+    const ADDS: &str = "
+RWByteAddressBuffer counts : register(u0);
+cbuffer C : register(b0) { uint by; };
+[numthreads(32, 1, 1)]
+void main(uint i : SV_GroupIndex) {
+    if (i == 0) {
+        uint was;
+        [unroll] for (uint k = 0; k < 5; k++) counts.InterlockedAdd(34000 + 4 * k, by + k, was);
+    }
+}";
+
+    /// What the debug layer said since the last ask, warnings and worse.
+    fn said(queue: &ID3D12InfoQueue) -> Vec<String> {
+        let mut said = Vec::new();
+        // SAFETY: each message is read into a buffer of the size the queue reports.
+        unsafe {
+            for i in 0..queue.GetNumStoredMessages() {
+                let mut size = 0;
+                if queue.GetMessage(i, None, &mut size).is_err() || size == 0 {
+                    continue;
+                }
+                let mut buffer = vec![0u64; size.div_ceil(8)];
+                let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                if queue.GetMessage(i, Some(message), &mut size).is_ok() {
+                    let m = &*message;
+                    if m.Severity.0 <= D3D12_MESSAGE_SEVERITY_WARNING.0 {
+                        let text = std::slice::from_raw_parts(m.pDescription, m.DescriptionByteLength);
+                        said.push(String::from_utf8_lossy(text).trim_end_matches('\0').to_owned());
+                    }
+                }
+            }
+            queue.ClearStoredMessages();
+        }
+        said
+    }
+
+    /// The same additions with the buffer in each place: it starts zeroed and ends with the same
+    /// counts, and the debug layer, where Windows has it (Graphics Tools), says nothing. Prints
+    /// the card's time of each. Run alone: the host is made with the debug layer on.
+    #[test]
+    #[ignore = "requires a D3D12 card; run alone"]
+    fn the_counts_are_the_same_in_both_places() {
+        // 1440p in waves of 32.
+        const GROUPS: [u32; 2] = [360, 320];
+        const RUNS: u32 = 8;
+        // SAFETY: set before the host is made, on the one test thread that uses it.
+        unsafe { std::env::set_var("HLE_D3D12_DEBUG", "1") };
+        let host = host().expect("a D3D12 host");
+        let chosen = counts_on_card(host.is_discrete_nvidia(), false, None);
+        println!("this card's counts lie in {}", if chosen { "its own memory" } else { "the PC's memory, as before" });
+        assert!(!(host.is_amd() && chosen), "an AMD card keeps the counts where they were");
+        let layer: Option<ID3D12InfoQueue> = host.device.cast().ok();
+        println!("the debug layer: {}", if layer.is_some() { "on" } else { "not installed, its messages are not checked" });
+        let _ = layer.as_ref().map(said);
+        let pass = pass(&host.device, "adds", ADDS, &RootShape { constants: 1, srvs: 0, uavs: 1 }).expect("a pipeline");
+        let mut found = Vec::new();
+        for on_card in [false, true] {
+            let (counts, data) = counts_buffer(host, on_card).expect("the counts buffer");
+            assert_eq!(data.is_null(), on_card);
+            let (back, read) = host.shared_buffer(crate::hostmem::Pool::ReadBack, COUNTS_BYTES).expect("a read-back");
+            let (stamps, ticks) = host.shared_buffer(crate::hostmem::Pool::ReadBack, 16).expect("a read-back");
+            // SAFETY: plain creation, recording and running of our own lists over live buffers;
+            // each list has run before its allocator is reset or a mapping is read.
+            let (before, after, ms) = unsafe {
+                let mut heap: Option<ID3D12QueryHeap> = None;
+                host.device
+                    .CreateQueryHeap(
+                        &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 },
+                        &mut heap,
+                    )
+                    .unwrap();
+                let heap = heap.unwrap();
+                let allocator: ID3D12CommandAllocator =
+                    host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList =
+                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                list.Close().unwrap();
+                let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+                let mut sent = 0;
+                let mut run = |record: &dyn Fn()| {
+                    allocator.Reset().unwrap();
+                    list.Reset(&allocator, None).unwrap();
+                    record();
+                    list.Close().unwrap();
+                    sent += 1;
+                    host.run_own(&list, &fence, sent).unwrap();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while fence.GetCompletedValue() < sent {
+                        assert!(std::time::Instant::now() < until, "the list did not run");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                };
+                let counters = || std::slice::from_raw_parts(read.cast::<u32>(), COUNTS_DWORDS as usize).to_vec();
+                let copy = || list.CopyBufferRegion(&back, 0, &counts, 0, COUNTS_BYTES);
+                run(&copy);
+                let before = counters();
+                run(&|| {
+                    list.SetComputeRootSignature(&pass.root);
+                    list.SetPipelineState(&pass.pso);
+                    list.SetComputeRoot32BitConstant(0, 1, 0);
+                    list.SetComputeRootUnorderedAccessView(1, counts.GetGPUVirtualAddress());
+                    list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                    for _ in 0..RUNS {
+                        list.Dispatch(GROUPS[0], GROUPS[1], 1);
+                        list.ResourceBarrier(&[uav_barrier_for(&counts)]);
+                    }
+                    list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                    list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &stamps, 0);
+                });
+                let (_, hz) = host.queue_clock(crate::queues::GRAPHICS).expect("the queue's clock");
+                let t = std::slice::from_raw_parts(ticks.cast::<u64>(), 2);
+                let ms = (t[1] - t[0]) as f64 * 1e3 / hz as f64 / f64::from(RUNS);
+                run(&copy);
+                (before, counters(), ms)
+            };
+            assert!(before.iter().all(|&n| n == 0), "the buffer does not start zeroed (on_card {on_card})");
+            let waves = GROUPS[0] * GROUPS[1] * RUNS;
+            for (at, &n) in after.iter().enumerate() {
+                let k = (at as u32).wrapping_sub(POSITION_COUNTS_AT);
+                assert_eq!(n, if k < 5 { waves * (1 + k) } else { 0 }, "dword {at} (on_card {on_card})");
+            }
+            println!("counts on the card: {on_card}: {ms:.3} ms a dispatch of {} waves", GROUPS[0] * GROUPS[1]);
+            found.push(after);
+        }
+        assert_eq!(found[0], found[1]);
+        assert_eq!(layer.as_ref().map(said).unwrap_or_default(), Vec::<String>::new());
     }
 }
 

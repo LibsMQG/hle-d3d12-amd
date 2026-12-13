@@ -278,6 +278,26 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_RT_COUNTS_ON_CARD",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: ray-tracing counters in the card's memory (off)",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The ray-traced passes keep a few counters. On NVIDIA cards they now lie in the graphics card's own memory instead of the PC's, where every count went over the bus and held the pass up (community measurements: 1 to 4 ms a frame less on RTX cards).",
+  "look": "the frame rate in the city on an NVIDIA card. The picture must stay the same.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_NV_COMPILER_CORES",
+  "values": ["0", "1"],
+  "labels": ["Off (as before)", "One thread only"],
+  "label": "NVIDIA: the driver's shader compiles kept aside",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. After a start the graphics driver compiles the shaders again in the background for many minutes. In play that work now keeps to a few processor threads and leaves the others to the game: on a PC with 6 cores it took 4 of 12 threads. While shaders are prepared at the menu it has them all, as before. One thread only leaves the game more still, and the driver takes longer to finish.",
+  "look": "the frame rate and the hitches in the first 10 minutes of play, on an NVIDIA card.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_PIECES_BY_SIZE",
   "values": ["0"],
   "labels": ["Off (as before)"],

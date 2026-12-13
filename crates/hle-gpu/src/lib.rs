@@ -24,6 +24,7 @@ mod allocators;
 mod askwhy;
 mod texheap;
 mod workers;
+mod nvcompiler;
 mod barriers;
 mod byteviews;
 mod pix;
