@@ -1892,12 +1892,29 @@ function Get-LocalChangelogHeads {
     @([IO.File]::ReadAllLines($f) | Where-Object { $_ -match '^##\s+(.+?)\s*$' } | ForEach-Object { ($_ -replace '^##\s+', '').Trim() })
 }
 
+# Whether an hle.exe of this folder runs: it holds the files an update replaces. One of another copy
+# does not, and does not stop the update. One whose path Windows does not tell (started as an
+# administrator) counts as this folder's.
+function Test-OwnEngineRuns {
+    $own = $repo.TrimEnd('\') + '\'
+    foreach ($p in @(Get-Process -Name hle -ErrorAction SilentlyContinue)) {
+        $path = $(try { $p.Path } catch { '' })
+        if (-not $path) {
+            # No path either when it ended just now: then it holds nothing.
+            if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { return $true }
+            continue
+        }
+        if ($path.StartsWith($own, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $false
+}
+
 # -UpdateCheck for a ready-made copy: the installed release.json against the newest hle-release.json.
 function Get-ReleaseFacts {
     $f = [ordered]@{ mode = 'release'; source = $releaseSource; branch = ''; built = ''; builtShort = ''; head = ''; latest = ''; latestShort = ''
         state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(); canUpdate = $false; running = $false; bytes = 0
     }
-    $f.running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+    $f.running = Test-OwnEngineRuns
     try { $mine = [IO.File]::ReadAllText($releaseFile) | ConvertFrom-Json } catch { $f.state = 'norelease'; $f.text = "release.json of this copy could not be read ($($_.Exception.Message))."; return $f }
     $f.head = [string]$mine.version; $f.built = $f.head; $f.builtShort = $f.head
     try { $new = (Read-ReleaseText $releaseManifest) | ConvertFrom-Json }
@@ -1948,7 +1965,7 @@ function Invoke-ReleaseUpdate($Say, $SetState, $Progress) {
     try {
         & $SetState 1 'Checking what is needed'
         & $Say "Update of the ready-made copy in $repo from $releaseSource"
-        if (Get-Process -Name hle -ErrorAction SilentlyContinue) { throw 'the game (hle.exe) is running. Close it first.' }
+        if (Test-OwnEngineRuns) { throw 'the game (hle.exe) is running. Close it first.' }
         $mine = [IO.File]::ReadAllText($releaseFile) | ConvertFrom-Json
         $new = (Read-ReleaseText $releaseManifest) | ConvertFrom-Json
         & $Say "Now at version $($mine.version); the newest is $($new.version)."
@@ -2154,7 +2171,7 @@ function Get-UpdateFacts([string]$Built) {
     $f = [ordered]@{ source = $updateSource; branch = $updateBranch; built = $Built; builtShort = (Get-ShortSha $Built); head = ''; latest = ''; latestShort = ''
         state = 'unknown'; text = ''; count = 0; commits = @(); changes = @(); dirty = $false; needs = @(Get-UpdateNeeds); canUpdate = $false; running = $false
     }
-    $f.running = [bool](Get-Process -Name hle -ErrorAction SilentlyContinue)
+    $f.running = Test-OwnEngineRuns
     $git = Find-Tool 'git'
     if (-not $git) { $f.state = 'nogit'; $f.text = 'Updates need Git for Windows (see below).'; return $f }
     if (-not ($f.needs | Where-Object { $_.name -eq 'This folder is a Git copy' -and $_.ok })) {
@@ -2258,7 +2275,7 @@ function Invoke-Update {
 
     & $setState 1 'Checking what is needed'
     & $say $(if ($EngineOnly) { "Building the engine (hle.exe) from the files in $repo" } else { "Update from $updateSource ($updateBranch) into $repo" })
-    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { return (& $fail 'the game (hle.exe) is running. Close it first.') }
+    if (Test-OwnEngineRuns) { return (& $fail 'the game (hle.exe) is running. Close it first.') }
     # One build at a time on this PC: a .lock-build folder beside the copy while one builds (taken here
     # too, and given back however the build ends).
     $shared = Join-Path (Split-Path $repo -Parent) '.lock-build'

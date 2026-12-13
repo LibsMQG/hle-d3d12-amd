@@ -3,6 +3,10 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-13 Updates with another copy's engine running
+
+- Launcher: an update is no longer refused because an hle.exe of another folder runs. Only this copy's own one, which holds the files an update replaces, has to be closed first. Start still allows one game at a time.
+
 ## 2026-12-13 Lighter shaders on NVIDIA cards
 
 - Engine, NVIDIA cards only: the game's geometry programs run in groups of 32 threads instead of 128, the size these cards are quickest at. The picture is the same.
