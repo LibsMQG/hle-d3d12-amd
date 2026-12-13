@@ -825,6 +825,186 @@ mod gpu {
         (shader, dropped)
     }
 
+    /// The console's f32 to f16: to nearest even or toward zero, f32 denormals as zero, a NaN
+    /// keeping the top of its payload, quieted.
+    fn ref_f16_bits(x: u32, rtz: bool) -> u32 {
+        let (sign, a) = ((x >> 16) & 0x8000, x & 0x7FFF_FFFF);
+        if a > 0x7F80_0000 {
+            return sign | 0x7E00 | ((a >> 13) & 0x3FF);
+        }
+        if a == 0x7F80_0000 {
+            return sign | 0x7C00;
+        }
+        // in units of the half's last place, its exponent at least the denormals'
+        let v = f64::from(f32::from_bits(if a < 0x80_0000 { 0 } else { a }));
+        let e = ((a >> 23) as i32 - 127).max(-14);
+        let q = v / 2f64.powi(e - 10);
+        let q = if rtz { q.trunc() } else { q.round_ties_even() } as u32;
+        let h = if q < 0x400 { q } else { (((e + 15) as u32) << 10) + (q - 0x400) };
+        sign | if h >= 0x7C00 { if rtz { 0x7BFF } else { 0x7C00 } } else { h }
+    }
+
+    fn validate_dxil(dxil: &[u8], what: &str) {
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            v.validate(&mut dxil.to_vec()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+    }
+
+    /// f32 bit patterns for the f16 narrowing tests: a sweep over all of them, and per sign
+    /// and exponent the mantissas at each bit edge (ties, the denormal and overflow edges).
+    fn f16_cases() -> Vec<u32> {
+        let mut xs: Vec<u32> = (0..=u32::MAX).step_by(65_521).collect();
+        for sign in [0, 0x8000_0000] {
+            for e in 0..=255u32 {
+                for j in 0..23 {
+                    for m in [1u32 << j, (1 << j) - 1, (1 << j) | 1, 3 << j, 0x7F_FFFF >> j, 0x7F_FFFF ^ (1 << j)] {
+                        xs.push(sign | e << 23 | (m & 0x7F_FFFF));
+                    }
+                }
+            }
+        }
+        xs
+    }
+
+    /// `HLE_F16_SHORT`: the short f16 narrowing (an NVIDIA host's) gives the bits of the long
+    /// form (`HLE_F16_SHORT=0`) and the console's ([`ref_f16_bits`], NaN payloads included)
+    /// on the hardware and WARP, for every class of f32 and both roundings: toward zero
+    /// (`v_cvt_pkrtz_f16_f32`, two inputs a case) and to nearest even (`v_cvt_f16_f32` under
+    /// MODE's default).
+    #[test]
+    fn f16_short_form_matches_the_long_form() {
+        let xs = f16_cases();
+        let pairs: Vec<[u32; 4]> = xs.chunks(2).map(|p| [p[0], *p.get(1).unwrap_or(&0), 0, 0]).collect();
+        let singles: Vec<[u32; 4]> = xs.iter().map(|&x| [x, 0, 0, 0]).collect();
+        // v_cvt_pkrtz_f16_f32 v0, v1, v2; v_cvt_f16_f32 v0, v1
+        for (what, rtz, body, cases) in [
+            ("toward zero", true, vop2(0x2F, 0, vgpr(1), 2), &pairs),
+            ("to nearest even", false, vop1(0x0A, 0, vgpr(1)), &singles),
+        ] {
+            let was = lower::TEST_F16_SHORT.replace(Some(false));
+            let long = build_valu_cs(&[body]);
+            lower::TEST_F16_SHORT.set(Some(true));
+            let short = build_valu_cs(&[body]);
+            lower::TEST_F16_SHORT.set(was);
+            assert_ne!(long.dxil, short.dxil, "{what}: the switch changes nothing");
+            validate_dxil(&short.dxil, what);
+            let console = |case: [u32; 4]| {
+                if rtz { ref_f16_bits(case[0], true) | ref_f16_bits(case[1], true) << 16 } else { ref_f16_bits(case[0], false) }
+            };
+            let mut want = std::collections::HashMap::new();
+            run_cases(&long, cases, |backend, case, got| {
+                want.insert((backend.to_owned(), case), got);
+            });
+            let (mut bad, mut mismatches, mut checked) = (Vec::new(), 0usize, 0usize);
+            run_cases(&short, cases, |backend, case, got| {
+                let w = want[&(backend.to_owned(), case)];
+                let c = console(case);
+                checked += 1;
+                if got != w || got != c {
+                    mismatches += 1;
+                    if bad.len() < 40 {
+                        bad.push(format!(
+                            "{backend}: {:#010x} {:#010x}: short {got:#010x}, long {w:#010x}, console {c:#010x}",
+                            case[0], case[1]
+                        ));
+                    }
+                }
+            });
+            assert_eq!(mismatches, 0, "{what}: {mismatches} mismatches:\n{}", bad.join("\n"));
+            eprintln!("{what}: {} cases, {checked} results compared", cases.len());
+        }
+    }
+
+    /// `HLE_BFE_NATIVE`: DXIL's own bit fields give what the console's `v_bfe` and `s_bfe` do,
+    /// as the shifts and masks they stand for, on the hardware and WARP: offsets and widths past
+    /// 31, fields past bit 31, width 0, and `s_bfe` with its operand known or not.
+    #[test]
+    fn native_bit_fields_match_the_console() {
+        const fn sop2(op: u32, sdst: u32, src0: u32, src1: u32) -> u32 {
+            0x2 << 30 | op << 23 | sdst << 16 | src1 << 8 | src0
+        }
+        let field = |a: u32, off: u32, w: u32, signed: bool| -> u32 {
+            let off = off & 31;
+            let shifted = if signed { ((a as i32) >> off) as u32 } else { a >> off };
+            match w {
+                0 => 0,
+                w if w + off >= 32 => shifted,
+                w if signed => (((a << (32 - w - off)) as i32) >> (32 - w)) as u32,
+                w => shifted & ((1 << w) - 1),
+            }
+        };
+        let mut cases = Vec::new();
+        for a in [0xDEAD_BEEF, 0x7EAD_BEEF, 0x8000_0001, 0, u32::MAX] {
+            for off in [0, 1, 4, 5, 24, 31, 32, 63] {
+                for w in [0, 1, 6, 8, 10, 27, 31, 32, 48, 127] {
+                    cases.push([a, off, w, 0]);
+                }
+            }
+        }
+        let both = |body: &[u32]| {
+            let was = lower::TEST_BFE_NATIVE.replace(Some(false));
+            let before = build_valu_cs(body);
+            lower::TEST_BFE_NATIVE.set(Some(true));
+            let native = build_valu_cs(body);
+            lower::TEST_BFE_NATIVE.set(was);
+            [before, native]
+        };
+        for (op, signed) in [(0x148u32, false), (0x149, true)] {
+            let [before, native] = both(&[0x35 << 26 | op << 16, 257 | 258 << 9 | 259 << 18]);
+            assert_ne!(before.dxil, native.dxil, "the switch changes nothing");
+            for shader in [&before, &native] {
+                run_cases(shader, &cases, |backend, case @ [a, off, w, _], got| {
+                    assert_eq!(got, field(a, off, w & 31, signed), "{backend} v_bfe signed={signed} {case:x?}");
+                });
+            }
+        }
+        let packed: Vec<[u32; 4]> = cases.iter().map(|&[a, off, w, _]| [a, w << 16 | off & 31, off, w]).collect();
+        for (op, signed) in [(0x27u32, false), (0x28, true)] {
+            // s_bfe s12, s0, s1; v_mov v0, s12
+            let [before, native] = both(&[sop2(op, 12, 0, 1), vop1(0x01, 0, sgpr(12))]);
+            assert_ne!(before.dxil, native.dxil, "the switch changes nothing");
+            for shader in [&before, &native] {
+                run_cases(shader, &packed, |backend, case @ [a, _, off, w], got| {
+                    assert_eq!(got, field(a, off, w, signed), "{backend} s_bfe signed={signed} {case:x?}");
+                });
+            }
+            for (off, w) in [(5u32, 0u32), (3, 7), (24, 10), (5, 32), (4, 48), (0, 127)] {
+                for shader in both(&[sop2(op, 12, 0, 0xFF), w << 16 | off, vop1(0x01, 0, sgpr(12))]) {
+                    run_cases(&shader, &packed, |backend, [a, ..], got| {
+                        assert_eq!(got, field(a, off, w, signed), "{backend} s_bfe literal {off} {w} signed={signed} {a:#x}");
+                    });
+                }
+            }
+        }
+    }
+
+    /// The forms only an NVIDIA host takes: on any other host a program is written as with each
+    /// of them switched off, byte for byte, whatever their switches' defaults are.
+    #[test]
+    fn nvidia_forms_stay_off_on_other_hosts() {
+        let body = [
+            vop1(0x0A, 5, vgpr(1)),                                                          // v_cvt_f16_f32 v5, v1
+            0x35 << 26 | 0x148 << 16 | 6, 261 | 258 << 9 | 259 << 18,                        // v_bfe_u32 v6, v5, v2, v3
+            vop2(0x25, 0, vgpr(5), 6),                                                       // v_add_nc_u32 v0, v5, v6
+        ];
+        let build = |nvidia| {
+            let was = (lower::TEST_HOST_NVIDIA.replace(Some(nvidia)), lower::TEST_HOST_WAVE32.replace(Some(true)));
+            let made = (build_valu_cs(&body).dxil, mesh_emit(&[], 128).dxil);
+            lower::TEST_HOST_NVIDIA.set(was.0);
+            lower::TEST_HOST_WAVE32.set(was.1);
+            made
+        };
+        let (other, nvidia) = (build(false), build(true));
+        assert_ne!(other.0, nvidia.0);
+        assert_ne!(other.1, nvidia.1);
+        let was = (lower::TEST_F16_SHORT.replace(Some(false)), lower::TEST_BFE_NATIVE.replace(Some(false)), lower::TEST_MESH_GROUP.replace(Some(false)));
+        let off = build(true);
+        lower::TEST_F16_SHORT.set(was.0);
+        lower::TEST_BFE_NATIVE.set(was.1);
+        lower::TEST_MESH_GROUP.set(was.2);
+        assert_eq!(off, other);
+    }
+
     /// `HLE_LEGACY_MUL`: unset and unknown values are `data`; `exact` and `plain` as named.
     #[test]
     fn legacy_mul_switch_reads_its_values() {
@@ -1637,6 +1817,16 @@ mod gpu {
     /// `v0` through `s[12:15]`. It exports nothing. Translated as `emit` does, and validated
     /// where `dxil.dll` is. The heap handles it made.
     fn mesh_handles_of(body: &[u32]) -> Vec<(bool, bool)> {
+        mesh_emit(body, 32);
+        assert_eq!(super::super::WIDENED.get(), 0, "a mesh program is not widened");
+        let handles = super::super::shader::HEAP_HANDLES.with(|h| h.take());
+        assert!(!handles.is_empty(), "no heap handle made");
+        handles
+    }
+
+    /// The mesh program of [`mesh_handles_of`] with a console group of `threads`, translated
+    /// as `emit` does and validated where `dxil.dll` is.
+    fn mesh_emit(body: &[u32], threads: u32) -> HostShader {
         let mut words = vec![s_mov_b32(9, 0x80)];
         words.extend_from_slice(&s_load_dwordx4(12, 8));
         // v_mbcnt_lo_u32_b32 v0, -1, 0
@@ -1669,7 +1859,7 @@ mod gpu {
             io: StageIo::Ms(crate::native::MeshIo {
                 outputs: Vec::new(),
                 clip_cntl: 0,
-                threads: 32,
+                threads,
                 max_vertices: 3,
                 max_primitives: 1,
                 topology: 2,
@@ -1686,14 +1876,58 @@ mod gpu {
         super::super::WIDENED.set(0);
         let shader = super::super::emit(&c, &native, &p, &st, &io, &res).expect("emit");
         assert_eq!(shader.stage, HwStage::Ms);
-        assert_eq!(super::super::WIDENED.get(), 0, "a mesh program is not widened");
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
             let mut copy = shader.dxil.clone();
             v.validate(&mut copy).expect("DXIL validation failed");
         }
-        let handles = super::super::shader::HEAP_HANDLES.with(|h| h.take());
-        assert!(!handles.is_empty(), "no heap handle made");
-        handles
+        shader
+    }
+
+    /// The host group a mesh program is declared with (PSV0).
+    fn declared_threads(dxil: &[u8]) -> Option<u32> {
+        let c = crate::dxbc::Container::parse(dxil).expect("container");
+        let psv = c.part(crate::dxbc::FourCC::PSV0).expect("PSV0").data;
+        crate::dxbc::u32_at(psv, 4 + 36).ok()
+    }
+
+    /// Mesh programs in passes (`lower::mesh_group_of`): on an NVIDIA host of 32-lane waves,
+    /// [`mesh_emit`] with a console group of 128 is declared with 32 threads by default, each
+    /// running 4 passes, and validates; `HLE_MESH_GROUP=0` gives the form with 128 threads. A
+    /// console group of 32 keeps its form. On a host of 64-lane waves, and on a host of 32-lane
+    /// waves that is not NVIDIA's, the default is the form of `HLE_MESH_GROUP=0`, byte for byte.
+    #[test]
+    fn a_mesh_group_of_128_runs_in_passes_of_32_host_threads() {
+        let was = (
+            lower::TEST_HOST_WAVE32.replace(Some(true)),
+            lower::TEST_MESH_GROUP.replace(None),
+            lower::TEST_HOST_NVIDIA.replace(Some(true)),
+        );
+        let grouped = mesh_emit(&[], 128).dxil;
+        assert_eq!(declared_threads(&grouped), Some(32));
+        let plain32 = mesh_emit(&[], 32).dxil;
+        lower::TEST_MESH_GROUP.set(Some(false));
+        let off = mesh_emit(&[], 128).dxil;
+        assert_eq!(declared_threads(&off), Some(128));
+        assert_ne!(grouped, off);
+        // a console group of 32: not more threads than the host group
+        assert_eq!(mesh_emit(&[], 32).dxil, plain32);
+        // a host of 64-lane waves: as with the switch off
+        lower::TEST_HOST_WAVE32.set(Some(false));
+        let wide_off = mesh_emit(&[], 128).dxil;
+        lower::TEST_MESH_GROUP.set(None);
+        let wide = mesh_emit(&[], 128).dxil;
+        assert_eq!(wide, wide_off);
+        assert_eq!(declared_threads(&wide), Some(128));
+        // a host of 32-lane waves that is not NVIDIA's: as with the switch off
+        lower::TEST_HOST_WAVE32.set(Some(true));
+        lower::TEST_HOST_NVIDIA.set(Some(false));
+        let other = mesh_emit(&[], 128).dxil;
+        lower::TEST_MESH_GROUP.set(Some(false));
+        assert_eq!(mesh_emit(&[], 128).dxil, other);
+        assert_eq!(declared_threads(&other), Some(128));
+        lower::TEST_HOST_WAVE32.set(was.0);
+        lower::TEST_MESH_GROUP.set(was.1);
+        lower::TEST_HOST_NVIDIA.set(was.2);
     }
 
     /// [`per_lane_skip`] in a mesh program (the descriptor `s[12:15]`, loaded again in the

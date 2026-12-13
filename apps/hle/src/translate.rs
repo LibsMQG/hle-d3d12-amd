@@ -187,6 +187,8 @@ pub fn run(
         s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
     });
     hle_shader::emit::set_host_nvidia(nvidia);
+    // `HLE_HOST_AMD=1`: with the AMD defaults, as the layer sets on such a card.
+    hle_shader::emit::set_host_amd(std::env::var("HLE_HOST_AMD").is_ok_and(|v| v.trim() == "1"));
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

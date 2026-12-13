@@ -3,6 +3,15 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-13 Lighter shaders on NVIDIA cards
+
+- Engine, NVIDIA cards only: the game's geometry programs run in groups of 32 threads instead of 128, the size these cards are quickest at. The picture is the same.
+- Engine, NVIDIA cards only: the translated shaders are shorter. 16-bit number conversions take half the steps, and packed numbers, minimum, maximum and clamp use the card's own operations.
+- Engine, NVIDIA cards only: the ray-traced shadow and light passes tell the card that there are only triangles to test, and the shadow rays read the memory less often.
+- NVIDIA cards only: the first menu after this update translates the shaders again, once.
+- Nothing changes on AMD and Intel cards: their shaders are the same to the last byte, checked on all 25,694 of the game's, and the ones already made are kept. From now on a change for NVIDIA cards alone does not make the other cards translate again.
+- Community work in part; we have no NVIDIA card, so the gain is not measured by us yet. The launcher's Lab turns each off ("Turn a fix off").
+
 ## 2026-12-13 The log pack and the switches in the report
 
 - Launcher: the zip made by "Make the log pack" no longer looks empty in Windows Explorer. The files were in it, but their names began with `./`, which Explorer does not show.

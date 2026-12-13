@@ -183,7 +183,7 @@ fn compile(
         // 1.9, and the DXIL it emits is what every existing replacement uses.
         command.arg(format!("-DHLE_VIEW_HEAP_SIZE={size}u"));
     }
-    if let Some(define) = define {
+    for define in define.into_iter().flat_map(str::split_whitespace) {
         command.arg(format!("-D{define}"));
     }
     let run = command
@@ -210,6 +210,15 @@ fn parallel_jobs() -> usize {
     }
     std::thread::available_parallelism().map_or(2, |n| n.get().min(4))
 }
+
+/// The defines of the build NVIDIA cards run of every replacement with a ray query
+/// (`HLE_NVIDIA_RT=0` picks the common one: hle-gpu shader_replace.rs). The structures hold
+/// triangles alone (hle-gpu rt.rs), so each query says it skips procedural primitives
+/// (`RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES`, 0x200): every flag a declaration names brings it.
+/// By defines, so that the sources, and the builds the other cards run, stay as they are.
+const NVIDIA_RT: &str = "HLE_NVIDIA_RT=1 RAY_FLAG_NONE=0x200 RAY_FLAG_FORCE_OPAQUE=0x201 \
+    RAY_FLAG_FORCE_NON_OPAQUE=0x202 RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH=0x204 \
+    RAY_FLAG_CULL_BACK_FACING_TRIANGLES=0x210 RAY_FLAG_CULL_NON_OPAQUE=0x280";
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
@@ -300,6 +309,8 @@ fn replacements() {
         let uses_layout = source.lines().any(|line| {
             line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
         });
+        let ray_query = source.contains("RayQuery<") || source.contains("trace_shadow_rays.hlsli");
+        let nv = Some(NVIDIA_RT);
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
         // The final picture's pass, also built with the night balance
         // (`HLE_NIGHT_BALANCE=1` picks it: hle-gpu shader_replace.rs).
@@ -324,6 +335,10 @@ fn replacements() {
         .chain(needs_nvidia_od.then(|| (out.join("shadow-tiles-flat"), uses_layout.then_some(1_000_000), "-O3", flat)))
         .chain((needs_nvidia_od && uses_layout).then(|| {
             (out.join("shadow-tiles-flat").join("heap-2097152"), Some(2_097_152), "-O3", flat)
+        }))
+        .chain(ray_query.then(|| (out.join("nvidia-rt"), uses_layout.then_some(1_000_000), "-O3", nv)))
+        .chain((ray_query && uses_layout).then(|| {
+            (out.join("nvidia-rt").join("heap-2097152"), Some(2_097_152), "-O3", nv)
         }))
         .collect();
         for (dir, heap_size, opt_flag, define) in variants {

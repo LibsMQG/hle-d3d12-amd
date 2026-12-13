@@ -3869,7 +3869,10 @@ fn amd_host() -> bool {
 /// bare-key lines apply regardless.
 fn warm_fingerprint() -> String {
     let mut h = blake3::Hasher::new();
+    let nvidia = crate::host::host().is_some() && hle_shader::emit::host_nvidia();
     for source in hle_shader::sources() {
+        // (as the shader cache's key: without the NVIDIA-only code on any other host)
+        let source = hle_shader::host_text::for_host(source, nvidia);
         h.update(&(source.len() as u64).to_le_bytes());
         h.update(source.as_bytes());
     }

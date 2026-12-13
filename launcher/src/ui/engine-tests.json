@@ -309,6 +309,56 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_MESH_GROUP",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: geometry in groups of 32",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The game's geometry programs work in groups of 128 threads, as the console does. NVIDIA cards run them quicker in groups of 32: each thread does four of the console's, one after the other, and the picture is the same.",
+  "look": "the frame rate in the city on an NVIDIA card; missing, torn or flickering geometry.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_F16_SHORT",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: shorter 16-bit number conversions",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The game's shaders turn many numbers into 16-bit ones. This does it in half the steps, with the same result to the last bit.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_BFE_NATIVE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: the card's own bit operations",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. Numbers packed inside others are taken out with one operation of the card's instead of up to a dozen. The same result.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_HOST_FLOAT",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: the card's own minimum and maximum",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The shaders' minimum, maximum and clamp use the card's own operations where they give the console's result.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_NVIDIA_RT",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: lighter ray-traced passes",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The ray-traced shadow and light passes tell the card that there are only triangles to test, and the shadow rays read the memory less often. The picture is the same.",
+  "look": "ray-traced shadows and reflections on an NVIDIA card, and the frame rate.",
+  "cost": "The driver compiles about 70 programs again, once.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_NV_SPLIT_SENDS",
   "values": ["0"],
   "labels": ["Off (as before)"],

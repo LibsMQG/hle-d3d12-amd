@@ -57,8 +57,19 @@ fn build() -> &'static [u8; 32] {
                 "HLE_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
+        // NVIDIA-ONLY BEGIN
+        // The vendor is known once the host device is made, which this does: the text below is
+        // the vendor's (`hle_shader::host_text`).
+        crate::descriptor::host::probe_view_limit();
+        let nvidia = hle_shader::emit::host_nvidia();
+        // NVIDIA-ONLY END
         let mut hash = blake3::Hasher::new();
         for source in hle_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
+            // NVIDIA-ONLY BEGIN
+            // Code only an NVIDIA host runs is no part of the other hosts' key: an edit there
+            // leaves their kept translations as they are.
+            let source = &*hle_shader::host_text::for_host(source, nvidia);
+            // NVIDIA-ONLY END
             // A checkout with CRLF line ends builds the same code; it must get the same
             // key. Sources without '\r' hash exactly as before.
             let source = lf_line_ends(source);
@@ -106,6 +117,19 @@ fn build() -> &'static [u8; 32] {
             }
             hash.update(&[0]);
         }
+        // NVIDIA-ONLY BEGIN
+        if nvidia {
+            hash.update(b"nvidia");
+            for name in hle_shader::NVIDIA_SWITCHES {
+                hash.update(name.as_bytes());
+                hash.update(b"=");
+                if let Some(value) = std::env::var_os(name) {
+                    hash.update(value.as_encoded_bytes());
+                }
+                hash.update(&[0]);
+            }
+        }
+        // NVIDIA-ONLY END
         // And `HLE_NO_LIVE_QUADS` as it comes out on this host, an AMD card's default
         // included (the host device is made by now, as for the fences above): nothing when
         // it takes no program, so the keys of other hosts stay as they were.

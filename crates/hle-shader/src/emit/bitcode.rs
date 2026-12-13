@@ -689,6 +689,29 @@ impl Module {
         self.blocks[block].term
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// The blocks made so far.
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Whether every instruction value the instructions of `block` read is made in `block`
+    /// itself (what an entry block may read: nothing else dominates it).
+    pub fn reads_only_own(&self, block: usize) -> bool {
+        let b = &self.blocks[block];
+        let own: std::collections::HashSet<u32> = b.phis.iter().chain(&b.body).copied().collect();
+        b.body.iter().all(|&i| {
+            let mut ok = true;
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                if let V::Inst(j) = v {
+                    ok &= own.contains(&j);
+                }
+            });
+            ok
+        })
+    }
+
+    // NVIDIA-ONLY END
     pub fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)

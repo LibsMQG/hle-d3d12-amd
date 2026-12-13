@@ -172,6 +172,16 @@ struct File {
     /// The earlier flat build of the cascades' tile shadows (`191ecaed66eea3b1`),
     /// picked by `HLE_SHADOW_TILES_COMPACT=0` ([`shadow_tiles_compact`]).
     flat: Option<Box<File>>,
+    /// The build NVIDIA cards run of a program with a ray query ([`nvidia_rt`]).
+    rt: Option<Box<File>>,
+}
+
+/// Whether programs with a ray query take the build made for NVIDIA cards (folder
+/// `nvidia-rt`): on those cards alone, unless `HLE_NVIDIA_RT=0`.
+fn nvidia_rt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    hle_shader::emit::host_nvidia()
+        && *ON.get_or_init(|| std::env::var("HLE_NVIDIA_RT").map_or(true, |v| v.trim() != "0"))
 }
 
 /// Whether the cascades' tile shadows (`191ecaed66eea3b1`) use the structured
@@ -223,6 +233,10 @@ pub(crate) fn identity() -> [u8; 32] {
     if !shadow_tiles_compact() {
         hash.update(b"shadow-tiles-flat");
     }
+    if nvidia_rt() {
+        hash.update(b"nvidia-rt");
+        hash.update(RT_IDENTITY.get().map_or(&[0u8; 32][..], |id| &id[..]));
+    }
     // The hashes `read` leaves to the translated game shaders.
     let native = std::env::var("HLE_NATIVE_SHADERS").unwrap_or_default();
     let mut native: Vec<&str> = native.split_ascii_whitespace().collect();
@@ -252,13 +266,31 @@ pub(crate) fn identity() -> [u8; 32] {
 /// ([`attach_variants`]), each by its path in the folder and its bytes, in
 /// sorted order; a file that does not read counts by its error's kind.
 fn folder_identity(dir: &Path) -> [u8; 32] {
+    files_identity(dir, &COMMON_FOLDERS)
+}
+
+/// The builds NVIDIA cards run, apart from the others' identity: they change nothing there.
+static RT_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
+const RT_FOLDERS: [&str; 2] = ["nvidia-rt", "nvidia-rt/heap-2097152"];
+const COMMON_FOLDERS: [&str; 8] = [
+    "",
+    "heap-2097152",
+    "nvidia-od",
+    "nvidia-od/heap-2097152",
+    "night-balance",
+    "night-balance/heap-2097152",
+    "shadow-tiles-flat",
+    "shadow-tiles-flat/heap-2097152",
+];
+
+fn files_identity(dir: &Path, folders: &[&str]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     let mut part = |bytes: &[u8]| {
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
     part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152", "night-balance", "night-balance/heap-2097152", "shadow-tiles-flat", "shadow-tiles-flat/heap-2097152"] {
+    for &sub in folders {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
@@ -356,6 +388,7 @@ pub fn open() -> Result<(), String> {
             folder().and_then(|dir| {
                 // Before the files load: an edit while reading changes this, so it fails closed.
                 let _ = READ_IDENTITY.set(folder_identity(&dir));
+                let _ = RT_IDENTITY.set(files_identity(&dir, &RT_FOLDERS));
                 read(&dir).map(compact)
             })
         })
@@ -647,6 +680,16 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             .map(Box::new);
             file.flat = Some(Box::new(flat));
         }
+        if let Some(mut rt) = load_variant(&dir.join("nvidia-rt").join(&fname), file, "nvidia-rt", refused) {
+            rt.wide = load_variant(
+                &dir.join("nvidia-rt").join("heap-2097152").join(&fname),
+                file,
+                "nvidia-rt wide",
+                refused,
+            )
+            .map(Box::new);
+            file.rt = Some(Box::new(rt));
+        }
     }
 }
 
@@ -862,6 +905,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         od: None,
         night: None,
         flat: None,
+        rt: None,
     };
     Ok(((hash, stage), file))
 }
@@ -1171,6 +1215,8 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
                 o3_variant?
             }
         }
+    } else if nvidia_rt() && let Some(rt) = base.rt.as_deref().and_then(|f| pick_heap_variant(hash, stage, f)) {
+        rt
     } else if night_balance() {
         match base.night.as_deref().and_then(|f| pick_heap_variant(hash, stage, f)) {
             Some(night) => {

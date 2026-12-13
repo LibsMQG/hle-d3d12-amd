@@ -1,3 +1,6 @@
+#ifdef HLE_NVIDIA_RT
+#include "trace_shadow_rays_nvidia.hlsli"
+#else
 // trace_shadow_rays.hlsli: the trace of the light shadow passes' CS_TraceShadowRays programs, shared by
 // the replacements of _Full (07c93bfb77fecebb), _Eighth (96ccb14ef981fd85), _Quarter (0e64f14fae060d04),
 // _Half (002e93a6cc2aa355) and FullAdaptive (dbdbf36298727135). Each program runs it twice per trace, on two
@@ -671,3 +674,4 @@ ShadowRaysHit shadow_rays_trace(RaytracingAccelerationStructure scene, float3 or
 {
     return shadow_rays_trace_at(scene, origin, tmin, direction, tmax, p, s0, 0u, 0.0f);
 }
+#endif

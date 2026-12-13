@@ -108,6 +108,11 @@ enum Stop {
     /// ([`Lower::gone`]).
     Ask(Vec<usize>, Vec<usize>, Vec<usize>),
     Fail(ShaderError),
+    // NVIDIA-ONLY BEGIN
+    /// The mesh program does not run in passes ([`mesh_group_of`]): redo it in
+    /// the form with one host thread for each console thread.
+    Ungroup,
+    // NVIDIA-ONLY END
 }
 
 thread_local! {
@@ -169,14 +174,38 @@ fn lower_with_ieee(parts: &Parts, fixed: &Fixed, ieee: &IeeeUses) -> Result<Lowe
     let mut bad = HashMap::new();
     let (mut ask, mut together, mut wavewise) = (HashSet::new(), HashSet::new(), HashSet::new());
     let batched = retry_batched();
+    // NVIDIA-ONLY BEGIN
+    // A mesh program in passes (`mesh_group_of`) first; on any failure, or where the passes
+    // would meet, the form with a host thread for each console thread from scratch.
+    let mut group = mesh_group_of(parts);
+    // NVIDIA-ONLY END
     loop {
         // The kills are counted for the attempt that stands, not for each one tried.
         LIVE_QUADS.set([0; 2]);
         RETRY_BATCH.with(|b| *b.borrow_mut() = batched.then(Vec::new));
-        let r = Lower::new(parts, fixed, ieee, &bad, &ask, &together, &wavewise).run();
+        // NVIDIA-ONLY BEGIN
+        let mut pass = Lower::new(parts, fixed, ieee, &bad, &ask, &together, &wavewise);
+        pass.group = group;
+        let r = pass.run();
+        // NVIDIA-ONLY WAS|        let r = Lower::new(parts, fixed, ieee, &bad, &ask, &together, &wavewise).run();
+        // NVIDIA-ONLY END
         RETRY_BATCH.with(|b| *b.borrow_mut() = None);
+        // NVIDIA-ONLY BEGIN
+        if group.is_some() && matches!(r, Err(Stop::Ungroup | Stop::Fail(_))) {
+            group = None;
+            bad.clear();
+            ask.clear();
+            together.clear();
+            wavewise.clear();
+            take_needs();
+            continue;
+        }
+        // NVIDIA-ONLY END
         match r {
             Ok(l) => return Ok(l),
+            // NVIDIA-ONLY BEGIN
+            Err(Stop::Ungroup) => unreachable!("only with a group"),
+            // NVIDIA-ONLY END
             Err(Stop::RetryMany(found)) => {
                 RESTARTS_SAVED.with(|n| n.set(n.get() + found.len().saturating_sub(1) as u64));
                 let mut new = false;
@@ -677,6 +706,14 @@ struct Lower<'a> {
     console_lanes: bool,
     /// Mesh: the thread index in the group (made in the entry block).
     flat: Option<V>,
+    // NVIDIA-ONLY BEGIN
+    /// Mesh: the console group in a smaller host group, each host thread running the
+    /// program in passes ([`mesh_group_of`]). `flat` is then the console thread of the pass,
+    /// made in the pass loop's header.
+    group: Option<MeshGroup>,
+    /// With `group`: the pass loop, once made ([`Lower::open_passes`]).
+    passes: Option<PassLoop>,
+    // NVIDIA-ONLY END
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
     /// A group barrier before every LDS access (a console wave run as two host waves), but where
@@ -2673,6 +2710,111 @@ pub fn host_nvidia() -> bool {
     HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// NVIDIA-ONLY BEGIN
+// For tests on this thread: the NVIDIA-only forms below as given, whatever the host and the
+// environment say (`None`: as they are, off on a host that is not NVIDIA's).
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_HOST_NVIDIA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_F16_SHORT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_BFE_NATIVE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_MESH_GROUP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`host_nvidia`], for the forms only that host takes.
+fn nvidia_forms() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_HOST_NVIDIA.get() {
+        return on;
+    }
+    host_nvidia()
+}
+
+/// Whether `name` is not set to 0, read once.
+fn unless_zero(on: &std::sync::OnceLock<bool>, name: &str) -> bool {
+    *on.get_or_init(|| std::env::var(name).map_or(true, |v| v.trim() != "0"))
+}
+
+/// Whether f16 narrowings take the short form ([`Lower::f16_bits_short`]): on an NVIDIA host,
+/// unless `HLE_F16_SHORT=0`. Bit for bit the same result: the switch is for bisecting.
+fn f16_short() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_F16_SHORT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_F16_SHORT")
+}
+
+/// Whether bit fields are taken by DXIL's own `Ubfe`/`Ibfe` ([`Lower::bfe_native`]), and the
+/// number of a page without a copy is placed only where one is missing: on an NVIDIA host,
+/// unless `HLE_BFE_NATIVE=0`. The same results.
+fn bfe_native() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_BFE_NATIVE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_BFE_NATIVE")
+}
+
+/// Whether mesh programs may run in passes of a smaller host group ([`mesh_group_of`]): unless
+/// `HLE_MESH_GROUP=0`.
+fn mesh_group_switch() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_MESH_GROUP.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    unless_zero(&ON, "HLE_MESH_GROUP")
+}
+
+/// The host group of a mesh program run in passes ([`mesh_group_of`]).
+const MESH_GROUP_THREADS: u32 = 32;
+
+/// A mesh program run in passes ([`mesh_group_of`]): `n` host threads, each running `passes`
+/// console threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MeshGroup {
+    n: u32,
+    passes: u32,
+}
+
+/// The pass loop of a grouped mesh program: the entry block falls into `header`, whose phi
+/// `k` counts the passes; every end of the program goes to `latch` (made when the body is
+/// done, [`Lower::close_passes`]).
+#[derive(Debug, Clone, Copy)]
+struct PassLoop {
+    header: usize,
+    k: V,
+}
+
+/// Whether a mesh program runs in passes of a smaller host group, and how: a mesh program
+/// whose console group has T threads is declared with a host group of n threads
+/// ([`MESH_GROUP_THREADS`]), and each host thread h runs the program T / n times in a loop,
+/// pass k as console thread h + n k (its vertex, its primitive, its lane and wave numbers), so
+/// the mesh output is the same as with T host threads.
+///
+/// Every host wave of w lanes (w divides n) then holds the w console threads from
+/// n k + w j on, a wave of the console-sized group too, and its quads are the same four threads: so
+/// host-wave operations see the same lanes. That needs the host's widest wave to be 32
+/// ([`host_uses_wave32`]), and it is taken only on NVIDIA's ([`host_nvidia`]), the hosts the
+/// community measured it on; on any other host, and with `HLE_MESH_GROUP=0`, `None`. The passes
+/// cannot share group memory or meet at barriers (one pass of a thread would wait for another
+/// pass of the same thread): programs with LDS are refused here, those that meet, and any whose
+/// grouped lowering fails, after lowering (`Lower::run`), and they keep a host thread for each
+/// console thread.
+fn mesh_group_of(parts: &Parts) -> Option<MeshGroup> {
+    let StageIo::Ms(ms) = &parts.native.io else { return None };
+    let n = MESH_GROUP_THREADS;
+    let nvidia = nvidia_forms();
+    if !mesh_group_switch() || !nvidia || !host_uses_wave32() || ms.lds_bytes > 0 || ms.threads <= n || ms.threads % n != 0 {
+        return None;
+    }
+    Some(MeshGroup { n, passes: ms.threads / n })
+}
+
+// NVIDIA-ONLY END
 /// How `v_mul_legacy_f32` and its kin (`v_mac_legacy_f32`, `v_mad_legacy_f32`) are
 /// written (`HLE_LEGACY_MUL`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2740,7 +2882,10 @@ pub fn host_float_bits() -> u32 {
             } else {
                 s.parse::<u32>().ok().map(|b| b & 0b111)
             }
-        }).unwrap_or(0)
+        // NVIDIA-ONLY BEGIN
+        }).unwrap_or(0b111) // (an NVIDIA host alone: see `resolve_host_float_bits`)
+        // NVIDIA-ONLY WAS|        }).unwrap_or(0)
+        // NVIDIA-ONLY END
     });
     resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -3589,6 +3734,10 @@ impl<'a> Lower<'a> {
             halves,
             wave_base: None,
             flat: None,
+            // NVIDIA-ONLY BEGIN
+            group: None,
+            passes: None,
+            // NVIDIA-ONLY END
             no_barrier,
             half_outputs: &fixed.half_outputs,
             mask_data: match x.native.stage {
@@ -4337,6 +4486,18 @@ impl<'a> Lower<'a> {
         }
         self.cur = self.s.entry;
         self.find_sections();
+        // NVIDIA-ONLY BEGIN
+        // A mesh program in passes (`mesh_group_of`): the pass loop's header before anything
+        // is made of the thread's index (the inputs and the prologue included).
+        if let Some(g) = self.group {
+            // (no mesh state, or the program's first block heads a loop: its iteration counter
+            // would sit in the entry block, before the pass loop)
+            if self.s.mesh.is_none() || self.counters.contains_key(&order[0]) {
+                return Err(Stop::Ungroup);
+            }
+            self.open_passes(g);
+        }
+        // NVIDIA-ONLY END
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self.s.inputs.iter().position(|e| e.kind == 3).expect("declared in `Lower::new`");
@@ -4434,6 +4595,20 @@ impl<'a> Lower<'a> {
         }
         filled?;
         self.settle_left()?;
+        // NVIDIA-ONLY BEGIN
+        if self.passes.is_some() {
+            // (a group barrier: one pass of a thread would wait for another pass of the same
+            // thread; group memory: the passes would share it)
+            if !self.meets.is_empty() || self.s.lds_dwords > 0 {
+                return Err(Stop::Ungroup);
+            }
+            self.close_passes();
+            // (the entry block reads a value of a pass)
+            if !self.s.m.reads_only_own(self.s.entry) {
+                return Err(Stop::Ungroup);
+            }
+        }
+        // NVIDIA-ONLY END
         // A join made after the joins were filled would go out with no edge, which the host's
         // converter faults on: the program is refused instead.
         if !(self.pending_masks.is_empty()
@@ -4569,6 +4744,13 @@ impl<'a> Lower<'a> {
                 // console's other bits (lane counts) are read by no program.
                 let f = self.mesh_thread();
                 let shift = self.s.m.i32(self.wave().trailing_zeros());
+                // NVIDIA-ONLY BEGIN
+                if let Some(p) = self.passes {
+                    let w = self.s.m.bin(p.header, Bin::LShr, f, shift);
+                    let k24 = self.s.m.i32(24);
+                    return Val::I32(self.s.m.bin(p.header, Bin::Shl, w, k24));
+                }
+                // NVIDIA-ONLY END
                 let w = self.s.m.bin(self.s.entry, Bin::LShr, f, shift);
                 let k24 = self.s.m.i32(24);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Shl, w, k24));
@@ -5047,6 +5229,26 @@ impl<'a> Lower<'a> {
         if let Some(g) = guard {
             missing = self.s.m.bin(c, Bin::And, missing, g);
         }
+        // NVIDIA-ONLY BEGIN
+        // The place is worked out only where a page is missing (a division for every access
+        // otherwise, its result dropped).
+        if bfe_native() {
+            let faults = self.s.root_uav_handle(SLOT_FAULTS);
+            let void = self.s.t.void;
+            let mask = self.s.m.i8(1);
+            let at = self.begin_guarded(Some(missing));
+            let f = self.cur;
+            let places = k(self, MEMORY_FAULTS - 1);
+            let place = self.s.m.bin(f, Bin::URem, page, places);
+            let (one, k2) = (k(self, 1), k(self, 2));
+            let place = self.s.m.bin(f, Bin::Add, place, one);
+            let place = self.s.m.bin(f, Bin::Shl, place, k2);
+            let args = [faults, place, iu, page, iu, iu, iu, mask, align];
+            self.s.op(f, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &args);
+            self.end_guarded(at, &[]);
+            return self.memory_copy(lo, copy, start);
+        }
+        // NVIDIA-ONLY END
         let places = k(self, MEMORY_FAULTS - 1);
         let place = self.s.m.bin(c, Bin::URem, page, places);
         let one = k(self, 1);
@@ -5077,6 +5279,19 @@ impl<'a> Lower<'a> {
         (h, byte)
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// The end of [`Self::memory`]: the view of the host copy `copy`, and the byte in it.
+    fn memory_copy(&mut self, lo: V, copy: V, start: V) -> (V, V) {
+        let c = self.cur;
+        let base = self.host_word(RootType::Other(super::shader::USER_MEMORY_BASE), 0, 0);
+        let slot = self.s.m.bin(c, Bin::Add, base, copy);
+        let h = self.s.heap_handle(c, slot, false, true, (11 | 0x1000, 0));
+        let within = self.s.m.i32(Self::MEMORY_PAGE_BYTES - 1);
+        let within = self.s.m.bin(c, Bin::And, lo, within);
+        (h, self.s.m.bin(c, Bin::Add, start, within))
+    }
+
+    // NVIDIA-ONLY END
     /// Accesses a group of one to four aligned dwords. DXIL needs a
     /// constant component mask, so give each possible split its own pair
     /// of RAW operations. Only the crossing path looks up a second page.
@@ -5424,6 +5639,9 @@ impl<'a> Lower<'a> {
             None => {
                 let at = match self.def_block.get(&lo) {
                     // Program inputs (EXEC on entry).
+                    // NVIDIA-ONLY BEGIN
+                    None if self.passes.is_some() => self.start(),
+                    // NVIDIA-ONLY END
                     None => self.s.entry,
                     Some(&b) if b == self.cur_ir => self.cur,
                     Some(&b) => self.tail[b].ok_or("a lane mask written after its use")?,
@@ -5810,6 +6028,11 @@ impl<'a> Lower<'a> {
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+        // NVIDIA-ONLY BEGIN
+        if f16_short() {
+            return self.f16_bits_short(f, rtz);
+        }
+        // NVIDIA-ONLY END
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -5881,6 +6104,100 @@ impl<'a> Lower<'a> {
         self.s.m.bin(c, Bin::Or, r, sign)
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// [`Self::f16_bits`] in about 22 operations, bit for bit the same for every f32 and both
+    /// roundings ([`f16_bits_model`], tested against the integer-shift form for all 2^32 inputs).
+    /// Normal halves round on the bits (the exponent rebased, the dropped 13 bits rounded
+    /// into the kept ones, a carry into the exponent giving the next binade or infinity).
+    /// Denormal halves (|f| below 2^-14) take the f32 adder, which D3D has round to nearest
+    /// even: in `|f| + 0.5` the unit in the last place is 2^-24, the denormal half's step,
+    /// so the sum's low bits are |f| / 2^-24 rounded, up to 0x400 (the least normal half);
+    /// toward zero, `|f| * 2^24` converted to an integer truncates (both exact on f32
+    /// denormals too, flushed or not: they give zero).
+    fn f16_bits_short(&mut self, f: V, rtz: bool) -> V {
+        let c = self.cur;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let (k13, k16) = (k(self, 13), k(self, 16));
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let bias = k(self, 0x3800_0000);
+        let rebased = self.s.m.bin(c, Bin::Sub, a, bias);
+        let normal = if rtz {
+            self.s.m.bin(c, Bin::LShr, rebased, k13)
+        } else {
+            let one = k(self, 1);
+            let lsb = self.s.m.bin(c, Bin::LShr, rebased, k13);
+            let lsb = self.s.m.bin(c, Bin::And, lsb, one);
+            let half = k(self, 0xFFF);
+            let up = self.s.m.bin(c, Bin::Add, rebased, half);
+            let up = self.s.m.bin(c, Bin::Add, up, lsb);
+            self.s.m.bin(c, Bin::LShr, up, k13)
+        };
+        // Past the largest half, infinity included (its rebased bits shift to 0x23C00).
+        let (inf, big) = (k(self, 0x7C00), k(self, if rtz { 0x7BFF } else { 0x7C00 }));
+        let over = self.s.m.cmp(c, pred::IUGE, normal, inf);
+        let normal = self.s.m.select(c, over, big, normal);
+        let infinity = k(self, 0x7F80_0000);
+        let normal = if rtz {
+            // Infinity is exact: infinity toward zero too.
+            let is_inf = self.s.m.cmp(c, pred::EQ, a, infinity);
+            self.s.m.select(c, is_inf, inf, normal)
+        } else {
+            normal
+        };
+        // Denormal halves, by the f32 unit (see above).
+        let af = self.as_float(a);
+        let den = if rtz {
+            let scale = self.s.m.f32(0x4B80_0000); // 2^24
+            let scaled = self.s.m.bin(c, Bin::Mul, af, scale);
+            self.s.m.cast(c, Cast::FpToUi, scaled, self.s.t.i32)
+        } else {
+            let half = self.s.m.f32(0x3F00_0000); // 0.5
+            let sum = self.s.m.bin(c, Bin::Add, af, half);
+            let sum = self.as_int(sum);
+            let base = k(self, 0x3F00_0000);
+            self.s.m.bin(c, Bin::Sub, sum, base)
+        };
+        let min_normal = k(self, 0x3880_0000);
+        let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
+        let r = self.s.m.select(c, small, den, normal);
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let r = self.s.m.select(c, is_nan, nan, r);
+        self.s.m.bin(c, Bin::Or, r, sign)
+    }
+
+    /// [`Self::bfe`] by DXIL's own `Ibfe` (51) or `Ubfe` (52), which take the width and the
+    /// offset modulo 32, as the console's `v_bfe` does. `s_bfe`'s widths go to 127: from 32 on
+    /// they take every bit that is left, which the host's do not, so those shift instead.
+    fn bfe_native(&mut self, a: V, off: V, width: V, signed: bool, wide: bool) -> V {
+        let (c, i32t) = (self.cur, self.s.t.i32);
+        let shift = if signed { Bin::AShr } else { Bin::LShr };
+        let known = self.s.m.int_value(width).map(|w| w as u32);
+        let (k31, k32) = (self.s.m.i32(31), self.s.m.i32(32));
+        if wide && known.is_some_and(|w| w >= 32) {
+            let off = self.s.m.bin(c, Bin::And, off, k31);
+            return self.s.m.bin(c, shift, a, off);
+        }
+        let op = if signed { 51 } else { 52 };
+        let field = self.s.op(c, "tertiary.i32", Attr::ReadNone, i32t, op, &[width, off, a]);
+        if !wide || known.is_some() {
+            return field;
+        }
+        let off = self.s.m.bin(c, Bin::And, off, k31);
+        let all = self.s.m.bin(c, shift, a, off);
+        let full = self.s.m.cmp(c, pred::IUGE, width, k32);
+        self.s.m.select(c, full, all, field)
+    }
+
+    // NVIDIA-ONLY END
     /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
     /// top bit when `signed`; widths from 32 on take every bit. A signed
     /// field that runs past bit 31 extends from bit 31, as the hardware
@@ -6519,6 +6836,9 @@ impl<'a> Lower<'a> {
         }
         let made = self.def_block.get(&scc).copied();
         let at = match made {
+            // NVIDIA-ONLY BEGIN
+            None if self.passes.is_some() => self.start(),
+            // NVIDIA-ONLY END
             None => self.s.entry,
             Some(b) if b == self.cur_ir => self.cur,
             Some(b) => self.tail[b].ok_or("a lane mask written after its use")?,
@@ -7381,6 +7701,58 @@ impl<'a> Lower<'a> {
         f
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// Where a thread's values of the program's start go (made of its index, or read where
+    /// a program input is made): the entry block, or with passes ([`mesh_group_of`]) the
+    /// pass loop's header, which every pass runs first.
+    fn start(&self) -> usize {
+        self.passes.map_or(self.s.entry, |p| p.header)
+    }
+
+    /// A mesh program in passes ([`mesh_group_of`]): the group declared with `g.n` threads,
+    /// and the pass loop opened: the entry block (the counts, the host thread index h, what every
+    /// thread reads alike) falls into a header whose phi k counts the passes, and the thread's
+    /// console index is h + n k there ([`Self::mesh_thread`]). The prologue's culls and the
+    /// program follow in the loop; [`Self::close_passes`] closes it.
+    fn open_passes(&mut self, g: MeshGroup) {
+        let (e, i32t) = (self.s.entry, self.s.t.i32);
+        let host = self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+        let header = self.s.m.new_block();
+        self.s.m.terminate(e, Term::Br(header));
+        let k = self.s.m.phi(header, i32t);
+        let n = self.s.m.i32(g.n);
+        let step = self.s.m.bin(header, Bin::Mul, k, n);
+        let flat = self.s.m.bin(header, Bin::Add, host, step);
+        self.flat = Some(flat);
+        self.passes = Some(PassLoop { header, k });
+        self.s.mesh_group = Some(g.n);
+        self.cur = header;
+    }
+
+    /// Closes the pass loop: every end of the program (its own, and
+    /// those of loops cut at [`LOOP_LIMIT`] or of a wave gone at a left-out branch) ends the
+    /// pass alone, at a latch that starts the next pass while k + 1 < passes, else ends the
+    /// thread.
+    fn close_passes(&mut self) {
+        let (Some(pl), Some(g)) = (self.passes, self.group) else { return };
+        let (latch, exit) = (self.s.m.new_block(), self.s.m.new_block());
+        for b in 0..self.s.m.block_count() {
+            if b != exit && matches!(self.s.m.term(b), Some(Term::Ret)) {
+                self.s.m.terminate(b, Term::Br(latch));
+            }
+        }
+        let one = self.s.m.i32(1);
+        let k1 = self.s.m.bin(latch, Bin::Add, pl.k, one);
+        let end = self.s.m.i32(g.passes);
+        let more = self.s.m.cmp(latch, pred::IULT, k1, end);
+        self.s.m.terminate(latch, Term::CondBr(more, pl.header, exit));
+        self.s.m.terminate(exit, Term::Ret);
+        let zero = self.s.m.i32(0);
+        let entry = self.s.entry;
+        self.s.m.set_phi(pl.k, vec![(zero, entry), (k1, latch)]);
+    }
+
+    // NVIDIA-ONLY END
     /// The console wave size.
     fn wave(&self) -> u32 {
         if self.x.native.wave64 { 64 } else { 32 }
@@ -7392,6 +7764,11 @@ impl<'a> Lower<'a> {
             // waves need not match the console's.
             let f = self.mesh_thread();
             let m = self.s.m.i32(self.wave() - 1);
+            // NVIDIA-ONLY BEGIN
+            if let Some(p) = self.passes {
+                return self.s.m.bin(p.header, Bin::And, f, m);
+            }
+            // NVIDIA-ONLY END
             return self.s.m.bin(self.s.entry, Bin::And, f, m);
         }
         self.s.op(
@@ -7492,6 +7869,9 @@ impl<'a> Lower<'a> {
         } else {
             match self.def_block.get(&v) {
                 // (a program input: there on entry)
+                // NVIDIA-ONLY BEGIN
+                None if self.passes.is_some() => self.start(),
+                // NVIDIA-ONLY END
                 None => self.s.entry,
                 Some(&d) if runs(d) => self.tail[d].unwrap_or(self.cur),
                 Some(_) => self.cur,
@@ -9084,6 +9464,20 @@ impl<'a> Lower<'a> {
                     .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, op, &[a]);
                 (r, None)
             }
+            // NVIDIA-ONLY BEGIN
+            "s_bfe_u32" | "s_bfe_i32" if bfe_native() => {
+                let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+                let w = match self.s.m.int_value(b) {
+                    Some(b) => self.s.m.i32((b as u32 >> 16) & 0x7F),
+                    None => {
+                        let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
+                        let w = self.s.m.bin(c, Bin::LShr, b, k16);
+                        self.s.m.bin(c, Bin::And, w, k127)
+                    }
+                };
+                (self.bfe_native(a, b, w, name == "s_bfe_i32", true), None)
+            }
+            // NVIDIA-ONLY END
             "s_bfe_u32" | "s_bfe_i32" => {
                 // src1: offset in bits 0-4, width in bits 16-22.
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
@@ -13162,6 +13556,12 @@ impl<'a> Lower<'a> {
                 let b = self.s.m.bin(c, op, b, sh);
                 self.s.m.bin(c, Bin::Mul, a, b)
             }
+            // NVIDIA-ONLY BEGIN
+            "v_bfe_u32" | "v_bfe_i32" if bfe_native() => {
+                let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
+                self.bfe_native(a, off, w, name == "v_bfe_i32", false)
+            }
+            // NVIDIA-ONLY END
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let w = m31(self, w);
@@ -18206,3 +18606,160 @@ mod scalar_scc_tests {
         }
     }
 }
+// NVIDIA-ONLY BEGIN
+
+/// [`Lower::f16_bits_short`]'s operations, in the same order, on the CPU (the f32 adder and
+/// multiplier round to nearest even as D3D has the host's do).
+#[cfg(test)]
+pub(crate) fn f16_bits_model(x: u32, rtz: bool) -> u16 {
+    let sign = (x >> 16) & 0x8000;
+    let a = x & 0x7FFF_FFFF;
+    let rebased = a.wrapping_sub(0x3800_0000);
+    let normal = if rtz {
+        rebased >> 13
+    } else {
+        let lsb = (rebased >> 13) & 1;
+        rebased.wrapping_add(0xFFF).wrapping_add(lsb) >> 13
+    };
+    let mut normal = if normal >= 0x7C00 { if rtz { 0x7BFF } else { 0x7C00 } } else { normal };
+    if rtz && a == 0x7F80_0000 {
+        normal = 0x7C00;
+    }
+    let af = f32::from_bits(a);
+    let den = if rtz {
+        (af * f32::from_bits(0x4B80_0000)) as u32
+    } else {
+        (af + 0.5).to_bits().wrapping_sub(0x3F00_0000)
+    };
+    let r = if a < 0x3880_0000 { den } else { normal };
+    let r = if a > 0x7F80_0000 { ((a >> 13) & 0x3FF) | 0x7E00 } else { r };
+    (r | sign) as u16
+}
+
+#[cfg(test)]
+mod f16_bits_tests {
+    use super::f16_bits_model;
+
+    /// The long form (`HLE_F16_SHORT=0`: integer shifts for the denormal halves), on the CPU:
+    /// the short one must give the same bits for every input.
+    fn before(x: u32, rtz: bool) -> u16 {
+        let sign = (x >> 16) & 0x8000;
+        let a = x & 0x7FFF_FFFF;
+        let rebased = a.wrapping_sub(0x3800_0000);
+        let normal = if rtz {
+            rebased >> 13
+        } else {
+            let lsb = (rebased >> 13) & 1;
+            rebased.wrapping_add(0xFFF).wrapping_add(lsb) >> 13
+        };
+        let normal = if normal >= 0x7C00 { if rtz { 0x7BFF } else { 0x7C00 } } else { normal };
+        let normal = if a == 0x7F80_0000 { 0x7C00 } else { normal };
+        let e = a >> 23;
+        let s = 126u32.wrapping_sub(e);
+        let s = if s > 31 { 31 } else { s };
+        let mant = if e == 0 { 0 } else { (a & 0x7F_FFFF) | 0x80_0000 };
+        let q = mant >> s;
+        let den = if rtz {
+            q
+        } else {
+            let s1 = s.wrapping_sub(1);
+            let half = mant.wrapping_shr(s1) & 1;
+            let below = 1u32.wrapping_shl(s1).wrapping_sub(1);
+            let rest = u32::from(mant & below != 0);
+            q + (half & (rest | (q & 1)))
+        };
+        let r = if a < 0x3880_0000 { den } else { normal };
+        let r = if a > 0x7F80_0000 { ((a >> 13) & 0x3FF) | 0x7E00 } else { r };
+        (r | sign) as u16
+    }
+
+    /// IEEE f32 to f16 in f64 arithmetic: to nearest even or toward zero; f32 denormals are
+    /// zero (as the host may flush them; they round to zero either way), a NaN keeps the top
+    /// of its payload, quieted.
+    fn reference(x: u32, rtz: bool) -> u16 {
+        let sign = ((x >> 16) & 0x8000) as u16;
+        let a = x & 0x7FFF_FFFF;
+        if a > 0x7F80_0000 {
+            return sign | 0x7E00 | ((a >> 13) & 0x3FF) as u16;
+        }
+        if a == 0x7F80_0000 {
+            return sign | 0x7C00;
+        }
+        if a < 0x0080_0000 {
+            return sign;
+        }
+        let v = f64::from(f32::from_bits(a));
+        let round = |q: f64| if rtz { q.trunc() } else { q.round_ties_even() };
+        if v < 2f64.powi(-14) {
+            return sign | round(v * 2f64.powi(24)) as u16;
+        }
+        let mut e = (a >> 23) as i32 - 127;
+        let mut q = round(v / 2f64.powi(e - 10));
+        if q >= 2048.0 {
+            e += 1;
+            q = 1024.0;
+        }
+        if e + 15 >= 31 {
+            return sign | if rtz { 0x7BFF } else { 0x7C00 };
+        }
+        sign | (((e + 15) as u16) << 10) | (q as u16 - 1024)
+    }
+
+    fn check(x: u32) {
+        for rtz in [false, true] {
+            let new = f16_bits_model(x, rtz);
+            assert_eq!(new, before(x, rtz), "{x:#010x} rtz={rtz}: as before");
+            assert_eq!(new, reference(x, rtz), "{x:#010x} rtz={rtz}: IEEE");
+        }
+    }
+
+    /// Every f16 value, the halfway points to its neighbours, one f32 ulp either side of
+    /// both, both signs; zeros, f32 denormals, the least normal half, the overflow edge
+    /// (65504, 65519.99, 65520), the largest f32, infinity, NaNs; and a stride over all f32.
+    #[test]
+    fn narrowing_matches_ieee_and_before() {
+        let value = |h: u32| -> f64 {
+            if h < 0x400 {
+                f64::from(h) * 2f64.powi(-24)
+            } else {
+                f64::from(0x400 | (h & 0x3FF)) * 2f64.powi((h >> 10) as i32 - 25)
+            }
+        };
+        for h in 0u32..0x7C00 {
+            let lo = value(h) as f32;
+            let mid = ((value(h) + value(h + 1)) / 2.0) as f32;
+            for b in [lo.to_bits(), mid.to_bits()] {
+                for x in [b.wrapping_sub(1), b, b + 1] {
+                    check(x);
+                    check(x | 0x8000_0000);
+                }
+            }
+        }
+        for x in [
+            0, 1, 0x007F_FFFF, 0x0080_0000, 0x3300_0000, 0x3300_0001, 0x3380_0000, 0x387F_FFFF,
+            0x3880_0000, 0x477F_E000, 0x477F_EFFF, 0x477F_F000, 0x4780_0000, 0x7F7F_FFFF,
+            0x7F80_0000, 0x7F80_0001, 0x7FC0_0000, 0x7FFF_FFFF, 0x7FBF_E000,
+        ] {
+            check(x);
+            check(x | 0x8000_0000);
+        }
+        let mut x = 0u32;
+        loop {
+            check(x);
+            match x.checked_add(65_521) {
+                Some(n) => x = n,
+                None => break,
+            }
+        }
+    }
+
+    /// All 2^32 inputs (run once with `--release -- --ignored`).
+    #[test]
+    #[ignore]
+    fn narrowing_matches_for_every_f32() {
+        for x in 0..=u32::MAX {
+            check(x);
+        }
+    }
+}
+// NVIDIA-ONLY END

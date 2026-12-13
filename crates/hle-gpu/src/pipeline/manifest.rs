@@ -569,7 +569,8 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     }
     hash.update(&hle_shader::emit::shader_opt().to_le_bytes());
     hash.update(&(hle_shader::SWITCHES.len() as u64).to_le_bytes());
-    for name in hle_shader::SWITCHES {
+    let nvidia = if hle_shader::emit::host_nvidia() { hle_shader::NVIDIA_SWITCHES } else { &[] };
+    for name in hle_shader::SWITCHES.iter().chain(nvidia) {
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         match std::env::var_os(name) {

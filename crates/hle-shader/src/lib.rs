@@ -37,6 +37,10 @@ pub enum ShaderError {
     Unsupported { offset: usize, what: &'static str },
 }
 
+// NVIDIA-ONLY BEGIN
+pub mod host_text;
+
+// NVIDIA-ONLY END
 /// Subsystem sources included per-program via [`emit::rules_for`] rather than
 /// hashing them into every shader's global key (`emit/rayquery.rs` and
 /// `emit/sites/plan.rs` for inline ray-query sites, `emit/alike.rs` for
@@ -120,6 +124,9 @@ pub fn aux_sources() -> &'static [&'static str] {
         include_str!("emit/host.rs"),
         include_str!("emit/rect.rs"),
         include_str!("emit/validator.rs"),
+        // NVIDIA-ONLY BEGIN
+        include_str!("host_text.rs"),
+        // NVIDIA-ONLY END
         include_str!("ir/tests.rs"),
     ]
 }
@@ -147,3 +154,13 @@ pub const SWITCHES: &[&str] = &[
     "HLE_SHADER_LOOP_LIMIT",
     "HLE_SHADER_OPT",
 ];
+// NVIDIA-ONLY BEGIN
+
+/// The switches only an NVIDIA host's translations read: part of their key there
+/// (`hle-gpu` `shader_cache`), and of no other host's.
+pub const NVIDIA_SWITCHES: &[&str] = &[
+    "HLE_BFE_NATIVE",
+    "HLE_F16_SHORT",
+    "HLE_MESH_GROUP",
+];
+// NVIDIA-ONLY END
