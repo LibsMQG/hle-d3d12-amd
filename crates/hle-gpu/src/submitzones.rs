@@ -215,9 +215,47 @@ pub(crate) fn report() {
         open as f64 / frames as f64,
         crate::list::translated_by(),
     );
+    crate::host::sendprep::report(frames as f64);
+    present_line(frames as f64);
     texture_line(frames as f64);
     crate::pipeline::blobs_writer_line();
     crate::record_stats::window_line(frames);
+}
+
+/// Parts of frame generation's present timed with the stages ([`stages_on`];
+/// [`present_part`]): the title's thread waiting for its lock, and the swap
+/// chain's Present calls on the title's thread and on the frame pacer's
+/// (`crate::dlssfg`).
+pub(crate) const PRESENT_LOCK: usize = 0;
+pub(crate) const PRESENT_TITLE: usize = 1;
+pub(crate) const PRESENT_PACER: usize = 2;
+const PRESENT_PARTS: usize = 3;
+
+/// Nanoseconds in each part of frame generation's present since the last line.
+static PRESENT_NS: [AtomicU64; PRESENT_PARTS] = [const { AtomicU64::new(0) }; PRESENT_PARTS];
+
+/// With the stages timed: part `part` of frame generation's present took
+/// the time since `since`.
+pub(crate) fn present_part(part: usize, since: Instant) {
+    if part < PRESENT_PARTS && stages_on() {
+        PRESENT_NS[part].fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+/// The line of frame generation's present, where it ran since the last.
+fn present_line(frames: f64) {
+    let ms: [f64; PRESENT_PARTS] =
+        std::array::from_fn(|i| PRESENT_NS[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames.max(1.0));
+    if ms.iter().all(|&m| m == 0.0) {
+        return;
+    }
+    tracing::info!(
+        "frame generation's present (HLE_SUBMIT_STAGES), CPU ms per frame: waiting for its lock {:.2}; the swap \
+         chain's Present on the title's thread {:.2}, on the frame pacer's {:.2}",
+        ms[PRESENT_LOCK],
+        ms[PRESENT_TITLE],
+        ms[PRESENT_PACER]
+    );
 }
 
 /// Parts of the `texture_send` stage timed with the stages ([`stages_on`];

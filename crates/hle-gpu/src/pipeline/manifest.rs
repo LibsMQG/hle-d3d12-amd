@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 26] = [
+const RUNTIME_ONLY: [&str; 30] = [
     "HLE_PRELOAD",
     "HLE_KEEP_GRAPHICS_PIPELINES",
     "HLE_KEEP_DRAWN_PIPELINES",
@@ -83,6 +83,11 @@ const RUNTIME_ONLY: [&str; 26] = [
     "HLE_RT_COUNTS_ON_CARD",
     // Which processors the driver's background compiles run on (`nvcompiler`).
     "HLE_NV_COMPILER_CORES",
+    // NVIDIA cards' parts (`nvidia`): how submissions and presents are made.
+    "HLE_NV_SPLIT_SENDS",
+    "HLE_NV_QUEUE_TURNS",
+    "HLE_NV_FG_HAND_OFF",
+    "HLE_NV_FG_EVEN_STEPS",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
 const DIAGNOSTIC_ONLY: [&str; 6] = [
@@ -790,6 +795,10 @@ mod tests {
             ("HLE_PIECES_BY_SIZE", "0"),
             ("HLE_RT_COUNTS_ON_CARD", "0"),
             ("HLE_NV_COMPILER_CORES", "0"),
+            ("HLE_NV_SPLIT_SENDS", "0"),
+            ("HLE_NV_QUEUE_TURNS", "0"),
+            ("HLE_NV_FG_HAND_OFF", "1"),
+            ("HLE_NV_FG_EVEN_STEPS", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));

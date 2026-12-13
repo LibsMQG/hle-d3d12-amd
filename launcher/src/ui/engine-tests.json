@@ -23,6 +23,17 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_NV_FG_HAND_OFF",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "NVIDIA: frame generation presents on its own thread",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. With frame generation on, the game's thread prepares its picture and goes on to the next frame at once; frame generation's own thread shows it. The graphics card is not left without work while the game waits on the screen. The game may run up to a frame further ahead of what is shown: a little more delay on the controls.",
+  "look": "with frame generation on, an NVIDIA card: the frame rate, how smooth it looks, and how the controls feel.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
   "key": "HLE_AMD_GLASS_PREPASS",
   "values": ["1"],
   "labels": ["On"],
@@ -294,6 +305,36 @@
   "label": "NVIDIA: the driver's shader compiles kept aside",
   "about": "NVIDIA cards only; no effect on AMD and Intel cards. After a start the graphics driver compiles the shaders again in the background for many minutes. In play that work now keeps to a few processor threads and leaves the others to the game: on a PC with 6 cores it took 4 of 12 threads. While shaders are prepared at the menu it has them all, as before. One thread only leaves the game more still, and the driver takes longer to finish.",
   "look": "the frame rate and the hitches in the first 10 minutes of play, on an NVIDIA card.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_NV_SPLIT_SENDS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: large submissions sent in two groups",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. A large batch of the game's work goes to the graphics card in two groups: the card starts on the first while the second is prepared. It helps where the processor is the slower part.",
+  "look": "the frame rate in the city on an NVIDIA card, above all with a processor of 6 cores or fewer.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_NV_QUEUE_TURNS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: one call at a time on the graphics queue",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. With frame generation on, two threads send work to the graphics card's queue. On NVIDIA driver 621.47 other players had the game close after 10 to 35 minutes there. Now each call waits for the one before it; the present is asked not to wait meanwhile, so the game is not held up.",
+  "look": "with frame generation on, an NVIDIA card: the game closing on its own after a long play, and the frame rate.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_NV_FG_EVEN_STEPS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: frame generation keeps even steps when the card is behind",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. With frame generation on and the graphics card a frame or more behind, the generated picture and the game's own are shown at even steps from the game's frame, so the game's picture does not land in the same screen refresh as the next one.",
+  "look": "with frame generation on, an NVIDIA card: small regular hitches in motion, about two a second.",
   "cost": "",
   "group": "Turn a fix off"
 },

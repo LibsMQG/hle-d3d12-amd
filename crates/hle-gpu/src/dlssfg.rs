@@ -1302,6 +1302,79 @@ struct Presenting {
     /// Every picture [`Self::show`] presents, from the title's present (the first generated
     /// one, and the title's own when generation fails) and from [`pacer`] (the rest).
     meter: ShownMeter,
+    /// A picture the title's thread put into the swap chain's buffer and
+    /// left for [`pacer`] to present ([`Owed`]).
+    owed: Owed,
+}
+
+/// A present the title's thread owes (community work; NVIDIA cards only,
+/// `crate::nvidia` `Part::FgHandOff`): it records a picture's copy into the
+/// swap chain's current buffer and sends it, and leaves the swap chain's
+/// Present, which blocks while the swap chain holds its most frames, to
+/// [`pacer`]. The title's thread goes on to its next frame's work at once,
+/// and the card is not left without work while that thread would wait on
+/// the swap chain.
+#[derive(Clone, Copy, PartialEq)]
+enum Owed {
+    /// Nothing owed.
+    None,
+    /// A picture is in the swap chain's current buffer, not yet presented:
+    /// whoever holds the lock may present it (in order, before any other
+    /// picture goes into a buffer). `meter`: what [`ShownMeter`] counts once
+    /// it is presented; `reflex`: the Reflex frame whose present ends with
+    /// it (0 for none).
+    Recorded { meter: Option<Shown>, reflex: u64 },
+    /// [`pacer`] presents it, with the lock let go: nothing else goes into
+    /// a buffer until it has ([`settled`]).
+    Presenting,
+}
+
+/// Whether the title's thread leaves its present to [`pacer`] ([`Owed`]).
+fn hand_off() -> bool {
+    crate::nvidia::on(crate::nvidia::Part::FgHandOff)
+}
+
+/// Told when an owed present ([`Owed`]) is done.
+static OWED: Condvar = Condvar::new();
+
+/// The lock of [`PRESENTING`] once nothing is owed ([`Owed`]): an owed
+/// picture not yet taken by [`pacer`] is presented here, on the caller's
+/// thread, and one the pacer presents is waited for.
+fn settled(mut presenting: MutexGuard<'static, Option<Presenting>>) -> MutexGuard<'static, Option<Presenting>> {
+    loop {
+        match presenting.as_ref().map(|p| p.owed) {
+            Some(Owed::Recorded { .. }) => {
+                if let Some(p) = presenting.as_mut() {
+                    p.pay();
+                }
+            }
+            Some(Owed::Presenting) => {
+                presenting = OWED.wait(presenting).unwrap_or_else(|e| e.into_inner());
+            }
+            _ => return presenting,
+        }
+    }
+}
+
+thread_local! {
+    /// Whether this thread is [`pacer`]'s.
+    static PACING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Presents our picture in `swap_chain`'s current buffer, in the graphics
+/// queue's turn (`crate::host::turns`; the same call as before on a card
+/// other than NVIDIA's).
+fn present_to(swap_chain: &IDXGISwapChain3) {
+    let _zone = hle_tracy::zone!("frame generation: swap chain Present");
+    let called = Instant::now();
+    crate::host::presented(crate::host::turns::present(swap_chain));
+    let part = if PACING.with(std::cell::Cell::get) {
+        crate::submitzones::PRESENT_PACER
+    } else {
+        crate::submitzones::PRESENT_TITLE
+    };
+    crate::submitzones::present_part(part, called);
+    PRESENTED.fetch_add(1, Relaxed);
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1340,6 +1413,7 @@ impl Presenting {
             failures: 0,
             anchor: None,
             meter: ShownMeter::new(),
+            owed: Owed::None,
         })
     }
 
@@ -1437,8 +1511,16 @@ impl Presenting {
     }
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
-    /// list of ours, with the planes over it, then presented.
-    fn show(&mut self, host: &Host, shown: Shown) {
+    /// list of ours, with the planes over it, then presented: by [`pacer`]
+    /// if `may_hand` and the title's thread shows it with the part on
+    /// ([`Owed`]), here otherwise.
+    fn show(&mut self, host: &Host, shown: Shown, may_hand: bool) {
+        // A picture owed and not yet taken by the pacer goes first, in
+        // order: the buffer this one goes into is the one after it. (The
+        // pacer presents what it owes with the lock let go, and the lock's
+        // holders here have waited for that: [`settled`].)
+        debug_assert!(self.owed != Owed::Presenting);
+        self.pay();
         let Some(pictures) = self.pictures.clone() else { return };
         let source = match shown {
             Shown::Kept => &pictures.kept,
@@ -1495,20 +1577,35 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present();
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.
-            if !(shown == Shown::Generated(0) && pace_from_made()) {
-                self.meter.shown(shown, 0, Instant::now());
+            let meter = (!(shown == Shown::Generated(0) && pace_from_made())).then_some(shown);
+            if may_hand && !PACING.with(std::cell::Cell::get) && hand_off() {
+                self.owed = Owed::Recorded { meter, reflex: crate::reflex::hand_present() };
+                WAITING.notify_one();
+            } else {
+                self.present();
+                if let Some(shown) = meter {
+                    self.meter.shown(shown, 0, Instant::now());
+                }
             }
         }
     }
 
     fn present(&self) {
-        let _zone = hle_tracy::zone!("frame generation: swap chain Present");
-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
-        PRESENTED.fetch_add(1, Relaxed);
+        present_to(&self.swap_chain);
+    }
+
+    /// Presents the picture owed, if one is ([`Owed::Recorded`]), here.
+    fn pay(&mut self) {
+        if let Owed::Recorded { meter, reflex } = self.owed {
+            self.owed = Owed::None;
+            self.present();
+            crate::reflex::handed_presented(reflex);
+            if let Some(shown) = meter {
+                self.meter.shown(shown, 0, Instant::now());
+            }
+        }
     }
 
     /// The title's next frame is here: of what still waits, the generated
@@ -1523,7 +1620,9 @@ impl Presenting {
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
-                    self.show(host, Shown::Kept);
+                    // Presented here: the caller may present a frame of
+                    // its own next, as it is.
+                    self.show(host, Shown::Kept, false);
                 }
             }
         }
@@ -2082,7 +2181,11 @@ pub(crate) fn present(
         // Off, and nothing of ours is left.
         return false;
     }
-    let mut presenting = held(&PRESENTING);
+    let locking = Instant::now();
+    // Nothing owed from the last frame first ([`Owed`]): the pacer has
+    // presented it by now unless the swap chain holds it back.
+    let mut presenting = settled(held(&PRESENTING));
+    crate::submitzones::present_part(crate::submitzones::PRESENT_LOCK, locking);
     let _zone = hle_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
     if each == 0 {
@@ -2378,7 +2481,7 @@ pub(crate) fn present(
         // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
-        p.show(host, Shown::Kept);
+        p.show(host, Shown::Kept, true);
         return true;
     }
     p.failures = 0;
@@ -2389,7 +2492,7 @@ pub(crate) fn present(
     crate::host::frames_generated();
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
-    p.show(host, Shown::Generated(0));
+    p.show(host, Shown::Generated(0), true);
     // The steps start when the card has made that picture (`pacer`).
     p.anchor = pace_from_made().then_some((p.sent, now));
     let step = p.interval / (each + 1);
@@ -2405,7 +2508,7 @@ pub(crate) fn present(
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and no list of ours that names a buffer still runs.
 pub(crate) fn before_resize() {
-    let mut presenting = held(&PRESENTING);
+    let mut presenting = settled(held(&PRESENTING));
     let Some(p) = presenting.as_mut() else { return };
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
@@ -2438,6 +2541,22 @@ fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
     let slot = interval / (each.max(1) + 1);
     let margin = Duration::from_millis(1).min(slot / 4);
     slot.saturating_sub(margin)
+}
+
+/// With even steps (community work; NVIDIA cards only, `crate::nvidia`
+/// `Part::FgEvenSteps`): how far [`pacer`] moves the pictures that wait once
+/// the first generated one is made (`made`) `took` after the title's
+/// present, at `step` between shown pictures, or once it has waited `took`
+/// for it (not `made`).
+///
+/// Made within half a step, the card's queue is shallow: the pictures move
+/// by the time it took, so each follows the one before by a whole step.
+/// Past half a step, made or not, the queue is deep (the card the slower
+/// part): moved by that much, the title's own picture would be presented
+/// next to the next frame's first one, the two in one refresh. They keep
+/// their even steps from the title's present then.
+fn made_shift(took: Duration, made: bool, step: Duration) -> Duration {
+    if made && took < step / 2 { took } else { Duration::ZERO }
 }
 
 /// What frame generation showed ([`Presenting::show`]), for a line every 5 s (release builds
@@ -2608,12 +2727,36 @@ fn shown_meter_tells_uneven_pacing_from_even() {
     assert_eq!(percentile(&mut v, 1.0), 5.0);
 }
 
-/// The thread that shows the pictures that wait, each at its time.
+/// The thread that shows the pictures that wait, each at its time, and
+/// presents what the title's thread owes ([`Owed`]) with the lock let go.
 fn pacer() {
+    PACING.with(|p| p.set(true));
     crate::host::frame_thread();
     let Some(host) = crate::host::host() else { return };
     let mut presenting = held(&PRESENTING);
     loop {
+        // What the title's thread owes first: presented with the lock let
+        // go, so that thread can make its next frame's pictures meanwhile;
+        // no picture goes into a buffer until it is done ([`settled`]).
+        if let Some(p) = presenting.as_mut()
+            && let Owed::Recorded { meter, reflex } = p.owed
+        {
+            p.owed = Owed::Presenting;
+            let swap_chain = p.swap_chain.clone();
+            drop(presenting);
+            present_to(&swap_chain);
+            let at = Instant::now();
+            crate::reflex::handed_presented(reflex);
+            presenting = held(&PRESENTING);
+            if let Some(p) = presenting.as_mut() {
+                p.owed = Owed::None;
+                if let Some(shown) = meter {
+                    p.meter.shown(shown, 0, at);
+                }
+            }
+            OWED.notify_all();
+            continue;
+        }
         if let Some(p) = presenting.as_mut() {
             p.land();
         }
@@ -2632,10 +2775,14 @@ fn pacer() {
             let took = since.elapsed();
             let each = (p.waiting.len() as u32).max(generated_each()).max(1);
             let most = anchor_wait_cap(p.interval, each);
-            if made || took >= most {
+            let step = p.interval / (each + 1);
+            // With even steps (NVIDIA only, [`made_shift`]) the wait ends at
+            // half a step too.
+            let even = crate::nvidia::on(crate::nvidia::Part::FgEvenSteps);
+            if made || took >= most || (even && took >= step / 2) {
                 p.anchor = None;
                 p.meter.anchored(made, since, took);
-                let shift = took.min(most);
+                let shift = if even { made_shift(took, made, step) } else { took }.min(most);
                 for (at, _) in p.waiting.iter_mut() {
                     *at += shift;
                 }
@@ -2661,7 +2808,7 @@ fn pacer() {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
                         let _zone = hle_tracy::zone!("frame generation: show a waiting picture");
                         p.meter.skipped += skipped;
-                        p.show(host, shown);
+                        p.show(host, shown, false);
                     }
                     presenting
                 }
@@ -2903,7 +3050,33 @@ impl ForStreamline {
 
 #[cfg(test)]
 mod pacing_tests {
-    use super::{Duration, anchor_wait_cap, clamp_step};
+    use super::{Duration, anchor_wait_cap, clamp_step, made_shift};
+
+    #[test]
+    fn made_shift_keeps_the_title_picture_half_a_step_from_the_next_frame() {
+        let ms = Duration::from_millis;
+        // Shallow queue: moved by the time the first generated picture took.
+        assert_eq!(made_shift(ms(3), true, ms(16)), ms(3));
+        assert_eq!(made_shift(ms(7), true, ms(16)), ms(7));
+        // Deep queue (made late, or still not made): even steps from the present.
+        assert_eq!(made_shift(ms(8), true, ms(16)), Duration::ZERO);
+        assert_eq!(made_shift(ms(15), true, ms(16)), Duration::ZERO);
+        assert_eq!(made_shift(ms(8), false, ms(16)), Duration::ZERO);
+        // Whatever it took, at 2x-4x and 15-60 fps, the title's picture
+        // (queued at `step * each`) stays at least half a step ahead of the
+        // next present, so the two never share a refresh.
+        for interval in [16_667u64, 33_333, 66_667].map(Duration::from_micros) {
+            for each in 1..=3u32 {
+                let step = interval / (each + 1);
+                for took in (0..=interval.as_micros() as u64).step_by(250).map(Duration::from_micros) {
+                    for made in [false, true] {
+                        let kept = step * each + made_shift(took, made, step);
+                        assert!(kept + step / 2 <= interval, "each={each} interval={interval:?} took={took:?}: kept={kept:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn clamp_step_bounds_low_fps_and_spikes() {

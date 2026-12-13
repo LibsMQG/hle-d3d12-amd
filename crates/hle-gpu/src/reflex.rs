@@ -487,9 +487,36 @@ pub(crate) fn presenting() -> u64 {
     if ACTIVE.load(Relaxed) { PRESENTING.load(Relaxed) } else { 0 }
 }
 
-/// The present [`present_begin`] opened has been made.
+/// The frame whose present frame generation's pacer makes (NVIDIA only,
+/// `crate::dlssfg` `Owed`): its end is marked by [`handed_presented`], once
+/// the swap chain's Present is made, not by [`present_end`].
+static HANDED: AtomicU64 = AtomicU64::new(0);
+
+/// The title's present ([`present_begin`]) is left to frame generation's
+/// pacer: its frame, for [`handed_presented`] (0: none, nothing to mark).
+pub(crate) fn hand_present() -> u64 {
+    let frame = PRESENTING.load(Relaxed);
+    if frame == 0 || api().is_none() {
+        return 0;
+    }
+    HANDED.store(frame, Relaxed);
+    frame
+}
+
+/// The present handed off for `frame` ([`hand_present`]) has been made.
+pub(crate) fn handed_presented(frame: u64) {
+    if frame != 0
+        && let Some(api) = api()
+    {
+        mark(api, frame, Kind::PresentEnd);
+    }
+}
+
+/// The present [`present_begin`] opened has been made (if it was not
+/// handed off: [`hand_present`]).
 pub(crate) fn present_end(frame: u64) {
     if frame != 0
+        && HANDED.load(Relaxed) != frame
         && let Some(api) = api()
     {
         mark(api, frame, Kind::PresentEnd);

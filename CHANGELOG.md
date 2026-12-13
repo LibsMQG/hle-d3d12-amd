@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-13 Frame generation on NVIDIA cards
+
+- Engine, NVIDIA cards only: with frame generation on, the game's thread and frame generation's no longer call the graphics queue at the same time. On NVIDIA driver 621.47 other players had the game close there after 10 to 35 minutes. The present is asked not to wait meanwhile, so the game is not held up.
+- Engine, NVIDIA cards only: with frame generation on and the graphics card a frame or more behind, the pictures keep even steps, so the game's own picture no longer lands in the same screen refresh as the next one.
+- Engine, NVIDIA cards only: a large batch of the game's work goes to the card in two groups, so the card starts sooner where the processor is the slower part.
+- To try, off by default: frame generation shows the game's picture from its own thread, and the game goes on to its next frame at once. A little more delay on the controls.
+- Nothing changes on AMD and Intel cards. Community work; we have no NVIDIA card, so none of this is measured by us yet. The launcher's Lab turns each off ("Turn a fix off") or on ("Try something new": **NVIDIA: frame generation presents on its own thread**).
+
 ## 2026-12-13 Less in the game's way on NVIDIA cards
 
 - Engine, NVIDIA cards only: after a start the graphics driver compiles the shaders again in the background for many minutes, and on a tester's PC with an RTX 3060 and 6 cores that took 4 of the 12 processor threads while the game ran. In play those compiles now keep to a few threads (2 of 12) and leave the others, and most of the processor's cache, to the game. While shaders are prepared at the menu they have every thread, as before.

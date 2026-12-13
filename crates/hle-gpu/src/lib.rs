@@ -25,6 +25,7 @@ mod askwhy;
 mod texheap;
 mod workers;
 mod nvcompiler;
+mod nvidia;
 mod barriers;
 mod byteviews;
 mod pix;
