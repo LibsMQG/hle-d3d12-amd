@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-13 Shaders that wait less on the memory, on NVIDIA cards
+
+- Engine, NVIDIA cards only: most of a shader's numbers are read in one step instead of three (list, place, number). On other players' RTX 40 and 50 cards this took 0.7 to 1.7 ms off a frame.
+- Engine, NVIDIA cards only: 16-bit numbers are read once instead of twice where once is enough, and some tests of a number take a few steps instead of twenty.
+- NVIDIA cards only: the first menu after this update translates the shaders again, once.
+- Nothing changes on AMD and Intel cards: their shaders are the same to the last byte, and the ones already made are kept.
+- Community work in part; we have no NVIDIA card, so the gain is not measured by us yet. The launcher's Lab turns each off ("Turn a fix off").
+
 ## 2026-12-13 Updates with another copy's engine running
 
 - Launcher: an update is no longer refused because an hle.exe of another folder runs. Only this copy's own one, which holds the files an update replaces, has to be closed first. Start still allows one game at a time.

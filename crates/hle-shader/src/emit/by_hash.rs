@@ -453,7 +453,11 @@ fn rule_for_host(h: u64, nvidia: bool) -> Option<Rule> {
 pub const NO_RULES: [u8; 32] = [0; 32];
 
 fn scoped_digest(cell: &'static std::sync::OnceLock<[u8; 32]>, text: &'static str) -> &'static [u8; 32] {
-    cell.get_or_init(|| *blake3::hash(text.as_bytes()).as_bytes())
+    // NVIDIA-ONLY BEGIN
+    // The host's own text of it, as the key's other sources (`crate::host_text`).
+    cell.get_or_init(|| *blake3::hash(crate::host_text::for_host(text, super::host_nvidia()).as_bytes()).as_bytes())
+    // NVIDIA-ONLY WAS|    cell.get_or_init(|| *blake3::hash(text.as_bytes()).as_bytes())
+    // NVIDIA-ONLY END
 }
 
 fn scoped_rayquery_digest() -> &'static [u8; 32] {

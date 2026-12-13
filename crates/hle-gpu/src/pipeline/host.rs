@@ -395,6 +395,9 @@ pub(crate) struct Stage {
     pub(crate) heap_structures: bool,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
+    /// It runs the translation that reads every table constant view through the
+    /// lists (`Shader::lists_translated`): its pipeline's root SRVs of them passed 64 dwords.
+    pub(crate) lists: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
 }
@@ -419,6 +422,9 @@ pub(crate) struct Plan {
     /// The tables whose user-data dword the stage reads or whose entries it
     /// names, by root parameter in order.
     pub(crate) tables: Vec<TablePlan>,
+    /// The table constant views it reads through root SRVs of their own
+    /// (`direct_constants`): their entries are in no list of `tables`.
+    pub(crate) direct: Vec<hle_shader::emit::DirectConstant>,
 }
 
 /// One table of a [`Plan`].
@@ -468,7 +474,12 @@ impl Plan {
                 .find(|u| u.root == RootType::Other(sites::USER_RTAS + k as u32))
                 .map(|u| (u.slot, u.dword));
         }
-        let table_used: Vec<_> = t.used.iter().filter(|u| u.root == RootType::Table).copied().collect();
+        // (A constant view read through a root SRV of its own is no list's.)
+        let direct = |u: &hle_shader::UsedResource| {
+            u.kind == hle_shader::ResourceType::Cbv
+                && host.direct_constants.iter().any(|d| (d.table_param, d.entry) == (u.slot, u.table_offset_dwords / 8))
+        };
+        let table_used: Vec<_> = t.used.iter().filter(|u| u.root == RootType::Table && !direct(u)).copied().collect();
         let mut slots: Vec<u8> = host
             .user_data
             .iter()
@@ -536,6 +547,7 @@ impl Plan {
             structure_user,
             table_used,
             tables,
+            direct: host.direct_constants.clone(),
         }
     }
 
@@ -547,8 +559,7 @@ impl Plan {
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
-        if self.quad { self.shader.quad_translated() } else { self.shader.translated() }
-            .expect("host pipelines are made from translated shaders")
+        translation(&self.shader, self.quad, self.lists).expect("host pipelines are made from translated shaders")
     }
 }
 
@@ -689,11 +700,8 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
-            if quad { s.quad_translated() } else { s.translated() }
-        }
         for &(s, _, quad) in &stages {
-            translation(s, quad)?;
+            translation(s, quad, false)?;
         }
         let host = host()?;
         // The adapter does not change for the process: ask DXGI once, not
@@ -701,124 +709,18 @@ impl HostPipeline {
         static IS_AMD: OnceLock<bool> = OnceLock::new();
         let is_amd = *IS_AMD.get_or_init(|| host.is_amd());
 
-        // The root signature the translated shaders' bindings define.
-        let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
-        // The ranges table parameters point at, alive until the root
-        // signature is made.
-        let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
+        let (params, _ranges, bound) = bindings(&stages, is_amd)?;
+        // The translation each stage runs.
+        let picked: Vec<&Translated> = stages
+            .iter()
+            .zip(&bound)
+            .map(|(&(s, _, quad), b)| translation(s, quad, b.lists))
+            .collect::<Option<_>>()?;
         let mut samplers = Vec::new();
-        let mut bound = Vec::new();
         // Where the driver keeps the static samplers (`super::samplers`).
         let mut places = Vec::new();
-        // On AMD, place every stage's user-data root constants ahead of all
-        // root views so hot per-draw constants stay in the first user-data
-        // SGPRs instead of spilling behind another stage's descriptors.
-        let user_data = if constants_first(is_amd) {
-            let wanted = stages
-                .iter()
-                .map(|&(shader, visibility, quad)| Some((translation(shader, quad)?.host.user_data_dwords(), visibility)))
-                .collect::<Option<Vec<_>>>()?;
-            hoist_user_data(&mut params, &wanted)
-        } else {
-            vec![None; stages.len()]
-        };
-        for (k, &(shader, visibility, quad)) in stages.iter().enumerate() {
-            let translated = translation(shader, quad)?;
+        for (translated, &(_, visibility, _)) in picked.iter().zip(&stages) {
             let t = &translated.host;
-            let mut stage = Stage {
-                shader: shader.clone(),
-                user_data: user_data[k],
-                root_cbvs: Vec::new(),
-                root_srvs: Vec::new(),
-                root_uavs: Vec::new(),
-                walks_listed: !t.root_srvs.iter().any(|&s| hle_shader::emit::sites::is_rtas_slot(s))
-                    && u64::from_str_radix(&shader.hash, 16).is_ok_and(hle_shader::emit::sites::listed),
-                heap_structures: crate::shader_replace::heap_structures(&shader.hash),
-                quad,
-                plan: Plan::of(translated),
-            };
-            let dwords = t.user_data_dwords();
-            if dwords > 0 && stage.user_data.is_none() {
-                stage.user_data = Some((params.len() as u32, dwords));
-                params.push(user_data_param(dwords, visibility));
-            }
-            for (slots, kind, out) in [
-                (
-                    &t.root_cbvs,
-                    D3D12_ROOT_PARAMETER_TYPE_CBV,
-                    &mut stage.root_cbvs,
-                ),
-                (
-                    &t.root_srvs,
-                    D3D12_ROOT_PARAMETER_TYPE_SRV,
-                    &mut stage.root_srvs,
-                ),
-                (
-                    &t.root_uavs,
-                    D3D12_ROOT_PARAMETER_TYPE_UAV,
-                    &mut stage.root_uavs,
-                ),
-            ] {
-                for &slot in slots {
-                    let uav = kind == D3D12_ROOT_PARAMETER_TYPE_UAV;
-                    // A one-view table: the title's root UAVs, a view of
-                    // the buffer's host copy whose size bounds the shader's
-                    // writes, and our table lists (`SLOT_TABLES`), which the
-                    // view of the scratch chunk bounds. Everything else is a
-                    // root descriptor: the title's root SRVs and constant
-                    // views, at their bytes in the host copy
-                    // (`crate::draw`), and ours (the tables of strides and
-                    // of raw view shifts, the directory of title memory by
-                    // address and its fault notes, ray tracing's).
-                    let tabled = if uav {
-                        !(slot == hle_shader::emit::SLOT_FAULTS
-                            || slot == hle_shader::emit::sites::SLOT_RT_COUNTS
-                            || crate::rt::is_positions_slot(slot))
-                    } else {
-                        kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == hle_shader::emit::SLOT_TABLES
-                    };
-                    if tabled {
-                        ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
-                            RangeType: if uav {
-                                D3D12_DESCRIPTOR_RANGE_TYPE_UAV
-                            } else {
-                                D3D12_DESCRIPTOR_RANGE_TYPE_SRV
-                            },
-                            NumDescriptors: 1,
-                            BaseShaderRegister: u32::from(slot),
-                            RegisterSpace: ROOT_CBV_SPACE,
-                            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
-                                | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-                            OffsetInDescriptorsFromTableStart: 0,
-                        }));
-                        let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last()?;
-                        out.push((slot, params.len() as u32));
-                        params.push(D3D12_ROOT_PARAMETER1 {
-                            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-                            Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
-                                    NumDescriptorRanges: 1,
-                                    pDescriptorRanges: range,
-                                },
-                            },
-                            ShaderVisibility: visibility,
-                        });
-                        continue;
-                    }
-                    out.push((slot, params.len() as u32));
-                    params.push(D3D12_ROOT_PARAMETER1 {
-                        ParameterType: kind,
-                        Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
-                                ShaderRegister: u32::from(slot),
-                                RegisterSpace: ROOT_CBV_SPACE,
-                                Flags: root_descriptor_flags(kind, slot),
-                            },
-                        },
-                        ShaderVisibility: visibility,
-                    });
-                }
-            }
             places.extend(super::samplers::places(&host.device, &t.static_samplers));
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
@@ -837,7 +739,15 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
-            bound.push(stage);
+        }
+        // (Each stage keeps its root SRVs of table constant views within its share,
+        // `hle_shader::emit::DirectConstant`; past 64 `bindings` read them through the lists,
+        // so only stages that passed 64 before they had them still pass.)
+        let dwords = root_dwords(&params);
+        if dwords > 64 {
+            let direct = bound.iter().map(|s| s.plan.direct.len()).sum::<usize>();
+            tracing::warn!(dwords, direct, ?shaders, "host root signature: refused, its stages' bindings pass 64 dwords");
+            return None;
         }
         if is_amd {
             note_root_cost(&params);
@@ -858,7 +768,7 @@ impl HostPipeline {
         // Only names the cached blobs from here on.
         root_blob.extend(places);
         let code = |i: usize| {
-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
+            picked.get(i).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| D3D12_SHADER_BYTECODE {
                     pShaderBytecode: t.host.dxil.as_ptr().cast(),
@@ -868,7 +778,7 @@ impl HostPipeline {
         };
         // The same code as bytes for the pipeline's name on disk, borrowed
         // (a stage's DXIL runs to hundreds of kilobytes).
-        let dxil = |i: usize| code_slice(stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)));
+        let dxil = |i: usize| code_slice(picked.get(i).copied());
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // SAFETY: a borrowed pointer the description never releases.
@@ -982,8 +892,8 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
-            let vs = &stages[0].0.translated()?.host.dxil;
+            let ps = picked.get(1);
+            let vs = &picked[0].host.dxil;
             match hle_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
@@ -1539,6 +1449,181 @@ pub(crate) fn denied_stages(visible: &[D3D12_SHADER_VISIBILITY]) -> D3D12_ROOT_S
     deny
 }
 
+
+/// A stage's translation: its program's quad mask variant, the one that reads
+/// every table constant view through the lists, or its own.
+fn translation(s: &Shader, quad: bool, lists: bool) -> Option<&Translated> {
+    if quad {
+        s.quad_translated()
+    } else if lists {
+        s.lists_translated()
+    } else {
+        s.translated()
+    }
+}
+
+/// The root parameters of `stages`' bindings, the ranges their tables point at
+/// (alive until the root signature is made) and the stages bound. Past 64 dwords
+/// the stages with root SRVs of table constant views read those through the
+/// lists instead, as before they had them: a pipeline that fit then still fits.
+fn bindings(
+    stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
+    is_amd: bool,
+) -> Option<(Vec<D3D12_ROOT_PARAMETER1>, Vec<Box<D3D12_DESCRIPTOR_RANGE1>>, Vec<Stage>)> {
+    let made = bindings_as(stages, &vec![false; stages.len()], is_amd)?;
+    let promoted: Vec<bool> = made.2.iter().map(|s| !s.plan.direct.is_empty()).collect();
+    if root_dwords(&made.0) <= 64 || !promoted.contains(&true) {
+        return Some(made);
+    }
+    // How often a pipeline gives up its stages' root SRVs of table constant views (the
+    // number that says whether a cheaper overflow than the lists is worth having).
+    static FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let direct: usize = made.2.iter().map(|s| s.plan.direct.len()).sum();
+    tracing::debug!(dwords = root_dwords(&made.0), direct, pipelines = n, "host root signature: past 64 dwords, constant views read through the lists");
+    bindings_as(stages, &promoted, is_amd).or(Some(made))
+}
+
+/// [`bindings`] with the stages `lists` names reading through the lists.
+fn bindings_as(
+    stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
+    lists: &[bool],
+    is_amd: bool,
+) -> Option<(Vec<D3D12_ROOT_PARAMETER1>, Vec<Box<D3D12_DESCRIPTOR_RANGE1>>, Vec<Stage>)> {
+    // The root signature the translated shaders' bindings define.
+    let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
+    let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
+    let mut bound = Vec::new();
+    // On AMD, place every stage's user-data root constants ahead of all
+    // root views so hot per-draw constants stay in the first user-data
+    // SGPRs instead of spilling behind another stage's descriptors.
+    let user_data = if constants_first(is_amd) {
+        let wanted = stages
+            .iter()
+            .zip(lists)
+            .map(|(&(shader, visibility, quad), &lists)| Some((translation(shader, quad, lists)?.host.user_data_dwords(), visibility)))
+            .collect::<Option<Vec<_>>>()?;
+        hoist_user_data(&mut params, &wanted)
+    } else {
+        vec![None; stages.len()]
+    };
+    for ((&(shader, visibility, quad), &lists), user_data) in stages.iter().zip(lists).zip(user_data) {
+        let translated = translation(shader, quad, lists)?;
+        let t = &translated.host;
+        let mut stage = Stage {
+            shader: shader.clone(),
+            user_data,
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            walks_listed: !t.root_srvs.iter().any(|&s| hle_shader::emit::sites::is_rtas_slot(s))
+                && u64::from_str_radix(&shader.hash, 16).is_ok_and(hle_shader::emit::sites::listed),
+            heap_structures: crate::shader_replace::heap_structures(&shader.hash),
+            quad,
+            lists,
+            plan: Plan::of(translated),
+        };
+        let dwords = t.user_data_dwords();
+        if dwords > 0 && stage.user_data.is_none() {
+            stage.user_data = Some((params.len() as u32, dwords));
+            params.push(user_data_param(dwords, visibility));
+        }
+        for (slots, kind, out) in [
+            (
+                &t.root_cbvs,
+                D3D12_ROOT_PARAMETER_TYPE_CBV,
+                &mut stage.root_cbvs,
+            ),
+            (
+                &t.root_srvs,
+                D3D12_ROOT_PARAMETER_TYPE_SRV,
+                &mut stage.root_srvs,
+            ),
+            (
+                &t.root_uavs,
+                D3D12_ROOT_PARAMETER_TYPE_UAV,
+                &mut stage.root_uavs,
+            ),
+        ] {
+            for &slot in slots {
+                let uav = kind == D3D12_ROOT_PARAMETER_TYPE_UAV;
+                // A one-view table: the title's root UAVs, a view of
+                // the buffer's host copy whose size bounds the shader's
+                // writes, and our table lists (`SLOT_TABLES`), which the
+                // view of the scratch chunk bounds. Everything else is a
+                // root descriptor: the title's root SRVs and constant
+                // views, at their bytes in the host copy
+                // (`crate::draw`), and ours (the tables of strides and
+                // of raw view shifts, the directory of title memory by
+                // address and its fault notes, ray tracing's).
+                let tabled = if uav {
+                    !(slot == hle_shader::emit::SLOT_FAULTS
+                        || slot == hle_shader::emit::sites::SLOT_RT_COUNTS
+                        || crate::rt::is_positions_slot(slot))
+                } else {
+                    kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == hle_shader::emit::SLOT_TABLES
+                };
+                if tabled {
+                    ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+                        RangeType: if uav {
+                            D3D12_DESCRIPTOR_RANGE_TYPE_UAV
+                        } else {
+                            D3D12_DESCRIPTOR_RANGE_TYPE_SRV
+                        },
+                        NumDescriptors: 1,
+                        BaseShaderRegister: u32::from(slot),
+                        RegisterSpace: ROOT_CBV_SPACE,
+                        Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                            | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                        OffsetInDescriptorsFromTableStart: 0,
+                    }));
+                    let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last()?;
+                    out.push((slot, params.len() as u32));
+                    params.push(D3D12_ROOT_PARAMETER1 {
+                        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
+                                NumDescriptorRanges: 1,
+                                pDescriptorRanges: range,
+                            },
+                        },
+                        ShaderVisibility: visibility,
+                    });
+                    continue;
+                }
+                out.push((slot, params.len() as u32));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: kind,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(slot),
+                            RegisterSpace: ROOT_CBV_SPACE,
+                            Flags: root_descriptor_flags(kind, slot),
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+            }
+        }
+        bound.push(stage);
+    }
+    Some((params, ranges, bound))
+}
+
+/// The dwords `params` take of a root signature (D3D12 allows 64): a table
+/// one, a root view two, root constants their count.
+fn root_dwords(params: &[D3D12_ROOT_PARAMETER1]) -> u32 {
+    params
+        .iter()
+        .map(|p| match p.ParameterType {
+            D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => 1,
+            // SAFETY: the member of the union a parameter of that type has.
+            D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => unsafe { p.Anonymous.Constants.Num32BitValues },
+            _ => 2,
+        })
+        .sum()
+}
+
 fn root_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
@@ -1796,5 +1881,200 @@ mod quad_mask_tests {
     fn the_default_state_does_not_take_the_quad_mask() {
         // Topology undefined and no depth format: not prewarmed.
         assert!(!GraphicsState::default().takes_quad_mask());
+    }
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+    use hle_shader::emit::{DirectConstant, SLOT_DIRECT_BASE, SLOT_TABLES};
+    use hle_shader::{ResourceType, UsedResource};
+
+    #[test]
+    fn root_dwords_count_constants_tables_and_root_views() {
+        let param = |kind, values| D3D12_ROOT_PARAMETER1 {
+            ParameterType: kind,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: values },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        };
+        let params = [
+            param(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, 8),
+            param(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, 0),
+            param(D3D12_ROOT_PARAMETER_TYPE_SRV, 0),
+            param(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
+            param(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
+        ];
+        assert_eq!(root_dwords(&params), 8 + 1 + 2 + 2 + 2);
+    }
+
+    /// A stage's plan keeps its root SRVs of table constant views, and names
+    /// their entries in no table's list: a table read only so has none.
+    #[test]
+    fn a_plan_lists_no_entry_read_through_a_root_srv_of_its_own() {
+        let used = |slot, dwords, kind| UsedResource {
+            kind,
+            root: hle_shader::RootType::Table,
+            table_offset_dwords: dwords,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data: slot,
+            slot,
+        };
+        let mut host = hle_shader::emit::host::stub_ps();
+        let d = DirectConstant { root_slot: SLOT_DIRECT_BASE, table_param: 1, entry: 2, end: 48 };
+        host.root_srvs = vec![SLOT_TABLES, SLOT_DIRECT_BASE];
+        host.direct_constants = vec![d];
+        let t = Translated {
+            host,
+            used: vec![used(1, 0, ResourceType::Srv), used(1, 16, ResourceType::Cbv), used(2, 16, ResourceType::Cbv)],
+            stores: false,
+            stores_by_address: false,
+            stores_images: false,
+            threads: None,
+            replaced: false,
+        };
+        let plan = Plan::of(&t);
+        assert_eq!(plan.direct, [d]);
+        assert!(plan.lists);
+        assert_eq!(plan.tables.iter().map(|t| t.slot).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(plan.tables[0].named, [Some(ResourceType::Srv)]);
+        assert_eq!(plan.tables[1].named, [None, None, Some(ResourceType::Cbv)]);
+        // Read through its root SRV alone: no table to list.
+        let mut t = t;
+        t.used.retain(|u| u.slot == 1 && u.kind == ResourceType::Cbv);
+        t.host.root_srvs = vec![SLOT_DIRECT_BASE];
+        let plan = Plan::of(&t);
+        assert!(!plan.lists && plan.tables.is_empty() && plan.table_used.is_empty());
+        assert_eq!(plan.direct, [d]);
+    }
+
+    /// A stage of 40 dwords beside one whose root SRVs of table constant views
+    /// take 30 passes 64: that one reads them through the lists instead, as
+    /// before they had root SRVs, and the pipeline fits. One that fits keeps them.
+    #[test]
+    fn stages_past_64_dwords_read_their_constant_views_through_the_lists() {
+        let translated = |host| {
+            let cell = OnceLock::new();
+            let _ = cell.set(Some(Translated {
+                host,
+                used: Vec::new(),
+                stores: false,
+                stores_by_address: false,
+                stores_images: false,
+                threads: None,
+                replaced: false,
+            }));
+            cell
+        };
+        let shader = |stage, host, lists| {
+            Arc::new(Shader {
+                stage,
+                hash: stage.to_owned(),
+                container: Arc::from([]),
+                translated: translated(host),
+                quad: OnceLock::new(),
+                lists: translated(lists),
+            })
+        };
+        let user_data = |dwords: u32| {
+            let mut s = hle_shader::emit::host::stub_ps();
+            s.user_data = vec![hle_shader::emit::UserData {
+                index: dwords - 1,
+                slot: 0,
+                root: hle_shader::RootType::Constants,
+                dword: dwords - 1,
+            }];
+            s
+        };
+        let mut promoted = hle_shader::emit::host::stub_ps();
+        promoted.root_srvs = (0..15).map(|k| SLOT_DIRECT_BASE + k).collect();
+        promoted.direct_constants = (0..15)
+            .map(|k| DirectConstant { root_slot: SLOT_DIRECT_BASE + k, table_param: 0, entry: u32::from(k), end: 16 })
+            .collect();
+        let mut lists = hle_shader::emit::host::stub_ps();
+        lists.root_srvs = vec![SLOT_TABLES];
+        let ps = shader("pixel", promoted, lists);
+
+        let vs = shader("vertex", user_data(40), hle_shader::emit::host::stub_ps());
+        let (params, _ranges, bound) =
+            bindings(&[(&vs, D3D12_SHADER_VISIBILITY_VERTEX, false), (&ps, D3D12_SHADER_VISIBILITY_PIXEL, false)], false).expect("translated");
+        assert_eq!(root_dwords(&params), 40 + 1);
+        assert_eq!(bound.iter().map(|s| s.lists).collect::<Vec<_>>(), [false, true]);
+        assert!(bound[1].plan.direct.is_empty() && bound[1].translated().host.root_srvs == [SLOT_TABLES]);
+
+        let vs = shader("vertex", user_data(32), hle_shader::emit::host::stub_ps());
+        let (params, _ranges, bound) =
+            bindings(&[(&vs, D3D12_SHADER_VISIBILITY_VERTEX, false), (&ps, D3D12_SHADER_VISIBILITY_PIXEL, false)], false).expect("translated");
+        assert_eq!(root_dwords(&params), 32 + 30);
+        assert!(!bound[1].lists && bound[1].plan.direct.len() == 15);
+    }
+
+    /// A stage as `bindings` takes it, translated as `host` (no lists variant).
+    fn stage_of(host: hle_shader::emit::HostShader) -> Arc<Shader> {
+        let cell = OnceLock::new();
+        let _ = cell.set(Some(Translated {
+            host,
+            used: Vec::new(),
+            stores: false,
+            stores_by_address: false,
+            stores_images: false,
+            threads: None,
+            replaced: false,
+        }));
+        Arc::new(Shader {
+            stage: "stage",
+            hash: "stage".to_owned(),
+            container: Arc::from([]),
+            translated: cell,
+            quad: OnceLock::new(),
+            lists: OnceLock::new(),
+        })
+    }
+
+    /// The host lays out no stage in more dwords than the translator's bound
+    /// (`hle_shader::emit::root_dwords_bound`), and any two graphics stages within the
+    /// translator's budget fit one root signature with no fallback to the lists: the
+    /// translator's rule and budget are pinned to the host's layout and its 64 dwords.
+    #[test]
+    fn stages_within_the_translators_budget_fit_together() {
+        use hle_shader::emit::{DIRECT_BUDGET_GRAPHICS, MAX_DIRECT_SLOTS, ROOT_DWORDS, SLOT_FAULTS, UserData};
+        let mut stages = Vec::new();
+        for user in (0..=DIRECT_BUDGET_GRAPHICS).step_by(4) {
+            for direct in 0..=MAX_DIRECT_SLOTS {
+                for lists in [false, true] {
+                    for uavs in [&[][..], &[SLOT_FAULTS], &[1], &[1, SLOT_FAULTS]] {
+                        let mut s = hle_shader::emit::host::stub_ps();
+                        if user > 0 {
+                            s.user_data =
+                                vec![UserData { index: user - 1, slot: 0, root: hle_shader::RootType::Constants, dword: user - 1 }];
+                        }
+                        s.root_srvs = lists.then_some(SLOT_TABLES).into_iter().chain((0..direct).map(|k| SLOT_DIRECT_BASE + k)).collect();
+                        s.direct_constants = (0..direct)
+                            .map(|k| DirectConstant { root_slot: SLOT_DIRECT_BASE + k, table_param: 0, entry: u32::from(k), end: 16 })
+                            .collect();
+                        s.root_uavs = uavs.to_vec();
+                        if s.root_dwords_bound() <= DIRECT_BUDGET_GRAPHICS {
+                            stages.push((s.root_dwords_bound(), stage_of(s)));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(stages.len() > 100, "{} stages", stages.len());
+        for (bound, s) in &stages {
+            let (params, _, _) = bindings_as(&[(s, D3D12_SHADER_VISIBILITY_PIXEL, false)], &[false], false).expect("translated");
+            assert!(root_dwords(&params) <= *bound, "host {} > bound {bound}", root_dwords(&params));
+        }
+        for (_, a) in &stages {
+            for (_, b) in &stages {
+                let pair = [(a, D3D12_SHADER_VISIBILITY_VERTEX, false), (b, D3D12_SHADER_VISIBILITY_PIXEL, false)];
+                let (params, _, bound) = bindings(&pair, false).expect("translated");
+                assert!(root_dwords(&params) <= ROOT_DWORDS, "{} dwords", root_dwords(&params));
+                assert!(bound.iter().all(|s| !s.lists), "fell back to the lists within the budget");
+            }
+        }
     }
 }

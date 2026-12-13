@@ -4364,6 +4364,8 @@ pub(crate) struct HostList {
     /// Moved wherever `Deferred::refreshed` is emptied while the list
     /// records: with [`HostList::id`], [`HostList::refresh_key`].
     refresh_epoch: std::sync::atomic::AtomicU64,
+    /// [`HostList::writes_on_card`]s since the list was made.
+    card_writes: std::sync::atomic::AtomicU64,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The title's occlusion queries recorded into it (`crate::query`).
@@ -8890,6 +8892,7 @@ impl Host {
                 card_closed: Mutex::default(),
                 id: std::sync::atomic::AtomicU64::new(fresh_id()),
                 refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+                card_writes: std::sync::atomic::AtomicU64::new(0),
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
@@ -13876,13 +13879,46 @@ impl HostList {
         address: u64,
         len: u64,
     ) -> Option<(ID3D12Resource, u64)> {
+        self.card_constants_in(shadow, address, len, len)
+    }
+
+    /// [`Self::card_constants`] of `len` bytes followed by zeros up to `end`: what a
+    /// root SRV of a table's constant view that reads past the view's raw view in a
+    /// list reads (`crate::draw`'s `direct_plan`). `end - len` is at most 64 KiB, the
+    /// buffer of zeros ([`crate::shadow::zeros_buffer`]).
+    pub(crate) fn card_constants_padded(
+        &self,
+        shadow: &crate::shadow::Shadow,
+        address: u64,
+        len: u64,
+        end: u64,
+    ) -> Option<u64> {
+        let (buffer, at) = self.card_constants_in(shadow, address, len, end)?;
+        // SAFETY: a live buffer.
+        Some(unsafe { buffer.GetGPUVirtualAddress() } + at)
+    }
+
+    /// [`Self::card_constants_at`], with zeros after the `len` bytes up to `end`.
+    fn card_constants_in(
+        &self,
+        shadow: &crate::shadow::Shadow,
+        address: u64,
+        len: u64,
+        end: u64,
+    ) -> Option<(ID3D12Resource, u64)> {
         const SIZE: u64 = 1 << 20;
         let host = host()?;
         let offset = shadow.offset_in(address)?;
         if len == 0 || shadow.left(address) < len {
             return None;
         }
-        let room = len.next_multiple_of(256);
+        let zeros = end.saturating_sub(len);
+        let zero_buffer = if zeros > 0 {
+            Some(crate::shadow::zeros_buffer().filter(|z| unsafe { z.GetDesc().Width } >= zeros)?)
+        } else {
+            None
+        };
+        let room = len.max(end).next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
             let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
@@ -13892,6 +13928,8 @@ impl HostList {
         let (buffer, used, readable) = c.as_mut()?;
         let buffer: &ID3D12Resource = buffer;
         if *used + room > SIZE {
+            static FULL: std::sync::Once = std::sync::Once::new();
+            FULL.call_once(|| tracing::warn!("list constants on the card: a list's buffer for them is full, they are read from title memory"));
             return None;
         }
         let at = *used;
@@ -13913,6 +13951,10 @@ impl HostList {
                 ..Default::default()
             }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+            // Past the view's bytes, zeros (as its raw view in a list read there).
+            if let Some(z) = &zero_buffer {
+                self.list.CopyBufferRegion(buffer, at + len, z, 0, zeros);
+            }
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
@@ -14458,6 +14500,19 @@ impl HostList {
     /// the list asked for is in `refreshed`.
     pub(crate) fn refresh_key(&self) -> (u64, u64) {
         (self.id(), self.refresh_epoch.load(Ordering::Relaxed))
+    }
+
+    /// A command that may write buffers on the card is recorded (a draw or dispatch whose shaders
+    /// store, a copy of the title's): a copy on the card made before it
+    /// ([`Self::card_constants_at`]) may not hold what memory holds after it.
+    pub(crate) fn writes_on_card(&self) {
+        self.card_writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many [`Self::writes_on_card`] so far: while it and [`Self::refresh_key`] stay, a copy on
+    /// the card holds what a read in place would.
+    pub(crate) fn card_writes(&self) -> u64 {
+        self.card_writes.load(Ordering::Relaxed)
     }
 
     /// Diagnostics (the repeat check): whether the list asked a refresh of
@@ -21089,6 +21144,7 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+            card_writes: std::sync::atomic::AtomicU64::new(0),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),

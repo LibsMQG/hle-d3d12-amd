@@ -339,6 +339,26 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_DIRECT_CONSTANTS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: the shaders' settings read directly",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. A shader looks up most of its numbers in three steps: a list, the place it names, the number. This gives it the place at once, so it waits less on the memory. The picture is the same.",
+  "look": "the frame rate in the city on an NVIDIA card; wrong colours, black or flickering objects.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_SHORT_FORMS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: fewer steps for small numbers",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. 16-bit numbers are read from the memory once instead of twice where they cannot lie across two places, and some tests of a number take a few steps instead of twenty. The same results.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_HOST_FLOAT",
   "values": ["0"],
   "labels": ["Off (as before)"],

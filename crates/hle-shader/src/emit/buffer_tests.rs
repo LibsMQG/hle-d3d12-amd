@@ -206,7 +206,7 @@ mod gpu {
         extra_uav: Option<u32>,
         check: impl FnOnce(&lower::Lowered),
     ) -> HostShader {
-        build_cs_full(body, heap, [1, 1, 1], false, false, extra_uav, check)
+        build_cs_full(body, heap, [1, 1, 1], false, false, extra_uav.map(|d| (d, ResourceType::Uav)), check)
     }
 
     fn build_cs_full(
@@ -215,7 +215,7 @@ mod gpu {
         threads: [u32; 3],
         wave64: bool,
         emitted: bool,
-        extra_uav: Option<u32>,
+        extra: Option<(u32, ResourceType)>,
         check: impl FnOnce(&lower::Lowered),
     ) -> HostShader {
         let mut words = vec![s_mov_b32(5, 0x80)];
@@ -264,8 +264,8 @@ mod gpu {
             }),
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
-        if let Some(table_offset_dwords) = extra_uav {
-            native.used.push(UsedResource { table_offset_dwords, ..native.used[0] });
+        if let Some((table_offset_dwords, kind)) = extra {
+            native.used.push(UsedResource { table_offset_dwords, kind, ..native.used[0] });
         }
         if heap {
             native.layout.push(RootParam {
@@ -322,6 +322,7 @@ mod gpu {
             lds_meetings: l.lds_meetings,
             constant_reads: l.constant_reads,
             slot_views: l.slot_views,
+            direct_constants: l.direct_constants,
         };
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
             let mut copy = shader.dxil.clone();
@@ -463,6 +464,34 @@ mod gpu {
     /// read zeros (the table's descriptor is the raw view at heap slot 0),
     /// but the table of strides, which holds `typed`'s.
     fn run(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>) -> Result<Vec<u32>, String> {
+        run_bound(host, shader, cases, typed, &Bound::default())
+    }
+
+    /// What [`run_bound`] binds besides [`run`]'s zeros: the table's list (t252) as
+    /// these dwords, a raw view in the view heap (slot, bytes, the view's size in bytes),
+    /// and root SRVs at these slots on these bytes.
+    #[derive(Default)]
+    struct Bound {
+        list: Vec<u32>,
+        raw: Option<(usize, Vec<u8>, u32)>,
+        root_srvs: Vec<(u8, Vec<u8>)>,
+    }
+
+    /// An upload buffer holding `bytes` (at least 256).
+    fn uploaded(device: &ID3D12Device, bytes: &[u8]) -> Result<ID3D12Resource, String> {
+        let b = buffer(device, (bytes.len() as u64).max(256), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        let mut p = std::ptr::null_mut();
+        // SAFETY: a mapped upload buffer at least `bytes.len()` long.
+        unsafe {
+            b.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast::<u8>(), bytes.len());
+            b.Unmap(0, None);
+        }
+        Ok(b)
+    }
+
+    /// [`run`] with `bound`'s list, heap view and root SRVs.
+    fn run_bound(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>, bound: &Bound) -> Result<Vec<u32>, String> {
         let (root, pso) = host.compute_pipeline(shader)?;
         let device = &host.device;
         let n = cases.len() as u64;
@@ -509,6 +538,20 @@ mod gpu {
             for k in 1..16 {
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + k * step };
                 device.CreateUnorderedAccessView(&target, None, Some(&uav), at);
+            }
+            let mut kept = Vec::new();
+            if let Some((slot, bytes, size)) = &bound.raw {
+                let b = uploaded(device, bytes)?;
+                let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV { FirstElement: 0, NumElements: size / 4, Flags: D3D12_BUFFER_SRV_FLAG_RAW, ..Default::default() },
+                    },
+                };
+                device.CreateShaderResourceView(&b, Some(&view), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + slot * step });
+                kept.push(b);
             }
             let strides = buffer(device, 1 << 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
             let mut p = std::ptr::null_mut();
@@ -572,6 +615,17 @@ mod gpu {
                     0 => list.SetComputeRootConstantBufferView(param, zero_va),
                     1 if slot == super::super::SLOT_STRIDES => {
                         list.SetComputeRootShaderResourceView(param, strides.GetGPUVirtualAddress())
+                    }
+                    1 if slot == super::super::SLOT_TABLES && !bound.list.is_empty() => {
+                        let words: Vec<u8> = bound.list.iter().flat_map(|w| w.to_le_bytes()).collect();
+                        let b = uploaded(device, &words)?;
+                        list.SetComputeRootShaderResourceView(param, b.GetGPUVirtualAddress());
+                        kept.push(b);
+                    }
+                    1 if let Some((_, bytes)) = bound.root_srvs.iter().find(|r| r.0 == slot) => {
+                        let b = uploaded(device, bytes)?;
+                        list.SetComputeRootShaderResourceView(param, b.GetGPUVirtualAddress());
+                        kept.push(b);
                     }
                     1 => list.SetComputeRootShaderResourceView(param, zero_va),
                     _ => {
@@ -1948,6 +2002,364 @@ mod gpu {
     fn a_descriptor_loaded_once_in_a_mesh_program_is_uniform() {
         let handles = mesh_handles_of(&[]);
         assert!(all_uniform(&handles), "{handles:?}");
+    }
+
+    mod ushort_mod4_tests {
+        use super::*;
+        use crate::emit::{HostShader, host};
+
+        const fn vop2(op: u32, vdst: u8, src0: u16, vsrc1: u8) -> u32 {
+            ((op & 0x3F) << 25) | ((vdst as u32) << 17) | ((vsrc1 as u32) << 9) | (src0 as u32 & 0x1FF)
+        }
+
+        fn run_both_backends(sh: &HostShader, cases: &[[u32; 4]]) -> Vec<(&'static str, Vec<u32>)> {
+            let _one = host::GPU_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for (warp, label) in [(false, "hardware"), (true, "warp")] {
+                if let Ok(host) = device(warp) {
+                    let res = run(&host, sh, cases, None)
+                        .unwrap_or_else(|e| panic!("{label} dispatch failed: {e}"));
+                    out.push((label, res));
+                }
+            }
+            assert!(!out.is_empty(), "neither hardware nor WARP D3D12 device available");
+            out
+        }
+
+        /// `v_cmp_class_f32` with each of the 1,024 fixed masks, and a 24-bit product, in their
+        /// short forms (`lower::short_forms`): the console's result on the card, for a value of
+        /// every class and either side of each class's bounds.
+        #[test]
+        fn fixed_class_masks_and_24_bit_operands_match_on_gpu() {
+            lower::TEST_SHORT_FORMS.set(Some(true));
+            let mut cases = Vec::new();
+            for magnitude in
+                [0u32, 1, 0x40_0000, 0x7F_FFFF, 0x80_0000, 0x3F80_0000, 0x7F7F_FFFF, 0x7F80_0000, 0x7F80_0001, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF]
+            {
+                cases.extend([[magnitude, 0, 0, 0], [magnitude | 1 << 31, 0, 0, 0]]);
+            }
+            // The class of `x`: signalling NaN 0, quiet NaN 1, -inf 2 ... +inf 9.
+            let class = |x: u32| {
+                let (e, m) = (x >> 23 & 0xFF, x & 0x7F_FFFF);
+                if e == 0xFF && m != 0 {
+                    return u32::from(x & 0x40_0000 != 0);
+                }
+                let positive = match (e, m) {
+                    (0xFF, _) => 9,
+                    (0, 0) => 6,
+                    (0, _) => 7,
+                    _ => 8,
+                };
+                if x >> 31 != 0 { 11 - positive } else { positive }
+            };
+            for first in (0..1024u32).step_by(32) {
+                // v0: bit k, whether v1 is of mask `first + k`.
+                let mut body = vec![vop1(0x001, 7, 128)];
+                for k in 0..32u32 {
+                    body.extend_from_slice(&[vop1(0x001, 5, 0xFF), first + k]);
+                    // v_cmp_class_f32 vcc, v1, v5; v6 = 1 << k; v6 = vcc ? v6 : 0; v7 |= v6
+                    body.push(0x3E << 25 | 0x88 << 17 | 5 << 9 | u32::from(vgpr(1)));
+                    body.extend_from_slice(&[vop1(0x001, 6, 0xFF), 1 << k]);
+                    body.push(vop2(0x01, 6, 128, 6));
+                    body.push(vop2(0x1c, 7, vgpr(7), 6));
+                }
+                body.push(vop1(0x001, 0, vgpr(7)));
+                let sh = build_valu_cs(&body);
+                for (backend, res) in run_both_backends(&sh, &cases) {
+                    for (case, got) in cases.iter().zip(res) {
+                        let want = (0..32).fold(0, |w, k| w | ((first + k) >> class(case[0]) & 1) << k);
+                        assert_eq!(got, want, "{backend}: masks from {first:#x}, value {:#010x}", case[0]);
+                    }
+                }
+            }
+            // v_mul_u32_u24 v0, v1, v2
+            let sh = build_valu_cs(&[vop2(0x0B, 0, vgpr(1), 2)]);
+            let cases = [[0xFF80_1234, 3, 0, 0], [0x00FF_FFFF, 0x01FF_FFFF, 0, 0], [7, 0xFF00_0000, 0, 0]];
+            for (backend, res) in run_both_backends(&sh, &cases) {
+                let want = cases.map(|c| (c[0] & 0xFF_FFFF).wrapping_mul(c[1] & 0xFF_FFFF));
+                assert_eq!(res, want, "v_mul_u32_u24 ({backend})");
+            }
+        }
+
+        #[test]
+        fn buffer_load_ushort_aligned_and_straddling_match_on_gpu() {
+            lower::TEST_SHORT_FORMS.set(Some(true));
+            // MUBUF op=0x0A (buffer_load_ushort), offen=bit 12
+            const fn buffer_load_ushort_offen(vdst: u8, vaddr: u8, srsrc: u8) -> [u32; 2] {
+                [
+                    0x38 << 26 | 0x0A << 18 | 1 << 12,
+                    0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdst as u32) << 8 | vaddr as u32,
+                ]
+            }
+
+            // 1. Provably even dynamic offset `(v1 << 1)` has smaller DXIL than arbitrary `v1`.
+            let mut body_even = vec![vop2(0x1a, 5, 128 + 1, 1)]; // v5 = v1 << 1
+            body_even.extend_from_slice(&buffer_load_ushort_offen(0, 5, 8));
+            let body_any = buffer_load_ushort_offen(0, 1, 8);
+            let sh_even = build_valu_cs(&body_even);
+            let sh_any = build_valu_cs(&body_any);
+            assert!(
+                sh_even.dxil.len() < sh_any.dxil.len(),
+                "provably even buffer_load_ushort should elide 2nd rawBufferLoad: even={} any={}",
+                sh_even.dxil.len(),
+                sh_any.dxil.len()
+            );
+
+            // 2. Live GPU + WARP check of even (off=0,2) and straddling (off=3) ushort loads:
+            // Pre-store 0x3322_1100 at off 4 and 0x7766_5544 at off 8, then read at
+            // off = 4 + (v1 << 1) (provably even) and off = 4 + v2 (may straddle).
+            let mut body_live = Vec::new();
+            body_live.extend_from_slice(&[vop1(0x001, 5, 0xFF), 0x3322_1100]);
+            body_live.extend_from_slice(&[vop1(0x001, 6, 0xFF), 0x7766_5544]);
+            body_live.extend_from_slice(&buffer_store_dword(5, 8, 4));
+            body_live.extend_from_slice(&buffer_store_dword(6, 8, 8));
+            // v5 = (v1 << 1) + 4  (provably even)
+            body_live.push(vop2(0x1a, 5, 128 + 1, 1));
+            body_live.push(vop2(0x25, 5, 128 + 4, 5));
+            body_live.extend_from_slice(&buffer_load_ushort_offen(7, 5, 8));
+            // v6 = v2 + 4  (may straddle at v2 == 3)
+            body_live.push(vop2(0x25, 6, 128 + 4, 2));
+            body_live.extend_from_slice(&buffer_load_ushort_offen(8, 6, 8));
+            // v0 = v7 | (v8 << 16)
+            body_live.push(vop2(0x1a, 8, 128 + 16, 8));
+            body_live.push(vop2(0x1c, 0, vgpr(7), 8));
+            let sh_live = build_valu_cs(&body_live);
+            // Memory at [4..12]: bytes [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]
+            // v1=0 -> byte 4 -> 0x1100; v2=1 -> byte 5 -> 0x2211
+            // v1=1 -> byte 6 -> 0x3322; v2=3 -> byte 7 (straddles) -> 0x4433
+            // v1=2 -> byte 8 -> 0x5544; v2=2 -> byte 6 -> 0x3322
+            let cases = [[0, 1, 0, 0], [1, 3, 0, 0], [2, 2, 0, 0]];
+            let wants = [0x2211_1100u32, 0x4433_3322u32, 0x3322_5544u32];
+            for (backend, res) in run_both_backends(&sh_live, &cases) {
+                assert_eq!(res, wants, "buffer_load_ushort ({backend}) mismatch");
+            }
+        }
+    }
+
+    /// SMEM `op s[dst..], s[base:base+1], offset` with SGPR `soffset` (125: none).
+    const fn smem(op: u8, dst: u8, base: u8, offset: u32, soffset: u8) -> [u32; 2] {
+        [0x3D << 26 | (op as u32) << 18 | (dst as u32) << 6 | (base as u32 >> 1), (soffset as u32) << 25 | (offset & 0x1F_FFFF)]
+    }
+    const S_LOAD_DWORDX4: u8 = 0x02;
+    const S_BUFFER_LOAD_DWORD: u8 = 0x08;
+    const S_BUFFER_LOAD_DWORDX4: u8 = 0x0A;
+    const NO_SOFFSET: u8 = 125;
+
+    /// [`build_cs_full`] (through `emit`) with a constant view at entry 1 of the table: the
+    /// translation and how many heap handles it made (the stored-to view's is one).
+    /// With the form an NVIDIA host takes (`lower::direct_constants`).
+    fn constants_cs(body: &[u32]) -> (HostShader, usize) {
+        lower::TEST_DIRECT_CONSTANTS.set(Some(true));
+        constants_cs_as_set(body)
+    }
+
+    fn constants_cs_as_set(body: &[u32]) -> (HostShader, usize) {
+        let shader = build_cs_full(body, false, [1, 1, 1], false, true, Some((8, ResourceType::Cbv)), |_| {});
+        (shader, super::super::shader::HEAP_HANDLES.with(|h| h.take()).len())
+    }
+
+    /// The root signature dwords of `s`'s bindings ([`HostShader::root_dwords_bound`]).
+    fn root_dwords(s: &HostShader) -> u32 {
+        s.root_dwords_bound()
+    }
+
+    /// A table's constant view read only at offsets fixed in the code is read through a root
+    /// SRV of its own at byte 0: no heap handle (no list word) is made for it.
+    #[test]
+    fn a_constant_view_read_at_fixed_offsets_is_a_root_srv_of_its_own() {
+        use super::super::{DirectConstant, SLOT_DIRECT_BASE};
+        // s[12:15] = entry 1's descriptor; s[16:19] = its bytes 16..32; v0 = s17.
+        let mut body = smem(S_LOAD_DWORDX4, 12, 4, 32, NO_SOFFSET).to_vec();
+        body.extend(smem(S_BUFFER_LOAD_DWORDX4, 16, 12, 16, NO_SOFFSET));
+        body.push(vop1(0x001, 0, sgpr(17)));
+        let (shader, handles) = constants_cs(&body);
+        assert_eq!(
+            shader.direct_constants,
+            [DirectConstant { root_slot: SLOT_DIRECT_BASE, table_param: 1, entry: 1, end: 32 }]
+        );
+        assert!(shader.root_srvs.contains(&SLOT_DIRECT_BASE), "{:?}", shader.root_srvs);
+        assert_eq!(handles, 1, "the stored-to view's heap handle alone");
+        // Read through the lists, as a replacement's interface has it.
+        let (lists, handles) = lower::with_lists(|| constants_cs(&body));
+        assert!(lists.direct_constants.is_empty() && !lists.root_srvs.contains(&SLOT_DIRECT_BASE));
+        assert_eq!(handles, 2);
+        // The quad mask variant too: its root SRVs must not push a pipeline that fit past 64
+        // dwords, and its stage cannot fall back to the lists (`hle-gpu`'s `host::bindings`).
+        let (quad, handles) = lower::with_quad_mask(|| constants_cs(&body));
+        assert!(quad.direct_constants.is_empty() && !quad.root_srvs.contains(&SLOT_DIRECT_BASE));
+        assert_eq!(handles, 2);
+    }
+
+    /// Only an NVIDIA host's translation has them, and not with the switch off: every other is
+    /// the one through the lists, byte for byte.
+    #[test]
+    fn root_srvs_of_constant_views_are_an_nvidia_hosts_alone() {
+        let mut body = smem(S_LOAD_DWORDX4, 12, 4, 32, NO_SOFFSET).to_vec();
+        body.extend(smem(S_BUFFER_LOAD_DWORDX4, 16, 12, 16, NO_SOFFSET));
+        body.push(vop1(0x001, 0, sgpr(17)));
+        lower::TEST_HOST_NVIDIA.set(Some(false));
+        let (other, _) = constants_cs_as_set(&body);
+        assert!(other.direct_constants.is_empty());
+        assert_eq!(other, lower::with_lists(|| constants_cs_as_set(&body)).0);
+        lower::TEST_HOST_NVIDIA.set(Some(true));
+        assert_eq!(constants_cs_as_set(&body).0.direct_constants.len(), 1);
+        lower::TEST_DIRECT_CONSTANTS.set(Some(false));
+        assert!(constants_cs_as_set(&body).0.direct_constants.is_empty());
+        lower::TEST_DIRECT_CONSTANTS.set(None);
+        lower::TEST_HOST_NVIDIA.set(None);
+    }
+
+    /// A constant view read at an offset the code computes, read as a buffer too, or in a
+    /// table the code also reads at a place it computes stays in the lists.
+    #[test]
+    fn a_constant_view_read_otherwise_stays_in_the_lists() {
+        let load = smem(S_LOAD_DWORDX4, 12, 4, 32, NO_SOFFSET);
+        // At s0, a root constant.
+        let computed = [&load[..], &smem(S_BUFFER_LOAD_DWORDX4, 16, 12, 0, 0), &[vop1(0x001, 0, sgpr(17))]].concat();
+        // At 16, and as a buffer (`buffer_load_dword v0, off, s[12:15], 0`).
+        let as_buffer = [&load[..], &smem(S_BUFFER_LOAD_DWORDX4, 16, 12, 16, NO_SOFFSET), &mubuf(0x0C, 0, 0, 12, false, 0)].concat();
+        // At 16, beside a descriptor of the table at s7 = s0 << 5 (`s_lshl_b32 s7, s0, 5`).
+        let picked = [
+            &load[..],
+            &smem(S_BUFFER_LOAD_DWORDX4, 16, 12, 16, NO_SOFFSET),
+            &[0x8000_0000 | 0x1E << 23 | 7 << 16 | 133 << 8],
+            &smem(S_LOAD_DWORDX4, 20, 4, 0, 7),
+            &smem(S_BUFFER_LOAD_DWORD, 24, 20, 0, NO_SOFFSET),
+            &[vop1(0x001, 0, sgpr(24))],
+        ]
+        .concat();
+        for (what, body) in [("computed", computed), ("as a buffer", as_buffer), ("picked", picked)] {
+            let (shader, handles) = constants_cs(&body);
+            assert!(shader.direct_constants.is_empty(), "{what}: {:?}", shader.direct_constants);
+            assert!(!shader.root_srvs.iter().any(|&s| super::super::is_direct_constant_slot(s)), "{what}");
+            assert!(handles >= 2, "{what}: the view's heap handle too");
+        }
+    }
+
+    /// A view read through a root SRV of its own that the code reads otherwise too (here as a
+    /// buffer, which [`lower`]'s own search would not have taken) is read through the lists at
+    /// the attempt after: the translation stands, with no root SRV of its own.
+    #[test]
+    fn a_root_srv_view_found_read_otherwise_goes_back_to_the_lists() {
+        let mut body = smem(S_LOAD_DWORDX4, 12, 4, 32, NO_SOFFSET).to_vec();
+        body.extend(smem(S_BUFFER_LOAD_DWORDX4, 16, 12, 16, NO_SOFFSET));
+        body.extend(mubuf(0x0C, 0, 0, 12, false, 0));
+        lower::FORCED_DIRECT.set(Some(((1, 1), 32, 1)));
+        let (shader, handles) = constants_cs(&body);
+        assert_eq!(lower::FORCED_DIRECT.take(), None, "taken");
+        assert!(shader.direct_constants.is_empty(), "{:?}", shader.direct_constants);
+        assert!(!shader.root_srvs.iter().any(|&s| super::super::is_direct_constant_slot(s)));
+        assert!(handles >= 2);
+    }
+
+    /// Sixteen constant views, entry 16 read three times and entry 15 twice: a mesh program
+    /// reads as many through root SRVs of their own as keep its bindings within 30 dwords,
+    /// most read first, then by place; a compute program all sixteen, within 56.
+    #[test]
+    fn root_srvs_of_constant_views_keep_within_the_stages_budget() {
+        lower::TEST_DIRECT_CONSTANTS.set(Some(true));
+        let views = |table: u8| {
+            let mut body = Vec::new();
+            for entry in 1..=16u32 {
+                body.extend(smem(S_LOAD_DWORDX4, 16, table, 32 * entry, NO_SOFFSET));
+                for k in 0..entry.saturating_sub(13).max(1) {
+                    body.extend(smem(S_BUFFER_LOAD_DWORD, 20 + k as u8, 16, 4 * k, NO_SOFFSET));
+                }
+            }
+            body
+        };
+        let order = |s: &HostShader| s.direct_constants.iter().map(|d| (d.root_slot, d.entry)).collect::<Vec<_>>();
+        let mesh = mesh_emit(&views(8), 32);
+        let kept = mesh.direct_constants.len();
+        assert!((3..16).contains(&kept), "{:?}", order(&mesh));
+        assert!(root_dwords(&mesh) <= super::super::DIRECT_BUDGET_GRAPHICS, "{} dwords: {:?}", root_dwords(&mesh), order(&mesh));
+        let want: Vec<(u8, u32)> =
+            [16, 15].into_iter().chain(1..).take(kept).enumerate().map(|(k, e)| (128 + k as u8, e)).collect();
+        assert_eq!(order(&mesh), want);
+        let compute = build_cs_full(&views(4), false, [1, 1, 1], false, true, None, |_| {});
+        assert_eq!(compute.direct_constants.len(), 16, "{:?}", order(&compute));
+        assert!(root_dwords(&compute) <= super::super::DIRECT_BUDGET_COMPUTE, "{} dwords", root_dwords(&compute));
+    }
+
+    /// The same program translated twice, its constant view through a root SRV of its own
+    /// and through the lists, each bound as the host binds it, reads the same dword on the
+    /// hardware and on WARP: for loads before, across and past the view's 256-byte rounding,
+    /// over views of every size around them. Through the lists: the list's word for entry 1
+    /// names heap slot 5, a raw view of the view's size rounded up to 256 bytes (`raw_at`,
+    /// zeros past it). Through the root SRV: the bytes `direct_plan` binds, in place or the
+    /// view's bytes then zeros. Bound without the zeros (in place, on to the
+    /// buffer's end), some of them read other bytes: the test can fail.
+    #[test]
+    fn a_root_srv_of_a_constant_view_reads_what_the_lists_read() {
+        use super::super::{DirectPlan, DirectSource, direct_plan};
+        let _one = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The buffer the view's bytes lie in, no dword zero (fixed seed).
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let bytes: Vec<u8> = (0..1 << 16)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x as u8) | 1
+            })
+            .collect();
+        let dword = |b: &[u8], at: u32| u32::from_le_bytes(b[at as usize..at as usize + 4].try_into().unwrap());
+        let mut ran = 0;
+        let mut head_differs = 0;
+        for (label, warp) in [("hardware", false), ("warp", true)] {
+            let host = match device(warp) {
+                Ok(host) => host,
+                Err(e) => {
+                    eprintln!("no SM 6.6 {label} device ({e}); skipped");
+                    continue;
+                }
+            };
+            ran += 1;
+            for offset in [0u32, 16, 224, 240, 256, 272, 496, 4080] {
+                // s[12:15] = entry 1's descriptor; s[16:19] = its 16 bytes at `offset`; v0 = s19.
+                let mut body = smem(S_LOAD_DWORDX4, 12, 4, 32, NO_SOFFSET).to_vec();
+                body.extend(smem(S_BUFFER_LOAD_DWORDX4, 16, 12, offset, NO_SOFFSET));
+                body.push(vop1(0x001, 0, sgpr(19)));
+                let (direct, _) = constants_cs(&body);
+                let d = *direct.direct_constants.first().expect("read through a root SRV of its own");
+                let (lists, _) = lower::with_lists(|| constants_cs(&body));
+                assert!(lists.direct_constants.is_empty());
+                let read = offset + 12;
+                let mut sizes = vec![4, 16, 252, 256, 260, 4096];
+                sizes.extend([read, read + 4, d.end, d.end + 4].into_iter().map(|s| s.next_multiple_of(4)));
+                for size in sizes {
+                    let rounded = size.next_multiple_of(256);
+                    let through_lists = Bound {
+                        list: vec![0, 5],
+                        raw: Some((5, bytes.clone(), rounded)),
+                        ..Default::default()
+                    };
+                    let a = run_bound(&host, &lists, &[[0; 4]], None, &through_lists).unwrap_or_else(|e| panic!("{label}: {e}"))[0];
+                    // What the list read: the view's dword, or zeros past its rounding.
+                    let want = if read + 4 <= rounded { dword(&bytes, read) } else { 0 };
+                    assert_eq!(a, want, "{label}: lists, offset {offset}, size {size}");
+                    let bound = match direct_plan(DirectSource::Card, bytes.len() as u64, size, d.end) {
+                        DirectPlan::InPlace => bytes.clone(),
+                        DirectPlan::Padded { copy, .. } => {
+                            let mut b = bytes[..copy as usize].to_vec();
+                            b.resize(bytes.len(), 0);
+                            b
+                        }
+                    };
+                    let through_root = Bound { root_srvs: vec![(d.root_slot, bound)], ..Default::default() };
+                    let b = run_bound(&host, &direct, &[[0; 4]], None, &through_root).unwrap_or_else(|e| panic!("{label}: {e}"))[0];
+                    assert_eq!(b, a, "{label}: offset {offset}, size {size}, end {}", d.end);
+                    // Without the zeros: in place on to the buffer's end.
+                    let head = Bound { root_srvs: vec![(d.root_slot, bytes.clone())], ..Default::default() };
+                    let h = run_bound(&host, &direct, &[[0; 4]], None, &head).unwrap_or_else(|e| panic!("{label}: {e}"))[0];
+                    head_differs += usize::from(h != a);
+                }
+            }
+        }
+        assert!(ran > 0, "no SM 6.6 device");
+        assert!(head_differs > 0, "the test cannot tell a binding without the zeros from the list's");
     }
 
     /// A wave64 program on a wave32 host, in a group of one console wave and of two: each

@@ -4675,6 +4675,7 @@ mod tests {
             container: Default::default(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            lists: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
     }
@@ -4705,6 +4706,7 @@ mod tests {
             container: Default::default(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            lists: OnceLock::new(),
         })
     }
 
@@ -4774,6 +4776,7 @@ mod tests {
             container: vec![0u8; bytes].into(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            lists: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
     }

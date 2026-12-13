@@ -160,7 +160,9 @@ pub const SWITCHES: &[&str] = &[
 /// (`hle-gpu` `shader_cache`), and of no other host's.
 pub const NVIDIA_SWITCHES: &[&str] = &[
     "HLE_BFE_NATIVE",
+    "HLE_DIRECT_CONSTANTS",
     "HLE_F16_SHORT",
     "HLE_MESH_GROUP",
+    "HLE_SHORT_FORMS",
 ];
 // NVIDIA-ONLY END

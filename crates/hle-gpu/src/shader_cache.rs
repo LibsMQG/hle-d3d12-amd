@@ -18,7 +18,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hle_pipeline::{Cache, Converter};
-use hle_shader::emit::{HostShader, StaticSampler, UserData};
+// NVIDIA-ONLY BEGIN
+use hle_shader::emit::{DirectConstant, HostShader, StaticSampler, UserData};
+// NVIDIA-ONLY WAS|use hle_shader::emit::{HostShader, StaticSampler, UserData};
+// NVIDIA-ONLY END
 use hle_shader::resource::RootIndexedView;
 use hle_shader::{HwStage, RootType};
 
@@ -161,6 +164,17 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     translation(container, "shader.dxil", translate)
 }
 
+// NVIDIA-ONLY BEGIN
+/// The translation of a console shader container with every table constant
+/// view read through the lists (`hle_shader::emit::translate_with_lists`),
+/// for a program with a replacement (`crate::shader_replace`), whose code
+/// reads them so: an entry of its own, beside the program's translation.
+pub(crate) fn host_shader_with_lists(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| hle_shader::emit::translate_with_lists(c).map_err(|e| e.to_string());
+    translation(container, "shader-lists.dxil", translate)
+}
+
+// NVIDIA-ONLY END
 /// The quad mask variant of a pixel program's translation
 /// (`hle_shader::emit::translate_quad_masked`), from the cache when there
 /// is one: an entry of its own, beside the program's translation.
@@ -378,6 +392,18 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    // NVIDIA-ONLY BEGIN
+    // (Only where there are any: every other entry, and so every entry of a host that is not
+    // NVIDIA's, is as it was before they were.)
+    if !s.direct_constants.is_empty() {
+        word(&mut out, s.direct_constants.len() as u32);
+        for d in &s.direct_constants {
+            for value in [u32::from(d.root_slot), u32::from(d.table_param), d.entry, d.end] {
+                word(&mut out, value);
+            }
+        }
+    }
+    // NVIDIA-ONLY END
     out
 }
 
@@ -463,6 +489,25 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    // NVIDIA-ONLY BEGIN
+    let n = if r.0.is_empty() { 0 } else { r.word()? as usize };
+    let mut direct_constants = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        direct_constants.push(DirectConstant {
+            root_slot: u8::try_from(r.word()?).ok().filter(|&s| hle_shader::emit::is_direct_constant_slot(s))?,
+            table_param: u8::try_from(r.word()?).ok()?,
+            entry: r.word()?,
+            // (The host keeps that many bytes readable: none read is no entry's.)
+            end: r.word().filter(|end| (1..=1 << 16).contains(end))?,
+        });
+    }
+    // Every root SRV of a table constant view has its entry, and each entry its root SRV: one cut
+    // short would bind zeros.
+    let views = root_srvs.iter().filter(|&&s| hle_shader::emit::is_direct_constant_slot(s)).count();
+    if views != direct_constants.len() || direct_constants.iter().any(|d| !root_srvs.contains(&d.root_slot)) {
+        return None;
+    }
+    // NVIDIA-ONLY END
     r.0.is_empty().then_some(HostShader {
         stage,
         dxil,
@@ -478,9 +523,41 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         lds_meetings,
         constant_reads,
         slot_views,
+        // NVIDIA-ONLY BEGIN
+        direct_constants,
+        // NVIDIA-ONLY END
     })
 }
 
+// NVIDIA-ONLY BEGIN
+/// An entry of a translation with root SRVs of table constant views reads
+/// back as it was written, and one cut short or with a slot that is not one
+/// of theirs does not.
+#[test]
+fn direct_constants_read_back_as_written() {
+    use hle_shader::emit::SLOT_DIRECT_BASE;
+    let mut s = hle_shader::emit::host::stub_ps();
+    s.root_srvs = vec![SLOT_DIRECT_BASE, SLOT_DIRECT_BASE + 1];
+    s.direct_constants = vec![
+        DirectConstant { root_slot: SLOT_DIRECT_BASE, table_param: 3, entry: 7, end: 64 },
+        DirectConstant { root_slot: SLOT_DIRECT_BASE + 1, table_param: 0, entry: 0, end: 1 << 16 },
+    ];
+    let bytes = encode(&s);
+    assert_eq!(decode(&bytes), Some(s.clone()));
+    assert_eq!(decode(&bytes[..bytes.len() - 4]), None);
+    // (cut where the entries begin)
+    assert_eq!(decode(&bytes[..bytes.len() - 4 - 2 * 16]), None);
+    let mut other = s.clone();
+    other.direct_constants[0].root_slot = hle_shader::emit::SLOT_TABLES;
+    assert_eq!(decode(&encode(&other)), None);
+    s.direct_constants.clear();
+    s.root_srvs.clear();
+    let plain = encode(&s);
+    assert_ne!(plain, bytes);
+    assert_eq!(decode(&plain), Some(s));
+}
+
+// NVIDIA-ONLY END
 #[cfg(test)]
 #[path = "../../hle-shader/tests/page_boundaries/dispatch.rs"]
 mod page_boundary;
@@ -567,6 +644,9 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
             lds_meetings: [0, 0],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            // NVIDIA-ONLY BEGIN
+            direct_constants: Vec::new(),
+            // NVIDIA-ONLY END
         }
     };
 

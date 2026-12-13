@@ -74,6 +74,10 @@ pub(crate) struct Lowered {
     pub constant_reads: Vec<(u8, u32, u32, u32)>,
     /// See [`super::HostShader::slot_views`].
     pub slot_views: Vec<(u8, u32)>,
+    // NVIDIA-ONLY BEGIN
+    /// See [`super::HostShader::direct_constants`].
+    pub direct_constants: Vec<super::DirectConstant>,
+    // NVIDIA-ONLY END
     /// See [`super::HostShader::lds_meetings`].
     pub lds_meetings: [u32; 2],
     pub user_data: Vec<UserData>,
@@ -179,18 +183,32 @@ fn lower_with_ieee(parts: &Parts, fixed: &Fixed, ieee: &IeeeUses) -> Result<Lowe
     // would meet, the form with a host thread for each console thread from scratch.
     let mut group = mesh_group_of(parts);
     // NVIDIA-ONLY END
+    // NVIDIA-ONLY BEGIN
+    // The table constant views read as root SRVs, best first: the first `keep`.
+    let mut candidates = if LISTS.get() || !direct_constants() { Vec::new() } else { direct_candidates(parts, &fixed.scalar) };
+    #[cfg(test)]
+    candidates.splice(0..0, FORCED_DIRECT.take());
+    let mut keep = candidates.len().min(usize::from(super::shader::MAX_DIRECT_SLOTS));
+    // NVIDIA-ONLY END
     loop {
         // The kills are counted for the attempt that stands, not for each one tried.
         LIVE_QUADS.set([0; 2]);
         RETRY_BATCH.with(|b| *b.borrow_mut() = batched.then(Vec::new));
         // NVIDIA-ONLY BEGIN
-        let mut pass = Lower::new(parts, fixed, ieee, &bad, &ask, &together, &wavewise);
+        let direct = Direct::of(&candidates[..keep]);
+        let mut pass = Lower::new(parts, fixed, ieee, &bad, &ask, &together, &wavewise, &direct);
         pass.group = group;
         let r = pass.run();
         // NVIDIA-ONLY WAS|        let r = Lower::new(parts, fixed, ieee, &bad, &ask, &together, &wavewise).run();
         // NVIDIA-ONLY END
         RETRY_BATCH.with(|b| *b.borrow_mut() = None);
         // NVIDIA-ONLY BEGIN
+        // A view the code reads otherwise after all: read through the lists, from the start.
+        if let Some(place) = direct.clash.take() {
+            candidates.retain(|c| c.0 != place);
+            keep = keep.min(candidates.len());
+            continue;
+        }
         if group.is_some() && matches!(r, Err(Stop::Ungroup | Stop::Fail(_))) {
             group = None;
             bad.clear();
@@ -202,7 +220,19 @@ fn lower_with_ieee(parts: &Parts, fixed: &Fixed, ieee: &IeeeUses) -> Result<Lowe
         }
         // NVIDIA-ONLY END
         match r {
-            Ok(l) => return Ok(l),
+            // NVIDIA-ONLY BEGIN
+            Ok(l) => {
+                let over = root_dwords(&l).saturating_sub(direct_budget(parts.native.stage));
+                if over > 0 && !l.direct_constants.is_empty() {
+                    // Each view given up frees two dwords (less if the lists or its table's
+                    // user data come back: then the next attempt gives up more).
+                    keep = keep.saturating_sub((over as usize).div_ceil(2));
+                    continue;
+                }
+                return Ok(l);
+            }
+            // NVIDIA-ONLY WAS|            Ok(l) => return Ok(l),
+            // NVIDIA-ONLY END
             // NVIDIA-ONLY BEGIN
             Err(Stop::Ungroup) => unreachable!("only with a group"),
             // NVIDIA-ONLY END
@@ -244,6 +274,123 @@ fn lower_with_ieee(parts: &Parts, fixed: &Fixed, ieee: &IeeeUses) -> Result<Lowe
     }
 }
 
+// NVIDIA-ONLY BEGIN
+#[cfg(test)]
+thread_local! {
+    /// Tests: a view [`lower`] tries first as if [`direct_candidates`] had found it.
+    pub(super) static FORCED_DIRECT: std::cell::Cell<Option<((u8, u32), u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The table constant views an attempt of [`lower`] reads through root SRVs of their own
+/// ([`super::DirectConstant`]), by place (root parameter, entry); and the first one it found
+/// read otherwise ([`Lower::clash`]), which the next attempt reads through the lists.
+struct Direct {
+    places: HashMap<(u8, u32), super::DirectConstant>,
+    clash: std::cell::Cell<Option<(u8, u32)>>,
+}
+
+impl Direct {
+    /// `candidates` ([`direct_candidates`]) at `t<SLOT_DIRECT_BASE + k>` in their order.
+    fn of(candidates: &[((u8, u32), u32, u32)]) -> Direct {
+        let places = candidates
+            .iter()
+            .enumerate()
+            .map(|(k, &((table_param, entry), end, _))| {
+                let root_slot = super::shader::SLOT_DIRECT_BASE + k as u8;
+                ((table_param, entry), super::DirectConstant { root_slot, table_param, entry, end })
+            })
+            .collect();
+        Direct { places, clash: std::cell::Cell::new(None) }
+    }
+}
+
+/// The places (root parameter, entry) of the tables' constant views the program reads only by
+/// scalar buffer loads at offsets fixed in its code below 64 KiB, each from a descriptor loaded
+/// from that fixed place alone (no choice, no lane's own, not read as numbers or as any other
+/// kind of view, nothing of the table read at a place the code computes): with the end of the
+/// bytes read and the count of loads, most loads first (then by place, so a translation is
+/// the same every time). [`lower`] reads the first of them through root SRVs of their own.
+fn direct_candidates(x: &Parts, scalar: &HashMap<Site, Address>) -> Vec<((u8, u32), u32, u32)> {
+    let table = |load: &Site| {
+        let a = *scalar.get(load)?;
+        let rp = x.native.layout.get(a.param).filter(|p| p.root == RootType::Table)?;
+        Some((a, rp))
+    };
+    // The end of what the scalar buffer load at `site` reads, at a fixed offset.
+    let fixed_end = |site: Site| {
+        let inst = &x.p.blocks[site.0].insts[site.1];
+        let count = match inst.name().strip_prefix("s_buffer_load_dword")? {
+            "" => 1,
+            "x2" => 2,
+            "x4" => 4,
+            "x8" => 8,
+            "x16" => 16,
+            _ => return None,
+        };
+        let Fields::Smem { offset, soffset: Operand::Scalar { code: NULL, .. }, .. } = inst.fields else {
+            return None;
+        };
+        let end = u32::try_from(offset).ok()?.checked_add(4 * count)?;
+        (end <= 1 << 16).then_some(end)
+    };
+    // Tables read at a place the code computes, and the places' reads (None: one not so).
+    let mut whole = HashSet::new();
+    let mut places: BTreeMap<(u8, u32), Option<(u32, u32)>> = BTreeMap::new();
+    for d in &x.res.descriptors {
+        for leaf in d.source.leaves() {
+            if let Source::Built { address, .. } = leaf
+                && let Some(rp) = x.native.layout.get(address.param).filter(|p| p.root == RootType::Table)
+            {
+                whole.insert(rp.slot);
+            }
+            let (Source::Loaded { load, first } | Source::Fetched { load, first }) = leaf else {
+                continue;
+            };
+            let Some((a, rp)) = table(load) else {
+                continue;
+            };
+            if a.dynamic.is_some() || x.res.waterfall.loads.contains(load) {
+                whole.insert(rp.slot);
+                continue;
+            }
+            let dword = a.offset / 4 + u32::from(*first);
+            // A view the program reads as raw bytes (`Lower::smem`) by its used-resource entry.
+            let srv = x
+                .native
+                .used
+                .iter()
+                .filter(|u| u.root == RootType::Table && u.user_data == rp.user_data && u.table_offset_dwords <= dword)
+                .max_by_key(|u| u.table_offset_dwords)
+                .is_some_and(|u| u.kind == ResourceType::Srv);
+            let read = (d.role == Role::Resource && matches!(d.source, Source::Loaded { .. }) && !srv)
+                .then(|| fixed_end(d.site))
+                .flatten();
+            let e = places.entry((rp.slot, dword / 8)).or_insert(Some((0, 0)));
+            *e = e.zip(read).map(|((end, n), r)| (end.max(r), n + 1));
+        }
+    }
+    let mut found: Vec<_> = places
+        .into_iter()
+        .filter(|(place, _)| !whole.contains(&place.0))
+        .filter_map(|(place, e)| e.map(|(end, n)| (place, end, n)))
+        .collect();
+    found.sort_by_key(|&(place, _, n)| (std::cmp::Reverse(n), place));
+    found
+}
+
+/// The root signature dwords the host spends on `l`'s bindings at most
+/// ([`super::root_dwords_bound`]).
+fn root_dwords(l: &Lowered) -> u32 {
+    super::root_dwords_bound(&l.user_data, &l.root_srvs, l.root_cbvs.len(), l.root_uavs.len())
+}
+
+/// The most root signature dwords ([`root_dwords`]) a program may reach with views read
+/// through root SRVs of their own ([`super::DIRECT_BUDGET_GRAPHICS`], [`super::DIRECT_BUDGET_COMPUTE`]).
+fn direct_budget(stage: HwStage) -> u32 {
+    if stage == HwStage::Cs { super::DIRECT_BUDGET_COMPUTE } else { super::DIRECT_BUDGET_GRAPHICS }
+}
+
+// NVIDIA-ONLY END
 const TWO_PI: f32 = std::f32::consts::TAU;
 /// `s_sendmsg` id of a mesh or NGG stage's output allocation request.
 const GS_ALLOC_REQ: u16 = 9;
@@ -672,6 +819,10 @@ struct Lower<'a> {
     /// entry of a table ([`super::EVERY_ENTRY`]) where one was made at a
     /// place the code does not fix. ([`super::HostShader::slot_views`].)
     slot_entries: std::collections::BTreeSet<(u8, u32)>,
+    // NVIDIA-ONLY BEGIN
+    /// The constant views read through root SRVs of their own ([`Direct`]).
+    direct: &'a Direct,
+    // NVIDIA-ONLY END
     /// [`Self::places_read_as_halves`], found before the code is lowered.
     halves_only: std::collections::BTreeSet<(u8, u32)>,
     samplers: Vec<[u32; 4]>,
@@ -686,6 +837,11 @@ struct Lower<'a> {
     /// View shifts read from the host's table by heap slot
     /// ([`super::shader::SLOT_SHIFTS`]), by block and descriptor load.
     shifts: HashMap<(usize, Site, u8), V>,
+    // NVIDIA-ONLY BEGIN
+    /// What [`Self::shift_at`] read: 0, 4, 8 or 12 (`hle-gpu`'s `raw_window`), no more than a
+    /// multiple of 4 to [`Module::mod4_mask`].
+    shift_vals: HashSet<V>,
+    // NVIDIA-ONLY END
     /// The handle and first byte of a table's constant view
     /// ([`Self::table_constants`]), by block and descriptor load.
     constants: HashMap<(usize, Site, u8), (V, V)>,
@@ -2718,6 +2874,8 @@ thread_local! {
     pub(super) static TEST_HOST_NVIDIA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_F16_SHORT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_BFE_NATIVE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_DIRECT_CONSTANTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_SHORT_FORMS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_MESH_GROUP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
@@ -2756,6 +2914,31 @@ fn bfe_native() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     nvidia_forms() && unless_zero(&ON, "HLE_BFE_NATIVE")
+}
+
+/// Whether a table's constant views read only at fixed offsets are read through root SRVs of
+/// their own ([`direct_candidates`]), not through the lists: on an NVIDIA host, unless
+/// `HLE_DIRECT_CONSTANTS=0`. The same bytes.
+pub fn direct_constants() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_DIRECT_CONSTANTS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_DIRECT_CONSTANTS")
+}
+
+/// Whether three forms are written shorter: a 16-bit buffer access that cannot straddle two
+/// dwords touches one, a class test (`v_cmp_class`) with a fixed mask takes a few operations, and
+/// an unsigned 24-bit operand one mask. On an NVIDIA host, unless `HLE_SHORT_FORMS=0`. The same
+/// results.
+fn short_forms() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_SHORT_FORMS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_SHORT_FORMS")
 }
 
 /// Whether mesh programs may run in passes of a smaller host group ([`mesh_group_of`]): unless
@@ -3029,6 +3212,10 @@ thread_local! {
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_kills_going_on`].
     static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // NVIDIA-ONLY BEGIN
+    /// See [`with_lists`].
+    static LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // NVIDIA-ONLY END
 }
 
 /// Runs `f` with every lane of a pixel program going on past its kills ([`Lower::quad_live`]
@@ -3044,15 +3231,35 @@ pub(super) fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+// NVIDIA-ONLY BEGIN
+/// Runs `f` with every table's constant view read through the lists
+/// ([`super::translate_with_lists`]): none through a root SRV of its own ([`Direct`]).
+pub(super) fn with_lists<R>(f: impl FnOnce() -> R) -> R {
+    let was = LISTS.replace(true);
+    let r = f();
+    LISTS.set(was);
+    r
+}
+
+// NVIDIA-ONLY END
 /// Runs `f` with pixel programs lowered as their quad mask variant
 /// ([`super::translate_quad_masked`]): the program begins by killing the pixel
 /// whose bit of the [`super::shader::USER_QUAD_MASK`] dword is clear, reads
 /// `SV_Position` for it (declared if the program does not), and is not
 /// depth-tested before it runs (a killed pixel must not write depth or
-/// stencil). Every other translation is as before.
+// NVIDIA-ONLY BEGIN
+/// stencil). Every table's constant view is read through the lists
+/// ([`with_lists`]): a quad mask stage has no other translation to fall back
+/// to past the root signature's 64 dwords (`hle-gpu`'s `host::bindings`).
+/// Every other translation is as before.
+// NVIDIA-ONLY WAS|/// stencil). Every other translation is as before.
+// NVIDIA-ONLY END
 pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
     let was = QUAD_MASK.replace(true);
-    let r = f();
+    // NVIDIA-ONLY BEGIN
+    let r = with_lists(f);
+    // NVIDIA-ONLY WAS|    let r = f();
+    // NVIDIA-ONLY END
     QUAD_MASK.set(was);
     r
 }
@@ -3370,6 +3577,9 @@ impl<'a> Lower<'a> {
         ask: &'a HashSet<usize>,
         together: &'a HashSet<usize>,
         wavewise: &'a HashSet<usize>,
+        // NVIDIA-ONLY BEGIN
+        direct: &'a Direct,
+        // NVIDIA-ONLY END
     ) -> Self {
         let p = x.p;
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
@@ -3693,6 +3903,9 @@ impl<'a> Lower<'a> {
             half_accesses: 0,
             constant_reads: BTreeMap::new(),
             slot_entries: Default::default(),
+            // NVIDIA-ONLY BEGIN
+            direct,
+            // NVIDIA-ONLY END
             halves_only: Default::default(),
             samplers: Vec::new(),
             descriptors: &fixed.descriptors,
@@ -3702,6 +3915,9 @@ impl<'a> Lower<'a> {
             handles: HashMap::new(),
             strides: HashMap::new(),
             shifts: HashMap::new(),
+            // NVIDIA-ONLY BEGIN
+            shift_vals: HashSet::new(),
+            // NVIDIA-ONLY END
             constants: HashMap::new(),
             edges: HashMap::new(),
             exported: vec![false; p.blocks.len()],
@@ -4624,7 +4840,13 @@ impl<'a> Lower<'a> {
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
-        let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
+        // NVIDIA-ONLY BEGIN
+        let root_srvs: Vec<u8> = self.s.root_srvs.iter().map(|r| r.0).collect();
+        let mut direct_constants: Vec<super::DirectConstant> =
+            self.direct.places.values().filter(|d| root_srvs.contains(&d.root_slot)).copied().collect();
+        direct_constants.sort_by_key(|d| d.root_slot);
+        // NVIDIA-ONLY WAS|        let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
+        // NVIDIA-ONLY END
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
@@ -4649,6 +4871,9 @@ impl<'a> Lower<'a> {
             lds_meetings: self.lds_counts,
             constant_reads: self.constant_reads.iter().map(|(&(slot, dword), &(end, computed))| (slot, dword, end, computed)).collect(),
             slot_views: std::mem::take(&mut self.slot_entries).into_iter().collect(),
+            // NVIDIA-ONLY BEGIN
+            direct_constants,
+            // NVIDIA-ONLY END
             dxil,
             user_data,
             samplers: self.samplers,
@@ -9764,8 +9989,13 @@ impl<'a> Lower<'a> {
         };
         // A table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
-        if let Some((h, at)) = self.table_constants(src)? {
-            self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
+        // NVIDIA-ONLY BEGIN
+        let end = constant.map(|base| base.saturating_add(4 * count));
+        if let Some((h, at)) = self.table_constants(src, end)? {
+            self.note_constants(src, end);
+        // NVIDIA-ONLY WAS|        if let Some((h, at)) = self.table_constants(src)? {
+        // NVIDIA-ONLY WAS|            self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
+        // NVIDIA-ONLY END
             let mut rows: HashMap<u32, V> = HashMap::new();
             for k in 0..count {
                 let x = match constant {
@@ -10941,7 +11171,15 @@ impl<'a> Lower<'a> {
     /// bytes, in the raw view of that memory at view-heap slot
     /// [`super::shader::heap_view_slot`]. Otherwise the dword is the heap
     /// slot of a raw view that begins at the constants.
-    fn table_constants(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
+    // NVIDIA-ONLY BEGIN
+    ///
+    /// A view read through a root SRV of its own ([`Direct`]) is at byte 0
+    /// of that: `end`, the end of the bytes this read takes at fixed offsets
+    /// (none at an offset the code computes), is within those the host
+    /// keeps readable there, or the view is read otherwise ([`Self::clash`]).
+    fn table_constants(&mut self, src: &Source, end: Option<u32>) -> Result<Option<(V, V)>, Why> {
+    // NVIDIA-ONLY WAS|    fn table_constants(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
+    // NVIDIA-ONLY END
         if !self.through_tables(src, false) {
             return Ok(None);
         }
@@ -10950,6 +11188,15 @@ impl<'a> Lower<'a> {
         }
         let (entry, per_lane) = match src {
             Source::Loaded { load, first } => {
+                // NVIDIA-ONLY BEGIN
+                if let Some((place, d)) = self.direct_at(*load, *first) {
+                    if !end.is_some_and(|end| end <= d.end) {
+                        return Err(self.clash(place));
+                    }
+                    let h = self.s.root_srv_handle(d.root_slot);
+                    return Ok(Some((h, self.s.m.i32(0))));
+                }
+                // NVIDIA-ONLY END
                 let key = (self.cur, *load, *first);
                 if let Some(&found) = self.constants.get(&key) {
                     return Ok(Some(found));
@@ -10983,6 +11230,30 @@ impl<'a> Lower<'a> {
         Ok(Some((h, at)))
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// The root SRV of its own the table's constant view at dword `first`
+    /// of what the scalar load at `load` reads is read through ([`Direct`]),
+    /// with its place (root parameter, entry).
+    fn direct_at(&self, load: Site, first: u8) -> Option<((u8, u32), super::DirectConstant)> {
+        if self.direct.places.is_empty() {
+            return None;
+        }
+        let (slot, dword) = self.table_place(&Source::Loaded { load, first })?;
+        let place = (slot, dword / 8);
+        self.direct.places.get(&place).map(|&d| (place, d))
+    }
+
+    /// A view read through a root SRV of its own ([`Direct`]) the code also
+    /// reads otherwise: noted for [`lower`], which reads it through the
+    /// lists from the start.
+    fn clash(&self, place: (u8, u32)) -> Why {
+        if self.direct.clash.get().is_none() {
+            self.direct.clash.set(Some(place));
+        }
+        "a table's constant view read through a root view of its own and otherwise"
+    }
+
+    // NVIDIA-ONLY END
     /// The 16 bytes of row `row` of the constants at byte `at` of raw
     /// buffer `h` ([`Self::table_constants`]), as the load's result: four
     /// floats to read as integers.
@@ -11292,7 +11563,12 @@ impl<'a> Lower<'a> {
             &[h, byte, iu, mask, align],
         );
         let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
+        // NVIDIA-ONLY BEGIN
+        let v = self.as_int(f);
+        self.shift_vals.insert(v);
+        v
+        // NVIDIA-ONLY WAS|        self.as_int(f)
+        // NVIDIA-ONLY END
     }
 
     /// `count` dwords of raw view `h` from byte `addr` (a scalar buffer
@@ -11450,6 +11726,11 @@ impl<'a> Lower<'a> {
     /// The heap index of the descriptor at dword `first` of what the scalar
     /// load at `load` reads, computed in the current block.
     fn heap_index(&mut self, load: Site, first: u8, sampler: bool) -> Result<V, Why> {
+        // NVIDIA-ONLY BEGIN
+        if let Some((place, _)) = self.direct_at(load, first) {
+            return Err(self.clash(place));
+        }
+        // NVIDIA-ONLY END
         let a = *self
             .scalar
             .get(&load)
@@ -13464,6 +13745,172 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// Fast 0-4 op integer bit tests for constant `v_cmp_class_f32/f16` masks,
+    /// bit-exact across all IEEE-754 bit patterns (including sNaN, qNaN, denorms, ±0).
+    fn cmp_class_const(&mut self, x: V, f16: bool, raw_mask: u32) -> Option<V> {
+        let c = self.cur;
+        let m = raw_mask & 0x3FF;
+        let (sign_bit, abs_mask, inf, min_norm, quiet_bit) = if f16 {
+            (0x8000u32, 0x7FFFu32, 0x7C00u32, 0x0400u32, 0x0200u32)
+        } else {
+            (0x8000_0000u32, 0x7FFF_FFFFu32, 0x7F80_0000u32, 0x0080_0000u32, 0x0040_0000u32)
+        };
+        let emit_abs = |l: &mut Self| {
+            let km = l.s.m.i32(abs_mask);
+            l.s.m.bin(c, Bin::And, x, km)
+        };
+        // Direct fast forms (including the most common inverted predicates without trailing Xor).
+        match m {
+            0x000 => return Some(self.s.m.bool(false)),
+            0x3FF => return Some(self.s.m.bool(true)),
+            0x3FC => {
+                // !NaN: abs <= inf
+                let a = emit_abs(self);
+                let ki = self.s.m.i32(inf);
+                return Some(self.s.m.cmp(c, pred::IULE, a, ki));
+            }
+            0x1F8 => {
+                // finite (!Inf & !NaN): abs < inf
+                let a = emit_abs(self);
+                let ki = self.s.m.i32(inf);
+                return Some(self.s.m.cmp(c, pred::IULT, a, ki));
+            }
+            0x1FB => {
+                // !Inf: abs != inf
+                let a = emit_abs(self);
+                let ki = self.s.m.i32(inf);
+                return Some(self.s.m.cmp(c, pred::NE, a, ki));
+            }
+            0x39F => {
+                // !±0: abs != 0
+                let a = emit_abs(self);
+                let kz = self.s.m.i32(0);
+                return Some(self.s.m.cmp(c, pred::NE, a, kz));
+            }
+            _ => {}
+        }
+        let emit_pos = |l: &mut Self, mask: u32| -> Option<V> {
+            let abs = |l: &mut Self| {
+                let km = l.s.m.i32(abs_mask);
+                l.s.m.bin(c, Bin::And, x, km)
+            };
+            let range = |l: &mut Self, v: V, lo: u32, len: u32, inclusive: bool| {
+                let shifted = if lo == 0 {
+                    v
+                } else {
+                    let klo = l.s.m.i32(lo);
+                    l.s.m.bin(c, Bin::Sub, v, klo)
+                };
+                let klen = l.s.m.i32(len);
+                l.s.m
+                    .cmp(c, if inclusive { pred::IULE } else { pred::IULT }, shifted, klen)
+            };
+            Some(match mask {
+                0x003 => {
+                    // NaN: abs > inf
+                    let a = abs(l);
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::IUGT, a, ki)
+                }
+                0x002 => {
+                    // qNaN: abs >= (inf | quiet_bit)
+                    let a = abs(l);
+                    let kq = l.s.m.i32(inf | quiet_bit);
+                    l.s.m.cmp(c, pred::IUGE, a, kq)
+                }
+                0x001 => {
+                    // sNaN: abs in [inf + 1 .. inf + quiet_bit)
+                    let a = abs(l);
+                    range(l, a, inf + 1, quiet_bit - 1, false)
+                }
+                0x204 => {
+                    // ±Inf: abs == inf
+                    let a = abs(l);
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::EQ, a, ki)
+                }
+                0x207 => {
+                    // Inf | NaN: abs >= inf
+                    let a = abs(l);
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::IUGE, a, ki)
+                }
+                0x060 => {
+                    // ±0: abs == 0
+                    let a = abs(l);
+                    let kz = l.s.m.i32(0);
+                    l.s.m.cmp(c, pred::EQ, a, kz)
+                }
+                0x040 => {
+                    // +0: x == 0
+                    let kz = l.s.m.i32(0);
+                    l.s.m.cmp(c, pred::EQ, x, kz)
+                }
+                0x020 => {
+                    // -0: x == sign_bit
+                    let ks = l.s.m.i32(sign_bit);
+                    l.s.m.cmp(c, pred::EQ, x, ks)
+                }
+                0x200 => {
+                    // +Inf: x == inf
+                    let ki = l.s.m.i32(inf);
+                    l.s.m.cmp(c, pred::EQ, x, ki)
+                }
+                0x004 => {
+                    // -Inf: x == sign_bit | inf
+                    let ki = l.s.m.i32(sign_bit | inf);
+                    l.s.m.cmp(c, pred::EQ, x, ki)
+                }
+                0x108 => {
+                    // ±Normal: abs in [min_norm .. inf)
+                    let a = abs(l);
+                    range(l, a, min_norm, inf - min_norm, false)
+                }
+                0x090 => {
+                    // ±Denorm: abs in [1 .. min_norm)
+                    let a = abs(l);
+                    range(l, a, 1, min_norm - 1, false)
+                }
+                0x0F0 => {
+                    // ±0 | ±Denorm: abs < min_norm
+                    let a = abs(l);
+                    let km = l.s.m.i32(min_norm);
+                    l.s.m.cmp(c, pred::IULT, a, km)
+                }
+                0x30C => {
+                    // ±Normal | ±Inf: abs in [min_norm ..= inf]
+                    let a = abs(l);
+                    range(l, a, min_norm, inf - min_norm, true)
+                }
+                0x1C0 => range(l, x, 0, inf, false), // +0 | +Denorm | +Normal
+                0x3C0 => range(l, x, 0, inf, true),  // +0 | +Denorm | +Normal | +Inf
+                0x180 => range(l, x, 1, inf - 1, false), // +Denorm | +Normal
+                0x380 => range(l, x, 1, inf, false), // +Denorm | +Normal | +Inf
+                0x100 => range(l, x, min_norm, inf - min_norm, false), // +Normal
+                0x080 => range(l, x, 1, min_norm - 1, false), // +Denorm
+                0x0C0 => range(l, x, 0, min_norm, false), // +0 | +Denorm
+                0x038 => range(l, x, sign_bit, inf, false), // -0 | -Denorm | -Normal
+                0x03C => range(l, x, sign_bit, inf, true),  // -0 | -Denorm | -Normal | -Inf
+                0x018 => range(l, x, sign_bit + 1, inf - 1, false), // -Denorm | -Normal
+                0x01C => range(l, x, sign_bit + 1, inf, false), // -Denorm | -Normal | -Inf
+                0x008 => range(l, x, sign_bit | min_norm, inf - min_norm, false), // -Normal
+                0x010 => range(l, x, sign_bit + 1, min_norm - 1, false), // -Denorm
+                0x030 => range(l, x, sign_bit, min_norm, false), // -0 | -Denorm
+                _ => return None,
+            })
+        };
+        if let Some(r) = emit_pos(self, m) {
+            return Some(r);
+        }
+        if let Some(inv) = emit_pos(self, 0x3FF ^ m) {
+            let yes = self.s.m.bool(true);
+            return Some(self.s.m.bin(c, Bin::Xor, inv, yes));
+        }
+        None
+    }
+
+    // NVIDIA-ONLY END
     fn integer(&mut self, inst: &Inst, name: &'static str) -> Result<V, Why> {
         let c = self.cur;
         let s = |l: &mut Self, k| l.src(inst, k);
@@ -13550,6 +13997,16 @@ impl<'a> Lower<'a> {
                         Bin::LShr
                     },
                 );
+                // NVIDIA-ONLY BEGIN
+                // NVIDIA: an unsigned operand by one mask, not two shifts.
+                if op == Bin::LShr && short_forms() {
+                    let low = k(self, 0x00FF_FFFF);
+                    let a = self.s.m.bin(c, Bin::And, a, low);
+                    let b = self.s.m.bin(c, Bin::And, b, low);
+                    let m = self.s.m.bin(c, Bin::Mul, a, b);
+                    return Ok(m);
+                }
+                // NVIDIA-ONLY END
                 let a = self.s.m.bin(c, Bin::Shl, a, sh);
                 let a = self.s.m.bin(c, op, a, sh);
                 let b = self.s.m.bin(c, Bin::Shl, b, sh);
@@ -13633,6 +14090,16 @@ impl<'a> Lower<'a> {
                         Bin::LShr
                     },
                 );
+                // NVIDIA-ONLY BEGIN
+                // NVIDIA: an unsigned operand by one mask, not two shifts.
+                if op == Bin::LShr && short_forms() {
+                    let low = k(self, 0x00FF_FFFF);
+                    let a = self.s.m.bin(c, Bin::And, a, low);
+                    let b = self.s.m.bin(c, Bin::And, b, low);
+                    let m = self.s.m.bin(c, Bin::Mul, a, b);
+                    return Ok(self.s.m.bin(c, Bin::Add, m, d));
+                }
+                // NVIDIA-ONLY END
                 let a = self.s.m.bin(c, Bin::Shl, a, sh);
                 let a = self.s.m.bin(c, op, a, sh);
                 let b = self.s.m.bin(c, Bin::Shl, b, sh);
@@ -13834,6 +14301,12 @@ impl<'a> Lower<'a> {
                     self.as_int(x)
                 };
                 let mask = self.src(inst, 1)?;
+                // NVIDIA-ONLY BEGIN
+                // A fixed mask in a few operations ([`short_forms`]); what follows is then unread,
+                // and left out by the clean-up.
+                let fixed = if short_forms() { self.s.m.i32_k(mask) } else { None };
+                let short = fixed.and_then(|m| self.cmp_class_const(x, f16, m));
+                // NVIDIA-ONLY END
                 let k = |l: &mut Self, v: u32| l.s.m.i32(v);
                 let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
                     (10, 15, 0x1F, 0x03FF, 0x0200)
@@ -13877,7 +14350,11 @@ impl<'a> Lower<'a> {
                 let t = self.s.m.select(c, nan, nan_class, t);
                 let bit = self.s.m.bin(c, Bin::LShr, mask, t);
                 let bit = self.s.m.bin(c, Bin::And, bit, one);
-                self.s.m.cmp(c, pred::NE, bit, zero)
+                // NVIDIA-ONLY BEGIN
+                let any = self.s.m.cmp(c, pred::NE, bit, zero);
+                short.unwrap_or(any)
+                // NVIDIA-ONLY WAS|                self.s.m.cmp(c, pred::NE, bit, zero)
+                // NVIDIA-ONLY END
             }
             "f32" | "f16" => {
                 // Always false or true, NaNs included: constants, as for the
@@ -15425,7 +15902,10 @@ impl<'a> Lower<'a> {
             };
             // A table's constant view: its bytes where they lie
             // ([`Self::table_constants`]).
-            let placed = self.table_constants(src)?;
+            // NVIDIA-ONLY BEGIN
+            let placed = self.table_constants(src, None)?;
+            // NVIDIA-ONLY WAS|            let placed = self.table_constants(src)?;
+            // NVIDIA-ONLY END
             if placed.is_some() {
                 self.note_constants(src, None);
             }
@@ -15489,6 +15969,11 @@ impl<'a> Lower<'a> {
             let zero = self.s.m.i32(0);
             let k8 = self.s.m.i32(8);
             let straddles = self.s.m.cmp(c, pred::EQ, within, k3);
+            // NVIDIA-ONLY BEGIN
+            // Only a 16-bit access at 3 (mod 4) reaches into the next dword: none is made where
+            // the code cannot come to one ([`short_forms`]).
+            let two_dwords = bits == 16 && !(short_forms() && self.s.m.mod4_mask(byte, &self.shift_vals) & 1 << 3 == 0);
+            // NVIDIA-ONLY END
             if !store {
                 let mask = self.s.m.i8(1);
                 let align = self.s.m.i32(4);
@@ -15506,7 +15991,10 @@ impl<'a> Lower<'a> {
                 };
                 let low = dword(self, aligned);
                 let mut x = self.s.m.bin(c, Bin::LShr, low, shift);
-                if bits == 16 {
+                // NVIDIA-ONLY BEGIN
+                if two_dwords {
+                // NVIDIA-ONLY WAS|                if bits == 16 {
+                // NVIDIA-ONLY END
                     let high = dword(self, next);
                     let high = self.s.m.bin(c, Bin::Shl, high, k8);
                     let high = self.s.m.select(c, straddles, high, zero);
@@ -15541,7 +16029,10 @@ impl<'a> Lower<'a> {
                 self.s
                     .op(self.cur, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &args);
             }
-            if bits == 16 {
+            // NVIDIA-ONLY BEGIN
+            if two_dwords {
+            // NVIDIA-ONLY WAS|            if bits == 16 {
+            // NVIDIA-ONLY END
                 let second = self.begin_guarded(Some(straddles));
                 for (op, x) in [(and, keep_next), (or, set_next)] {
                     let args = [h, op, next, iu, iu, x];
@@ -18762,4 +19253,123 @@ mod f16_bits_tests {
         }
     }
 }
+// NVIDIA-ONLY END
+// NVIDIA-ONLY BEGIN
+
+#[cfg(test)]
+mod cmp_class_tests {
+    fn ref_cmp_class(x: u32, f16: bool, mask: u32) -> bool {
+        let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
+            (10, 15, 0x1F, 0x03FF, 0x0200)
+        } else {
+            (23, 31, 0xFF, 0x7F_FFFF, 0x40_0000)
+        };
+        let e = (x >> exp_sh) & exp_mask;
+        let m = x & mant_mask;
+        let neg = (x >> sign_sh) & 1 != 0;
+        let class = if e == exp_mask && m != 0 {
+            if x & quiet_bit != 0 { 1 } else { 0 }
+        } else {
+            let pos = if e == exp_mask {
+                9
+            } else if e == 0 {
+                if m == 0 { 6 } else { 7 }
+            } else {
+                8
+            };
+            if neg { 11 - pos } else { pos }
+        };
+        ((mask >> class) & 1) != 0
+    }
+
+    fn fast_cmp_class_model(x: u32, f16: bool, raw_mask: u32) -> Option<bool> {
+        let m = raw_mask & 0x3FF;
+        let (sign_bit, abs_mask, inf, min_norm, quiet_bit) = if f16 {
+            (0x8000u32, 0x7FFFu32, 0x7C00u32, 0x0400u32, 0x0200u32)
+        } else {
+            (0x8000_0000u32, 0x7FFF_FFFFu32, 0x7F80_0000u32, 0x0080_0000u32, 0x0040_0000u32)
+        };
+        let a = x & abs_mask;
+        match m {
+            0x000 => return Some(false),
+            0x3FF => return Some(true),
+            0x3FC => return Some(a <= inf),
+            0x1F8 => return Some(a < inf),
+            0x1FB => return Some(a != inf),
+            0x39F => return Some(a != 0),
+            _ => {}
+        }
+        let pos = |mask: u32| -> Option<bool> {
+            Some(match mask {
+                0x003 => a > inf,
+                0x002 => a >= (inf | quiet_bit),
+                0x001 => a.wrapping_sub(inf + 1) < quiet_bit - 1,
+                0x204 => a == inf,
+                0x207 => a >= inf,
+                0x060 => a == 0,
+                0x040 => x == 0,
+                0x020 => x == sign_bit,
+                0x200 => x == inf,
+                0x004 => x == (sign_bit | inf),
+                0x108 => a.wrapping_sub(min_norm) < inf - min_norm,
+                0x090 => a.wrapping_sub(1) < min_norm - 1,
+                0x0F0 => a < min_norm,
+                0x30C => a.wrapping_sub(min_norm) <= inf - min_norm,
+                0x1C0 => x < inf,
+                0x3C0 => x <= inf,
+                0x180 => x.wrapping_sub(1) < inf - 1,
+                0x380 => x.wrapping_sub(1) < inf,
+                0x100 => x.wrapping_sub(min_norm) < inf - min_norm,
+                0x080 => x.wrapping_sub(1) < min_norm - 1,
+                0x0C0 => x < min_norm,
+                0x038 => x.wrapping_sub(sign_bit) < inf,
+                0x03C => x.wrapping_sub(sign_bit) <= inf,
+                0x018 => x.wrapping_sub(sign_bit + 1) < inf - 1,
+                0x01C => x.wrapping_sub(sign_bit + 1) < inf,
+                0x008 => x.wrapping_sub(sign_bit | min_norm) < inf - min_norm,
+                0x010 => x.wrapping_sub(sign_bit + 1) < min_norm - 1,
+                0x030 => x.wrapping_sub(sign_bit) < min_norm,
+                _ => return None,
+            })
+        };
+        pos(m).or_else(|| pos(0x3FF ^ m).map(|r| !r))
+    }
+
+    #[test]
+    fn cmp_class_const_fast_paths_match_reference_exhaustively() {
+        let mut fast_masks = 0usize;
+        for m in 0..=0x3FFu32 {
+            if fast_cmp_class_model(0, true, m).is_none() {
+                continue;
+            }
+            fast_masks += 1;
+            // All 65,536 f16 bit patterns
+            for bits in 0..=0xFFFFu32 {
+                assert_eq!(
+                    fast_cmp_class_model(bits, true, m),
+                    Some(ref_cmp_class(bits, true, m)),
+                    "f16 mismatch for mask={m:#05x} bits={bits:#06x}"
+                );
+            }
+            // Boundary & representative f32 bit patterns
+            let f32_cases = [
+                0x0000_0000, 0x0000_0001, 0x0040_0000, 0x007F_FFFF,
+                0x0080_0000, 0x3F80_0000, 0x7F7F_FFFF, 0x7F80_0000,
+                0x7F80_0001, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF,
+                0x8000_0000, 0x8000_0001, 0x8040_0000, 0x807F_FFFF,
+                0x8080_0000, 0xBF80_0000, 0xFF7F_FFFF, 0xFF80_0000,
+                0xFF80_0001, 0xFFBF_FFFF, 0xFFC0_0000, 0xFFFF_FFFF,
+            ];
+            for bits in f32_cases {
+                assert_eq!(
+                    fast_cmp_class_model(bits, false, m),
+                    Some(ref_cmp_class(bits, false, m)),
+                    "f32 mismatch for mask={m:#05x} bits={bits:#010x}"
+                );
+            }
+        }
+        assert!(fast_masks >= 56, "expected >= 56 fast masks, got {fast_masks}");
+    }
+}
+
 // NVIDIA-ONLY END
