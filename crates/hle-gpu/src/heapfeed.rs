@@ -480,6 +480,264 @@ fn retain_unflushed_writes(writes: &mut Vec<SmallWrite>, first_unflushed: usize)
     writes.drain(..first_unflushed);
 }
 
+/// The fed heap's card buffer mapped for the CPU (write-combined card
+/// memory: `GPU_UPLOAD`, or NVAPI's CPU-visible video memory), mapped for
+/// the run (`HLE_FED_DIRECT=1`).
+/// Written by an announcement holding the stripes of its range
+/// ([`STRIPES_HELD`]), or by the first fill under the feed's lock; never
+/// read.
+///
+/// The way a console engine feeds the GPU what the CPU writes each frame:
+/// the CPU writes where the GPU reads, so there is no copy to send and no
+/// queue to wait for. Through the copy queue a gameplay frame of ours is
+/// some 25-33 MB in 2,700-12,000 copies (`cpu lever` line), each one
+/// recorded by the submission's thread.
+#[derive(Clone, Copy)]
+pub(crate) struct Direct(*mut u8);
+
+// SAFETY: the mapping lives for the run (the fed heap is never let go) and
+// each of its bytes is written by one thread at a time (its stripe's holder,
+// or the feed's at the first fill, before any announcement can see it).
+unsafe impl Send for Direct {}
+unsafe impl Sync for Direct {}
+
+impl Direct {
+    /// `base`, the mapped first byte of the fed heap's card buffer; `None`
+    /// for null (the buffer is not in card memory the CPU maps).
+    pub(crate) fn new(base: *mut u8) -> Option<Direct> {
+        (!base.is_null()).then_some(Direct(base))
+    }
+
+    /// The mapped first byte.
+    pub(crate) fn ptr(self) -> *mut u8 {
+        self.0
+    }
+}
+
+/// Title bytes `[from, to)` of the heap that begins at `start` into the
+/// mapped card buffer at `base`. The caller fences after its last piece
+/// ([`store_fence`]) and before it lets the bytes' stripes go.
+fn put_direct(base: Direct, start: usize, from: usize, to: usize) {
+    // SAFETY: `[from - start, to - start)` lies in the mapped buffer, which
+    // spans the heap's range.
+    take(from, unsafe { base.0.add(from - start) }, to - from);
+}
+
+/// [`put_direct`], then a store fence: write-combined stores are seen by
+/// the card's work submitted after they leave the CPU's buffers, and the
+/// fence makes them leave before any later submission.
+fn write_direct(base: Direct, start: usize, from: usize, to: usize) {
+    put_direct(base, start, from, to);
+    store_fence();
+}
+
+/// Writes to write-combined memory before this leave the CPU's buffers
+/// before any store after it.
+pub(crate) fn store_fence() {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE is part of x86-64.
+    unsafe {
+        std::arch::x86_64::_mm_sfence()
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    std::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// The mapped card buffer, once [`fill`] has written the whole heap into it
+/// (set before [`RANGE`]), where the fed heap lies in card memory the CPU
+/// maps ([`Direct`]).
+static DIRECT: OnceLock<Direct> = OnceLock::new();
+
+/// Title memory in stripes of `1 << STRIPE_SHIFT` bytes: the title's
+/// constant data is laid out in steps of as much, so two announcements meet
+/// in a stripe only if they announce the same bytes.
+const STRIPE_SHIFT: u32 = 8;
+/// The stripes a word of [`STRIPES_HELD`] names, 16 KiB of them.
+const WORD_SHIFT: u32 = STRIPE_SHIFT + 6;
+const STRIPE_WORDS: usize = 1024;
+/// The most one hold covers: a range is cut at multiples of it
+/// ([`spans`]), so the words of a hold never come round to its first.
+const SPAN: usize = 1 << 20;
+const _: () = assert!((STRIPE_WORDS << WORD_SHIFT).is_multiple_of(SPAN) && STRIPE_WORDS << WORD_SHIFT > SPAN);
+
+/// The stripes being written, a bit each ([`Stripes`]): an announcement
+/// written straight into the mapped card buffer ([`written_direct`]) holds
+/// those of its range, in place of the feed's lock or a shard's. It reads
+/// its bytes from title memory and writes them while it holds them, so of
+/// two announcements of the same bytes the one that writes them last read
+/// them last, as under the feed's lock; those of other bytes write at once.
+/// [`cards_own`] takes them all before the feed's lock.
+///
+/// Bits, not locks: the recording threads take neighbouring pieces of the
+/// same few pages. With a lock a page (2026-12-14, in the city) they met
+/// 3,700 times a frame on bytes that were not the same, and each piece had
+/// a fence of its own. Both ways timed on write-combined memory, 8 threads,
+/// 12,000 announcements: 9.3 ms of their time a frame, and 5.3 ms so.
+static STRIPES_HELD: [AtomicU64; STRIPE_WORDS] = [const { AtomicU64::new(0) }; STRIPE_WORDS];
+
+/// The stripes of `[from, to)`, held until dropped. Their words are taken
+/// in rising order, and a word's bits all at once or not at all, so two
+/// holders never wait for each other.
+struct Stripes {
+    from: usize,
+    to: usize,
+}
+
+/// The word of [`STRIPES_HELD`] `word` is kept in, and the bits of it
+/// `[from, to)` covers.
+fn stripe_bits(word: usize, from: usize, to: usize) -> (&'static AtomicU64, u64) {
+    let (first, last) = (from >> STRIPE_SHIFT, (to - 1) >> STRIPE_SHIFT);
+    let low = if word == first >> 6 { first & 63 } else { 0 };
+    let high = if word == last >> 6 { last & 63 } else { 63 };
+    (&STRIPES_HELD[word % STRIPE_WORDS], (u64::MAX >> (63 - high)) & (u64::MAX << low))
+}
+
+/// The time between two looks at a held stripe: a hold lasts well under a
+/// microsecond, so first with the processor kept, then given away.
+fn stripe_pause(round: &mut u32) {
+    *round += 1;
+    if *round < 200 {
+        std::hint::spin_loop();
+    } else if *round < 400 {
+        std::thread::yield_now();
+    } else {
+        // (The holder may be a thread of lower priority without a
+        // processor: a yield alone never gives it one.)
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
+}
+
+impl Stripes {
+    /// Holds the stripes of `[from, to)`, not empty and within one [`SPAN`].
+    /// A wait is counted with its time (`cpu lever`).
+    fn hold(from: usize, to: usize) -> Stripes {
+        debug_assert!(from < to && from / SPAN == (to - 1) / SPAN);
+        let mut waited: Option<std::time::Instant> = None;
+        for word in from >> WORD_SHIFT..=(to - 1) >> WORD_SHIFT {
+            let (cell, bits) = stripe_bits(word, from, to);
+            let mut round = 0;
+            loop {
+                let before = cell.fetch_or(bits, Ordering::Acquire);
+                if before & bits == 0 {
+                    break;
+                }
+                // Those this took beside the held ones go back.
+                cell.fetch_and(!(bits & !before), Ordering::Release);
+                waited.get_or_insert_with(std::time::Instant::now);
+                while cell.load(Ordering::Relaxed) & bits != 0 {
+                    stripe_pause(&mut round);
+                }
+            }
+        }
+        if let Some(since) = waited {
+            crate::cpulever::FEED_DIRECT[2].fetch_add(1, Ordering::Relaxed);
+            crate::cpulever::FEED_DIRECT[3].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        Stripes { from, to }
+    }
+}
+
+impl Drop for Stripes {
+    fn drop(&mut self) {
+        for word in self.from >> WORD_SHIFT..=(self.to - 1) >> WORD_SHIFT {
+            let (cell, bits) = stripe_bits(word, self.from, self.to);
+            cell.fetch_and(!bits, Ordering::Release);
+        }
+    }
+}
+
+/// Every stripe, held until dropped. One holder at a time: two of them,
+/// each with part of a word, would wait for each other.
+struct AllStripes(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl AllStripes {
+    fn hold() -> AllStripes {
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        for cell in &STRIPES_HELD {
+            // Each bit kept as it comes free, so that new holders cannot
+            // keep this waiting.
+            let (mut wanted, mut round) = (u64::MAX, 0);
+            loop {
+                wanted &= cell.fetch_or(wanted, Ordering::Acquire);
+                if wanted == 0 {
+                    break;
+                }
+                stripe_pause(&mut round);
+            }
+        }
+        AllStripes(one)
+    }
+}
+
+impl Drop for AllStripes {
+    fn drop(&mut self) {
+        for cell in &STRIPES_HELD {
+            cell.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// The card's own ranges as [`written_direct`] reads them ([`cards_own`]):
+/// written with every stripe held, read with one held, so the title's
+/// threads take no lock for them.
+struct DirectOwn(std::cell::UnsafeCell<Vec<(usize, usize)>>);
+
+// SAFETY: written only with every stripe held, read only with one held.
+unsafe impl Sync for DirectOwn {}
+
+static DIRECT_OWN: DirectOwn = DirectOwn(std::cell::UnsafeCell::new(Vec::new()));
+
+/// `[from, to)` cut at multiples of [`SPAN`], in order.
+fn spans(from: usize, to: usize) -> impl Iterator<Item = (usize, usize)> {
+    let mut at = from;
+    std::iter::from_fn(move || {
+        let till = ((at / SPAN + 1) * SPAN).min(to);
+        let span = (at, till);
+        at = at.max(till);
+        (span.0 < span.1).then_some(span)
+    })
+}
+
+/// [`written`] where the card buffer is mapped ([`DIRECT`]): the range's
+/// parts outside the card's own ranges ([`DIRECT_OWN`]) written with its
+/// stripes held, and one fence. No feed lock, no shard, no copy.
+/// False where it does not apply (not mapped, or the heap not made yet).
+fn written_direct(address: usize, end: usize, event: Event) -> bool {
+    let Some(&base) = DIRECT.get() else { return false };
+    let (start, stop) = (RANGE[0].load(Ordering::Acquire) as usize, RANGE[1].load(Ordering::Acquire) as usize);
+    if stop == 0 {
+        return false;
+    }
+    let (from, to) = (address.max(start), end.min(stop));
+    if from >= to {
+        return true;
+    }
+    let held = std::time::Instant::now();
+    let mut kept = 0;
+    for (at, till) in spans(from, to) {
+        let stripes = Stripes::hold(at, till);
+        // SAFETY: a stripe is held ([`DirectOwn`]).
+        let pieces = outside(at, till, unsafe { &*DIRECT_OWN.0.get() });
+        for (a, b) in pieces {
+            put_direct(base, start, a, b);
+            kept += b - a;
+        }
+        store_fence();
+        drop(stripes);
+    }
+    count(2 * event as usize, 1);
+    count(2 * event as usize + 1, kept as u64);
+    crate::cpulever::FEED_DIRECT[0].fetch_add(1, Ordering::Relaxed);
+    crate::cpulever::FEED_DIRECT[1].fetch_add(kept as u64, Ordering::Relaxed);
+    if kept < to - from {
+        count(REFUSED, 1);
+        count(REFUSED + 1, (to - from - kept) as u64);
+    }
+    count(HELD_US, held.elapsed().as_micros() as u64);
+    true
+}
+
 /// What the feed holds, under one lock: an announcement takes its bytes and
 /// queues its copy under it, so the copies are queued in the order the
 /// bytes were taken, whatever threads announce.
@@ -1287,7 +1545,7 @@ fn no_upload_memory() {
 /// what was made is dropped with the lock let go. False if no upload memory
 /// could be had for it (the heap is then not fed), or if another fill came
 /// first.
-pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+pub(crate) fn fill(shadow: &Arc<Shadow>, direct: Option<Direct>) -> bool {
     let (start, len) = shadow.span();
     let (start, end) = (start as usize, (start + len) as usize);
     let mut made: Option<Made> = None;
@@ -1302,7 +1560,15 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         if check_on() {
             feed.model = Some(vec![0; end - start]);
         }
-        if let Err(want) = feed.queue(start, start, end, &mut made, None) {
+        // With the check the heap goes through the copies (the model is
+        // fed there), mapped or not.
+        #[cfg(feature = "diagnostics")]
+        let direct = if check_on() { None } else { direct };
+        if let Some(base) = direct {
+            // The whole heap straight into the mapped buffer, under the
+            // feed's lock, before any announcement can find the range.
+            write_direct(base, start, start, end);
+        } else if let Err(want) = feed.queue(start, start, end, &mut made, None) {
             #[cfg(feature = "diagnostics")]
             {
                 feed.model = None;
@@ -1330,13 +1596,30 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         feed.heap = Some(Heap { start, end, shadow: shadow.clone() });
         // (Before the range: a caller that finds the range finds the copy.)
         let _ = FED.set(shadow.clone());
+        if let Some(direct) = direct {
+            // The card's own ranges as last told, for the direct writes from
+            // the first one on ([`cards_own`] keeps them after).
+            let stripes = AllStripes::hold();
+            let own = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner()).as_deref().cloned().unwrap_or_default();
+            // SAFETY: every stripe is held ([`DirectOwn`]).
+            unsafe { *DIRECT_OWN.0.get() = own };
+            drop(stripes);
+            let _ = DIRECT.set(direct);
+        }
         RANGE[0].store(start as u64, Ordering::Release);
         RANGE[1].store(end as u64, Ordering::Release);
         drop(feed);
         drop(made);
         tracing::info!(
             "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at the \
-             title's announcements through the copy queue; nothing compared, nothing fetched back, no guards"
+             title's announcements {}; nothing compared, nothing fetched back, no guards",
+            if direct.is_some() {
+                "written straight into it (card memory the CPU maps, HLE_FED_DIRECT), with no copies"
+            } else if crate::shadow::fed_direct_allowed() {
+                "through the copy queue (HLE_FED_DIRECT is on, but the card memory the CPU maps could not be had)"
+            } else {
+                "through the copy queue"
+            }
         );
         return true;
     }
@@ -1507,6 +1790,9 @@ pub fn written(address: usize, len: usize, event: Event) {
     if stop != 0 && (address >= stop || end <= start) {
         return;
     }
+    if stop != 0 && written_direct(address, end, event) {
+        return;
+    }
     if written_sharded(address, end, event) {
         return;
     }
@@ -1607,15 +1893,26 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
-    {
+    let changed = {
         let mut shared = CARDS_OWN.write().unwrap_or_else(|e| e.into_inner());
         // Told at every frame flip, mostly the same: kept, so the threads' copies stay good.
-        if shared.as_deref() != Some(&joined) {
+        let changed = shared.as_deref() != Some(&joined);
+        if changed {
             *shared = Some(Arc::new(joined.clone()));
             CARDS_OWN_GEN.fetch_add(1, Ordering::Release);
         }
-    }
+        changed
+    };
     CARDS_OWN_ANY.store(!joined.is_empty(), Ordering::Release);
+    if changed {
+        // Every stripe: no direct announcement is writing while the ranges
+        // change ([`written_direct`]). Let go before the feed's lock (the
+        // first fill takes the stripes holding it).
+        let stripes = AllStripes::hold();
+        // SAFETY: every stripe is held ([`DirectOwn`]).
+        unsafe { *DIRECT_OWN.0.get() = joined.clone() };
+        drop(stripes);
+    }
     feed().cards_own = joined;
 }
 
@@ -3128,6 +3425,106 @@ mod coalesce_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_is_cut_at_the_spans_bounds_and_its_bits_are_its_stripes() {
+        let (from, to) = (5 * SPAN - 10, 7 * SPAN + 3);
+        assert_eq!(spans(from, to).collect::<Vec<_>>(), vec![(from, 5 * SPAN), (5 * SPAN, 6 * SPAN), (6 * SPAN, 7 * SPAN), (7 * SPAN, to)]);
+        assert_eq!(spans(from, from).count(), 0);
+        let stripe = 1usize << STRIPE_SHIFT;
+        let word = 1usize << WORD_SHIFT;
+        assert_eq!(stripe_bits(0, 0, 1).1, 1);
+        assert_eq!(stripe_bits(0, stripe - 1, stripe + 1).1, 0b11);
+        assert_eq!(stripe_bits(0, 0, word).1, u64::MAX);
+        assert_eq!(stripe_bits(0, word - 1, 2 * word).1, 1 << 63);
+        assert_eq!(stripe_bits(1, word - 1, word + 1).1, 1);
+        // The words of a span, however it lies, are apart.
+        let held: std::collections::BTreeSet<usize> = (0..SPAN >> WORD_SHIFT).map(|w| (w + 3 * (SPAN >> WORD_SHIFT)) % STRIPE_WORDS).collect();
+        assert_eq!(held.len(), SPAN >> WORD_SHIFT);
+    }
+
+    /// What every stripe's holder excludes: no range is held meanwhile, and
+    /// nobody waits for good, whatever ranges meet.
+    #[test]
+    fn all_stripes_are_held_only_when_no_range_is() {
+        let inside = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for t in 0..6usize {
+                let inside = &inside;
+                scope.spawn(move || {
+                    for round in 0..3000usize {
+                        let from = (t * 977 + round * 131) % (SPAN - 70_000);
+                        let held = Stripes::hold(from, from + 1 + (round * 7919) % 70_000);
+                        inside.fetch_add(1, Ordering::SeqCst);
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        drop(held);
+                    }
+                });
+            }
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        let held = AllStripes::hold();
+                        for _ in 0..50 {
+                            assert_eq!(inside.load(Ordering::SeqCst), 0);
+                        }
+                        drop(held);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn direct_writes_land_at_the_range_offset_and_nowhere_else() {
+        // Title memory: a heap of 64 bytes at `title`; the "card buffer" a
+        // plain buffer standing in for the mapped one.
+        let title: Vec<u8> = (0..64u8).collect();
+        let start = title.as_ptr() as usize;
+        let mut card = vec![0xEEu8; 64];
+        let base = Direct::new(card.as_mut_ptr()).expect("not null");
+        write_direct(base, start, start + 8, start + 20);
+        write_direct(base, start, start + 60, start + 64);
+        for (i, &b) in card.iter().enumerate() {
+            let wanted = if (8..20).contains(&i) || (60..64).contains(&i) { i as u8 } else { 0xEE };
+            assert_eq!(b, wanted, "byte {i}");
+        }
+        assert!(Direct::new(std::ptr::null_mut()).is_none());
+    }
+
+    #[test]
+    fn under_the_stripes_the_last_writer_of_some_bytes_read_them_last() {
+        // Ours: 8 threads write ranges that meet in part, in a stand-in card
+        // buffer, from title memory they change while they hold the stripes,
+        // as `written_direct` does; at the end the card holds what title
+        // memory holds.
+        const LEN: usize = 80 << STRIPE_SHIFT;
+        let title = std::sync::Arc::new((0..LEN).map(|_| std::sync::atomic::AtomicU8::new(0)).collect::<Vec<_>>());
+        let mut card = vec![0u8; LEN];
+        let base = Direct::new(card.as_mut_ptr()).expect("not null");
+        let start = title.as_ptr() as usize;
+        std::thread::scope(|scope| {
+            for t in 0..8usize {
+                let title = title.clone();
+                scope.spawn(move || {
+                    for round in 0..400usize {
+                        let from = (t * 613 + round * 257) % (LEN / 2);
+                        let to = from + 1 + (round * 7919) % (LEN / 2);
+                        for (at, till) in spans(start + from, start + to) {
+                            let _held = Stripes::hold(at, till);
+                            for byte in &title[at - start..till - start] {
+                                byte.store((t * 31 + round) as u8, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            write_direct(base, start, at, till);
+                        }
+                    }
+                });
+            }
+        });
+        for (i, (c, t)) in card.iter().zip(title.iter()).enumerate() {
+            assert_eq!(*c, t.load(std::sync::atomic::Ordering::Relaxed), "byte {i}");
+        }
+    }
 
     fn old_outside(from: usize, to: usize, skip: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();

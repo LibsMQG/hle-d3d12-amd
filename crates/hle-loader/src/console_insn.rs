@@ -32,7 +32,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCa
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
     PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOCACHE, PAGE_READONLY, PAGE_READWRITE,
-    PAGE_WRITECOMBINE, PAGE_WRITECOPY, VirtualProtect, VirtualQuery,
+    PAGE_WRITECOMBINE, PAGE_WRITECOPY, VirtualQuery,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
@@ -822,11 +822,11 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
     // given its protection back; the store is atomic, so a thread running
     // the code sees the old instruction or the jump.
     let replaced = unsafe {
-        let writable = VirtualProtect(word as *const _, 8, PAGE_EXECUTE_READWRITE, &mut old) != 0;
+        let writable = crate::bigcode::protect(word as usize, 8, PAGE_EXECUTE_READWRITE, &mut old) != 0;
         if writable {
             let cell = AtomicU64::from_ptr(word as *mut u64);
             let _ = cell.fetch_update(Relaxed, Relaxed, |v| Some((v & !mask) | jump));
-            VirtualProtect(word as *const _, 8, old, &mut old);
+            crate::bigcode::protect(word as usize, 8, old, &mut old);
             FlushInstructionCache(GetCurrentProcess(), at as *const _, 2);
         }
         writable

@@ -266,10 +266,90 @@ mod tests {
     }
 }
 
+/// Hitches whose stacks are printed at most in a run ([`hitch_ms`]).
+const HITCHES: u32 = 12;
+/// The least time between two of them: one load is many long frames.
+const HITCH_APART: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `HLE_HITCH_STACKS=<milliseconds>` (diagnostic, off by default): a frame
+/// that lasts this long has every thread's stack printed while it lasts, and
+/// again at twice the time, to name what a one-second hitch waits for. 100 at
+/// least; `None` when off.
+fn hitch_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| parse_hitch_ms(std::env::var("HLE_HITCH_STACKS").ok().as_deref()))
+}
+
+fn parse_hitch_ms(value: Option<&str>) -> Option<u64> {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&ms| ms > 0).map(|ms| ms.max(100))
+}
+
+/// Which hitches have their stacks printed.
+#[derive(Default)]
+struct Hitches {
+    said: u32,
+    last: Option<std::time::Instant>,
+    /// Prints made in the frame that lasts now (0 to 2).
+    here: u64,
+}
+
+impl Hitches {
+    fn new_frame(&mut self) {
+        self.here = 0;
+    }
+
+    /// Whether the stacks are due, `ms` into a frame, with the limit at `limit`.
+    fn due(&mut self, ms: u64, limit: u64, now: std::time::Instant) -> bool {
+        if self.here >= 2 || ms < limit.saturating_mul(self.here + 1) {
+            return false;
+        }
+        if self.here == 0 {
+            if self.said >= HITCHES || self.last.is_some_and(|at| now.duration_since(at) < HITCH_APART) {
+                return false;
+            }
+            self.said += 1;
+            self.last = Some(now);
+        }
+        self.here += 1;
+        true
+    }
+}
+
+#[cfg(test)]
+mod hitch_tests {
+    use super::{HITCH_APART, HITCHES, Hitches, parse_hitch_ms};
+
+    #[test]
+    fn the_limit_is_off_unless_a_number_is_given() {
+        for off in [None, Some(""), Some("0"), Some("soon"), Some("-5")] {
+            assert_eq!(parse_hitch_ms(off), None, "{off:?}");
+        }
+        assert_eq!(parse_hitch_ms(Some(" 350 ")), Some(350));
+        assert_eq!(parse_hitch_ms(Some("5")), Some(100));
+    }
+
+    #[test]
+    fn a_long_frame_is_printed_twice_and_the_next_only_after_a_while() {
+        let start = std::time::Instant::now();
+        let mut h = Hitches::default();
+        assert!(!h.due(300, 350, start));
+        assert!(h.due(400, 350, start));
+        assert!(!h.due(500, 350, start));
+        assert!(h.due(700, 350, start));
+        assert!(!h.due(5000, 350, start));
+        h.new_frame();
+        assert!(!h.due(400, 350, start));
+        for i in 1..=2 * HITCHES {
+            h.new_frame();
+            assert_eq!(h.due(400, 350, start + HITCH_APART * i), i < HITCHES, "{i}");
+        }
+    }
+}
+
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    if after_s() == 0 {
+    if after_s() == 0 && hitch_ms().is_none() {
         return;
     }
     ONCE.call_once(|| {
@@ -280,6 +360,7 @@ pub(crate) fn start() {
             // Said at the time, and once more at three times it (what
             // moved between the two tells a slow wait from a stuck one).
             let mut said = 0;
+            let mut hitches = Hitches::default();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 COARSE.store(now_ms(), Relaxed);
@@ -287,6 +368,22 @@ pub(crate) fn start() {
                 let now = crate::frame::current();
                 if now != frame {
                     (frame, since, said) = (now, std::time::Instant::now(), 0);
+                    hitches.new_frame();
+                    continue;
+                }
+                if let (Some(limit), Some(dump)) = (hitch_ms(), STACKS.get()) {
+                    let ms = since.elapsed().as_millis() as u64;
+                    if hitches.due(ms, limit, std::time::Instant::now()) {
+                        say(&format!("hitch: frame {frame} lasts {ms} ms so far (HLE_HITCH_STACKS)"));
+                        dump();
+                        tracing::warn!(
+                            frame,
+                            took_ms = since.elapsed().as_millis() as u64 - ms,
+                            "stall: hitch: end of the stacks"
+                        );
+                    }
+                }
+                if after_s() == 0 {
                     continue;
                 }
                 let s = since.elapsed().as_secs();

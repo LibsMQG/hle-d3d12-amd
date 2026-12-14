@@ -84,6 +84,8 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     if !loaded.info.is_dll() {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
+        // SAFETY: as above, and nothing else knows the address yet.
+        unsafe { crate::bigcode::settle(loaded.base(), &loaded.info) }?;
     }
     tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),

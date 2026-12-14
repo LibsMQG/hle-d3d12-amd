@@ -62,6 +62,11 @@ pub enum Target {
     /// The title's first-person view (`hle_system::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// The people on the streets (`hle_system::population`), as a part of the
+    /// title's own number: 0 to 1.
+    CrowdDensity,
+    /// The vehicles, as [`Target::CrowdDensity`].
+    TrafficDensity,
     /// Display language for the layer's menu, overlay and advisor
     /// (`hle_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -93,6 +98,7 @@ impl Target {
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -115,6 +121,8 @@ impl Target {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => false,
         }
     }
@@ -198,6 +206,9 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// Parts of the title's own number of people or vehicles. None above it: the
+/// title's pools are sized for its own.
+const POPULATION: &[Choice] = &[c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -488,6 +499,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("HLE_FIRST_PERSON"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd",
+        about: "Scales down the people on the streets, as a part of the game's own number (100%). Fewer are less work for the processor, the limit in the city. Counts for whoever appears from then on. Game build 1.0.2.1 only.",
+        target: Target::CrowdDensity,
+        choices: POPULATION,
+        when: When::Now,
+        env: Some("HLE_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic",
+        about: "Scales down the vehicles, driven and parked, as a part of the game's own number (100%). Fewer are less work for the processor, the limit in the city. Counts for those that appear from then on. Game build 1.0.2.1 only.",
+        target: Target::TrafficDensity,
+        choices: POPULATION,
+        when: When::Now,
+        env: Some("HLE_TRAFFIC_DENSITY"),
     },
     Setting {
         key: "scaling_mode",

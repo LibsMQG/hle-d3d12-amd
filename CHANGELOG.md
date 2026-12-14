@@ -3,6 +3,42 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-14 Less work for the processor: the card's memory, echoes
+
+- Engine, AMD cards with resizable BAR: what the processor prepares for the card at each frame is written straight into the card's memory, with no queue of copies. On an RX 7900 XTX preparing those copies took about 5 ms of the threads' time a frame, now under 1; how much of it reaches the frame rate is not proven. Other cards keep the copies.
+- Engine: the long end of the echo of rooms, tunnels and streets is computed in larger pieces, less often, with the same sound: up to five times less work in our benchmark.
+- Engine: who prepares the graphics card's commands, the engine's threads or the game's, is tried again less and less often once the same one keeps winning. The trial ran every minute, and half of its twelve seconds went the slower way: on a Ryzen 9 5900X in the city frames of 34 ms in place of 28.
+- The first two were played for several drives on an RX 7900 XTX with nothing out of place. The launcher's Lab turns each off ("Turn a fix off").
+- Launcher, Lab, "Try something new", off by default: **The game's code on larger memory pages** (played, its gain is not proven) and **Keep sounds that are played again and again** (the same sound to the last bit in our tests; not tried in game yet).
+- No shader and no pipeline is made again.
+
+## 2026-12-14 Ray tracing and streaming: less work for the processor in the city
+
+- Engine: the game updates the ray tracing of every character and moving object at each frame, on one thread the rest of the frame waits for. That work is now shorter: an object's triangles are decoded once and kept, the game's descriptions are read without a call into Windows for each number, and the table of all objects is made again only where one changed. The picture is the same.
+- Engine: while you move, the shapes that arrive are copied without a call into Windows, the memory of what you leave behind goes back to Windows on a thread of its own, and the memory textures are read into is not cleaned first.
+- Engine: the game's thread that puts in place what arrives as you move, which the frame waits for, no longer stands in line behind the game's other threads.
+- Engine: the threads that prepare the graphics card's commands, which the frame waits for, run at the level of the game's own working threads.
+- Lab: "The game goes ahead of other programs" gives the game the processors first while you play. Off by default.
+- The launcher's Lab can turn each one off ("Turn a fix off").
+- Community work in part; what it gains in game is not measured by us yet. No shader and no pipeline is made again.
+
+## 2026-12-14 Crowd and traffic
+
+- New in the F10 menu and in the launcher (Graphics, Quality): **Crowd** and **Traffic**, from 0% to 100% of the game's own number. Fewer people and vehicles are less work for the processor, which is the limit in the city. At 100%, the default, nothing changes.
+- They count at once in game, without a pause, for the people and vehicles that appear from then on. Game build 1.0.2.1 only.
+- Community work in part; what they gain is not measured by us yet.
+
+## 2026-12-13 Anti-Lag 2 that works, and a switch for the city frame rate
+
+- Engine, AMD cards: Anti-Lag 2 now does its work. It was turned on in the driver, but the call that shortens the delay of the controls was never made. The launcher's Anti-Lag choice and the F10 menu turn it on and off as before.
+- Launcher, Lab, "Try something new": the game's drawing threads go first, for the frame rate in the city. Off by default.
+- Engine: the long hitches (about a second) when many textures arrive at once while you move through the city. Up to a dozen threads made the same memory in the same moment and threw most of it away; now one makes it, in smaller pieces and of a kind Windows hands out without a wait, and the next piece is made ahead. The launcher's Lab can turn it off.
+- Engine: less repeated work for the processor and the card: copies planned in one pass, short memory reads copied quicker, buffers compared once per submission, shared ray-tracing memory listed once.
+- Engine: when the graphics driver resets the card during a wait, the run ends with a message that says so, instead of a frozen picture and the game's own crash.
+- Launcher, Lab, "Try something new": less work queued ahead of the graphics card, for games that freeze after a while because the card stops answering. Off by default; it can lower the frame rate.
+- Launcher, Lab, "Try something new": large submissions sent to AMD and Intel cards in two groups, so the card starts sooner. Off by default, not measured on AMD yet.
+- Community work in part. No shader and no pipeline is made again.
+
 ## 2026-12-13 Shaders that wait less on the memory, on NVIDIA cards
 
 - Engine, NVIDIA cards only: most of a shader's numbers are read in one step instead of three (list, place, number). On other players' RTX 40 and 50 cards this took 0.7 to 1.7 ms off a frame.

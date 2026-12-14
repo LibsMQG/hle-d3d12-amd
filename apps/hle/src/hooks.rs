@@ -2933,6 +2933,97 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
+/// The title's answers on how many people and vehicles to spawn, as they were.
+static PEOPLE_WANTED: AtomicUsize = AtomicUsize::new(0);
+static PEOPLE: AtomicUsize = AtomicUsize::new(0);
+static PEOPLE_AT_PLACES: AtomicUsize = AtomicUsize::new(0);
+static VEHICLES: AtomicUsize = AtomicUsize::new(0);
+static VEHICLES_PARKED: AtomicUsize = AtomicUsize::new(0);
+
+/// In place of one of them: the function as it was, its f32 answer in xmm0 multiplied by the
+/// option's part (`hle_system::population`). No other register is touched: a caller compiled with
+/// the function in sight may count on those it leaves alone. The stack is on 16 bytes at the call.
+macro_rules! population_hook {
+    ($name:ident, $original:ident, $part:ident) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "sub rsp, 0x28",
+                "call qword ptr [rip + {original}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {part}]",
+                "add rsp, 0x28",
+                "ret",
+                original = sym $original,
+                part = sym hle_system::population::$part,
+            )
+        }
+    };
+}
+
+population_hook!(people_wanted, PEOPLE_WANTED, CROWD);
+population_hook!(people, PEOPLE, CROWD);
+population_hook!(people_at_places, PEOPLE_AT_PLACES, CROWD);
+population_hook!(vehicles, VEHICLES, TRAFFIC);
+population_hook!(vehicles_parked, VEHICLES_PARKED, TRAFFIC);
+
+/// Detours the title's spawn multipliers in the image at `base`, if it is a build we have them
+/// for: the `crowd_density` and `traffic_density` options then scale them. Call before the title
+/// runs.
+pub fn population(blake3_hex: &str, base: usize) {
+    let Some(p) = hle_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("hook: none for this build (population): the crowd and traffic options do nothing");
+        return;
+    };
+    let place = |name: &str, f: &hle_game::hooks::Function, hook: extern "C" fn(), original: &AtomicUsize| {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+        // code runs yet; the hook keeps the function's answer's register and all the others.
+        match unsafe { hle_loader::detour(base + f.rva, f.entry, f.rip_relative, hook as *const () as usize, original) } {
+            Ok(()) => {
+                tracing::debug!("hook: {name} at title+{:#x} (population)", f.rva);
+                true
+            }
+            Err(e) => {
+                tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; that part of the population stays the title's own", f.rva);
+                false
+            }
+        }
+    };
+    // Every one is tried: each works without the others, the menu says when one is missing.
+    let crowd = [
+        place("people wanted", &p.people_wanted, people_wanted, &PEOPLE_WANTED),
+        place("people", &p.people, people, &PEOPLE),
+        place("people at places", &p.people_at_places, people_at_places, &PEOPLE_AT_PLACES),
+    ];
+    let traffic = [
+        place("vehicles", &p.vehicles, vehicles, &VEHICLES),
+        place("vehicles parked", &p.vehicles_parked, vehicles_parked, &VEHICLES_PARKED),
+    ];
+    hle_system::population::hooked(crowd.iter().all(|&ok| ok), traffic.iter().all(|&ok| ok));
+}
+
+#[cfg(test)]
+mod population_tests {
+    use super::*;
+
+    extern "C" fn answer() -> f32 {
+        0.8
+    }
+
+    /// The answer comes back as it was with the option at the title's own, and its part with one
+    /// chosen.
+    #[test]
+    fn the_hook_scales_the_answer() {
+        PEOPLE.store(answer as *const () as usize, Ordering::Release);
+        // SAFETY: the hook returns what the function it calls does, a f32.
+        let hook: extern "C" fn() -> f32 = unsafe { std::mem::transmute(people as *const ()) };
+        hle_system::population::ask_crowd(None);
+        assert_eq!(hook().to_bits(), 0.8_f32.to_bits());
+        hle_system::population::ask_crowd(Some(0.5));
+        assert_eq!(hook(), 0.4);
+        hle_system::population::ask_crowd(None);
+    }
+}
+
 /// Mip streaming's decisions as they were, for the diagnostics counts
 /// (`hle_gpu::texevents::mips`): add entry, eligible, lower caps,
 /// records' expiry, handle release, record init, owner band (the swap-in's

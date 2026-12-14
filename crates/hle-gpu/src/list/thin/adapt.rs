@@ -38,6 +38,14 @@
 //! camera turning, 40% of the time in the 12-10 logs) then keeps the way
 //! the tally favours instead of always the title's threads. A trial the
 //! title's threads win outright still wins: fresh frames over old ones.
+//!
+//! A trial costs: half of its twelve seconds run the worse way, and frames
+//! of two lengths in turn are seen. On a 5900X with an RX 7900 XTX in the
+//! city the title's threads made frames of 34.2 ms, ours of 28.2 (a trace of
+//! 2026-12-14, 179 and 926 frames), so a trial a minute took about half a
+//! millisecond off every frame. A way that a trial confirms is therefore
+//! kept twice as long each time, up to [`LONGEST`]; a change of way starts
+//! at [`HOLD`] again, and so does one the tally speaks against.
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +58,8 @@ const SETTLE: Duration = Duration::from_millis(200);
 pub(super) const PAIRS: usize = 6;
 /// How long the better way is kept before the next trial.
 pub(super) const HOLD: Duration = Duration::from_secs(60);
+/// The longest a way confirmed again and again is kept.
+pub(super) const LONGEST: Duration = Duration::from_secs(8 * 60);
 /// After a trial that could compare too few pairs (menus, a loading screen),
 /// how long until the next: not [`HOLD`], which kept the title's threads for
 /// the first ~33 s in the world after every start (a community tester, -12%).
@@ -197,6 +207,8 @@ pub(super) struct Verdict {
     /// Whether the way came from this PC's tally ([`Learned`]), the trial
     /// itself deciding nothing.
     pub(super) learned: bool,
+    /// How long the way is kept before the next trial.
+    pub(super) keep: Duration,
 }
 
 /// The score ratios (ours over the title's) of the pairs of like load.
@@ -221,7 +233,7 @@ pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
     // Most pairs, and at least half the trial's (a trial of few usable
     // pairs keeps the title's threads).
     let defer = n * 2 >= PAIRS && wins * 2 > n && ratio < 1.0 - MARGIN;
-    Verdict { defer, pairs: n, wins, ratio, learned: false }
+    Verdict { defer, pairs: n, wins, ratio, learned: false, keep: HOLD }
 }
 
 /// Whether the title's threads won the trial outright (enough pairs, most
@@ -250,6 +262,8 @@ pub(super) struct Adapt {
     drawn: Option<u64>,
     /// This PC's tally, when learning ([`Learned`]).
     learned: Option<Learned>,
+    /// The way the last trial that decided kept, and for how long.
+    kept: Option<(bool, Duration)>,
 }
 
 impl Adapt {
@@ -262,6 +276,7 @@ impl Adapt {
             last_ms: None,
             drawn: None,
             learned: None,
+            kept: None,
         }
     }
 
@@ -339,8 +354,18 @@ impl Adapt {
                     }
                 }
                 self.defer = v.defer;
-                let next = if v.pairs * 2 < PAIRS { RETRY } else { HOLD };
-                self.phase = Phase::Keeping { until: now + next };
+                v.keep = if v.pairs * 2 < PAIRS {
+                    RETRY
+                } else {
+                    let against = self.learned.is_some_and(|l| l.way() == Some(!v.defer));
+                    let keep = match self.kept {
+                        Some((way, keep)) if way == v.defer && !against => (keep * 2).min(LONGEST),
+                        _ => HOLD,
+                    };
+                    self.kept = Some((v.defer, keep));
+                    keep
+                };
+                self.phase = Phase::Keeping { until: now + v.keep };
                 Some(v)
             }
         }
@@ -507,6 +532,28 @@ mod tests {
         assert_eq!(c.pairs, LEARNED_PRIOR);
         assert!((c.ratio() - l.ratio()).abs() < 1e-9);
         assert_eq!(Learned::default().way(), None);
+    }
+
+    #[test]
+    fn a_way_confirmed_is_kept_longer_and_a_change_starts_over() {
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let mut a = Adapt::new(at);
+        let v = run(&mut a, &mut at, &mut drawn, 40.0 * 60.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
+        let keeps: Vec<u64> = v.iter().map(|v| v.keep.as_secs()).collect();
+        assert_eq!(keeps[..5], [60, 120, 240, 480, 480], "{keeps:?}");
+        assert!(v.iter().all(|v| v.defer));
+        // Then the title's threads win: kept for the first hold only.
+        let v = run(&mut a, &mut at, &mut drawn, 9.0 * 60.0, |defer, _| (if defer { 40.0 } else { 33.0 }, 6000));
+        assert!(!v[0].defer && v[0].keep == HOLD, "{v:?}");
+    }
+
+    #[test]
+    fn a_way_the_tally_speaks_against_is_not_kept_longer() {
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let prior = Learned { pairs: 24, wins: 24, sum_log: 24.0 * 0.5f64.ln() };
+        let mut a = Adapt::learning(at, prior);
+        let v = run(&mut a, &mut at, &mut drawn, 160.0, |defer, _| (if defer { 40.0 } else { 33.0 }, 6000));
+        assert!(v.len() >= 2 && v.iter().all(|v| !v.defer && v.keep == HOLD), "{v:?}");
     }
 
     #[test]

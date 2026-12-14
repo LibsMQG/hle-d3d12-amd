@@ -21,8 +21,10 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod asideup;
 mod askwhy;
 mod texheap;
+mod turns;
 mod workers;
 mod nvcompiler;
 mod nvidia;
@@ -149,6 +151,7 @@ mod texlevels;
 mod tdr;
 mod texture;
 mod titleviews;
+mod turn;
 pub mod planes;
 mod stall;
 pub mod streamed;

@@ -510,15 +510,17 @@ const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idl
 
 // The game's settings that rebuild its shaders when changed in game (launcher/src/lab.rs PICTURE), in
 // its own settings.ini like the F10 menu's: chosen here before Start, the last change counts.
-const PIC_KEYS = ['taa', 'motion_blur', 'scaling_mode', 'sync_interval'];
+const PIC_KEYS = ['crowd_density', 'traffic_density', 'taa', 'motion_blur', 'scaling_mode', 'sync_interval'];
+// Those that count at once in game, with no pause (lab.rs LIVE).
+const PIC_LIVE = ['crowd_density', 'traffic_density'];
 // The game's own value where it is known (crates/hle-game/src/settings.rs): the title sets taa 2.
 // The game's own values measured on this PC (engine's title-values-<console>.ini), shown before a
 // start with the new engine wrote the file: World detail High (series-x). From the run log of
 // 2026-12-10 15:58 ("the title's first settings apply") and taa from the engine's own words.
 const TITLE_OWN = {
   'series-x': { taa: '2', motion_blur: 'on', desired_fps: '30', directional_shadow_quality: 'high', rt_directional_shadows: 'low',
-    rt_local_shadows: 'low', shadow_alpha_shadow_quality: 'medium', shadow_grass_shadows: 'medium' },
-  'series-s': {},
+    rt_local_shadows: 'low', shadow_alpha_shadow_quality: 'medium', shadow_grass_shadows: 'medium', crowd_density: '100%', traffic_density: '100%' },
+  'series-s': { crowd_density: '100%', traffic_density: '100%' },
 };
 let pic = null;           // as the exe read them: { rows[], file, values{}, why, running, said }
 let picAsked = false;
@@ -2282,10 +2284,11 @@ function picFactRow(key) {
   const ctl = h('select', { id: 'pic-' + key, 'aria-label': r.label, disabled: !!pic.running, onchange: e => picSet(key, e.target.value) },
     ownOptions(pic, key, r.values, now));
   return h('div', { class: 'row' },
-    h('div', { class: 'what' }, h('div', { class: 'name' }, r.label, h('span', { class: 'tag f10', title: 'Changed in game, it rebuilds shaders' }, 'Shader rebuild'),
+    h('div', { class: 'what' }, h('div', { class: 'name' }, r.label, PIC_LIVE.includes(key) ? null : h('span', { class: 'tag f10', title: 'Changed in game, it rebuilds shaders' }, 'Shader rebuild'),
       now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null),
       h('div', { class: 'note' }, r.about),
-      h('div', { class: 'note' }, 'Changed in game (F10), it rebuilds shaders: a pause of a few seconds. Set here, it is ready at Start; the last change counts.'),
+      h('div', { class: 'note' }, PIC_LIVE.includes(key) ? 'Also in the F10 menu, with no pause; the last change counts.'
+        : 'Changed in game (F10), it rebuilds shaders: a pause of a few seconds. Set here, it is ready at Start; the last change counts.'),
       pic.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change it in the F10 menu; it shows here at once. Here it changes with the game closed.') : null,
       key === picLast && pic.said ? h('div', { class: 'say', style: 'margin-top:5px;color:' + (pic.said.level === 'bad' ? 'var(--bad)' : 'var(--ok)') }, pic.said.text) : null),
     h('div', { class: 'ctl' }, ctl));

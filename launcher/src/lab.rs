@@ -88,12 +88,14 @@ pub(crate) fn is_engine_test(name: &str) -> bool {
     engine_tests().iter().any(|(k, _)| k.eq_ignore_ascii_case(name.trim()))
 }
 
-/// The game's settings that make its renderer again when changed in game (the `When::Reset` rows of
+/// The game's `[picture]` settings the Graphics tab sets: [`LIVE`]'s, and those that make its renderer again when changed in game (the `When::Reset` rows of
 /// the `[picture]` section of crates/hle-game/src/settings.rs, but the upscaler's, which the
 /// Graphics tab sets already): key, label, about, values. The F10 menu has them too, with a word
 /// on the pause they bring; here they are chosen before Start, in the same file, so the last
 /// change counts, made here or in game.
 pub(crate) const PICTURE: &[(&str, &str, &str, &[&str])] = &[
+    ("crowd_density", "Crowd", "Scales down the people on the streets, as a part of the game's own number (100%). Fewer are less work for the processor, the limit in the city. Counts for whoever appears from then on. Game build 1.0.2.1 only.", &["0%", "25%", "50%", "75%", "100%"]),
+    ("traffic_density", "Traffic", "Scales down the vehicles, driven and parked, as a part of the game's own number (100%). Fewer are less work for the processor, the limit in the city. Counts for those that appear from then on. Game build 1.0.2.1 only.", &["0%", "25%", "50%", "75%", "100%"]),
     (
         "taa",
         "Temporal anti-aliasing",
@@ -114,6 +116,10 @@ pub(crate) const PICTURE: &[(&str, &str, &str, &[&str])] = &[
         &["1", "2", "3", "4"],
     ),
 ];
+
+/// Those of [`PICTURE`] that count at once in game, with no pause (`When::Now`).
+#[cfg(test)]
+const LIVE: &[&str] = &["crowd_density", "traffic_density"];
 
 /// The section [`PICTURE`]'s settings are in.
 pub(crate) const PICTURE_SECTION: &str = "picture";
@@ -250,11 +256,22 @@ mod tests {
         };
         // A setting's choices: written in its block, or the on/off ones it names (`choices: SWITCH`).
         let switch = code.lines().find(|l| l.starts_with("const SWITCH:")).expect("the on/off choices");
+        let population = code.lines().find(|l| l.starts_with("const POPULATION:")).expect("the crowd and traffic choices");
         for (key, label, about, values) in PICTURE {
             let b = block(key);
-            assert!(b.contains("page: Page::Picture") && b.contains("when: When::Reset"), "{key} is not a [picture] reset");
+            let when = if LIVE.contains(key) { "when: When::Now" } else { "when: When::Reset" };
+            assert!(b.contains("page: Page::Picture") && b.contains(when), "{key} is not a [picture] setting with {when}");
             assert!(!label.is_empty() && !about.is_empty());
-            let choices = if b.contains("choices: SWITCH") { switch } else { b };
+            let choices = if b.contains("choices: SWITCH") {
+                switch
+            } else if b.contains("choices: POPULATION") {
+                population
+            } else {
+                b
+            };
+            if LIVE.contains(key) {
+                assert!(b.contains(&format!("about: \"{about}\"")), "{key}: the words differ from the setting's");
+            }
             for v in *values {
                 assert!(choices.contains(&format!("c(\"{v}\"")), "{key}: {v} is not one of its values");
             }
@@ -267,7 +284,7 @@ mod tests {
                 resets += 1;
             }
         }
-        assert_eq!(resets, PICTURE.len(), "a [picture] reset setting is missing from PICTURE");
+        assert_eq!(resets + LIVE.len(), PICTURE.len(), "a [picture] reset setting is missing from PICTURE");
     }
 
     /// Every tried note is about a Lab setting, and says something.

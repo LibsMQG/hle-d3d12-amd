@@ -797,6 +797,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
         }
         return None;
     }
+    installing();
     let _zone = hle_tracy::zone!("pieces: made");
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
@@ -921,7 +922,12 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    if !crate::host::read_title(system as *const u8, into) {
+    // In place first: the arena's pages of a live buffer object are
+    // committed, and a page that is not ends the copy, for the kernel to be
+    // asked as before.
+    if !(read_in_place() && crate::safecopy::copy_known(system as *const u8, into.as_mut_ptr(), len))
+        && !crate::host::read_title(system as *const u8, into)
+    {
         add(UNREADABLE, 1);
     }
     let mut g = state();
@@ -941,6 +947,54 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
         len: len as u64,
     });
     HAS_COPIES.store(true, Ordering::Release);
+}
+
+/// The title's thread that installs streamed resources (it makes the buffers
+/// of what arrived and gives back the memory of what left), raised to
+/// `THREAD_PRIORITY_HIGHEST`, the level of the title's job threads, at its
+/// first call here (`HLE_STREAM_PRIORITY`, on; `0` leaves it as it is).
+///
+/// The title runs it below normal. On the console it has room beside the
+/// job threads; here, with every processor busy in the city, it stood ready
+/// behind them while the frame waited for it: 25 ms of each second of the
+/// frame's longest chain, beside the 118 it ran there (trace of 2026-12-11,
+/// Ryzen 9 5900X). It is one thread, busy 40% of the time. A thread at that
+/// level or above is left as it is.
+pub(crate) fn installing() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetCurrentThreadId, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        thread_local! {
+            static SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if SEEN.with(|s| s.replace(true))
+            || !*ON.get_or_init(|| std::env::var("HLE_STREAM_PRIORITY").ok().as_deref().map(str::trim) != Some("0"))
+        {
+            return;
+        }
+        // SAFETY: the pseudo-handle of this thread. (An unreadable priority
+        // is `i32::MAX`: left alone.)
+        unsafe {
+            let was = GetThreadPriority(GetCurrentThread());
+            if was < THREAD_PRIORITY_HIGHEST && SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0 {
+                tracing::info!(
+                    thread = GetCurrentThreadId(),
+                    priority = was,
+                    "streaming: a thread that installs the title's streamed resources raised to HIGHEST (HLE_STREAM_PRIORITY)"
+                );
+            }
+        }
+    }
+}
+
+/// `HLE_PIECES_IN_PLACE`: a piece's bytes are copied up in place (default);
+/// `0` copies them through the kernel, as before (read once).
+fn read_in_place() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HLE_PIECES_IN_PLACE").ok().as_deref().map(str::trim) != Some("0"))
 }
 
 /// Waits, if upload bytes over the bound wait for a submission, until one

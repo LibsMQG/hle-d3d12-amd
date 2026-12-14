@@ -476,7 +476,7 @@ pub(super) fn reset_for_test() {
 #[cfg(windows)]
 pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect,
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
     };
     let setting = parse_haptics_setting(std::env::var("HLE_DS_HAPTICS").ok().as_deref());
     match setting {
@@ -541,8 +541,8 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     let mut old = 0;
     // SAFETY: the title's function head (checked above), made writable for the write and put back.
     unsafe {
-        if VirtualProtect(
-            at as *const _,
+        if hle_loader::protect_code(
+            at,
             patch.len(),
             PAGE_EXECUTE_READWRITE,
             &mut old,
@@ -552,7 +552,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
             return;
         }
         std::ptr::copy_nonoverlapping(patch.as_ptr(), at as *mut u8, patch.len());
-        VirtualProtect(at as *const _, patch.len(), old, &mut old);
+        hle_loader::protect_code(at, patch.len(), old, &mut old);
     }
     HOOKED.store(true, Ordering::Release);
     if setting == HapticsSetting::ForceOn || super::playstation::present() {

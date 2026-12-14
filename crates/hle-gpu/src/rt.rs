@@ -738,9 +738,11 @@ const C_UPDATE_RESIZED: usize = 52;
 /// Copies in the compacting mode made as clones because the source is kept whole
 /// ([`kept_whole`]).
 const C_COMPACT_WHOLE: usize = 53;
+/// Packed index buffers an update took from its structure's full build ([`Kept`]), not decoded.
+const C_DECODES_KEPT: usize = 54;
 /// Refusals of a build by [`Refusal`], from here; then prebuilds answered 0, by [`Refusal`],
 /// from [`C_PREBUILD_ZERO`].
-const C_REFUSED: usize = 54;
+const C_REFUSED: usize = 55;
 /// Structure buffers made before streamed memory's range was reserved that meet it
 /// ([`window_opened`]; a total, not a count since the last report).
 static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
@@ -895,6 +897,30 @@ struct Structure {
     /// An updated structure: where the card (or the CPU) writes its newest update's compacted
     /// size.
     updated: Option<(Arc<PostBuild>, u32)>,
+    /// A bottom level built with `ALLOW_UPDATE`: its packed index buffers as its full build
+    /// decoded them, which its updates take ([`Kept`]). A copy keeps its source's.
+    indices: Option<Arc<Kept>>,
+}
+
+/// A bottom level's packed index buffers decoded at its full build, kept for its updates: an
+/// update's indices are its build's (D3D12 lets an update change positions, transforms and
+/// instances only), so an update reads these, and neither the title's index buffer is sized and
+/// brought up to date again nor a pass decodes it.
+struct Kept {
+    resource: ID3D12Resource,
+    /// Each decoded geometry: (geometry, card address of its indices, triangles, corner swap).
+    at: Vec<(usize, u64, u32, bool)>,
+}
+
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Kept {}
+// SAFETY: as above.
+unsafe impl Sync for Kept {}
+
+/// Whether the kept indices `at` are the ones `decodes` would make: the same geometries,
+/// triangle counts and corner swaps.
+fn same_decodes(at: &[(usize, u64, u32, bool)], decodes: &[(usize, (u64, u64), u32, bool)]) -> bool {
+    at.len() == decodes.len() && at.iter().zip(decodes).all(|(k, d)| k.0 == d.0 && k.2 == d.2 && k.3 == d.3)
 }
 
 impl Structure {
@@ -994,6 +1020,26 @@ fn map_read() -> std::sync::RwLockReadGuard<'static, Option<BTreeMap<u64, Struct
 /// table again only after one.
 static BOTTOMS: AtomicU64 = AtomicU64::new(1);
 
+/// The names whose bottom level changed since the last table ([`live`]), noted with
+/// [`BOTTOMS`] under the map's lock; `None`: too many to say (the table is made whole).
+static CHANGED: Mutex<Option<Vec<u64>>> = Mutex::new(None);
+
+/// More names than this are not kept ([`CHANGED`]).
+const MOST_CHANGED: usize = 4096;
+
+/// The bottom level named `at` changed: under the map's lock.
+fn bottom_changed(at: u64) {
+    let mut changed = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(names) = changed.as_mut() {
+        if names.len() < MOST_CHANGED {
+            names.push(at);
+        } else {
+            *changed = None;
+        }
+    }
+    BOTTOMS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// What the instance pass reads of a bottom level, with the chunks of its span (what a top
 /// level built over it holds of its memory); `None` for a top level.
 #[allow(clippy::type_complexity)]
@@ -1016,7 +1062,7 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
     with(&ENDED, |e| e.remove(&at));
     let old = m.insert(at, s);
     if new != old.as_ref().and_then(bottom) {
-        BOTTOMS.fetch_add(1, Ordering::Relaxed);
+        bottom_changed(at);
     }
 }
 
@@ -1024,7 +1070,7 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
 fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     let old = m.remove(&at);
     if old.as_ref().is_some_and(|s| !s.top) {
-        BOTTOMS.fetch_add(1, Ordering::Relaxed);
+        bottom_changed(at);
     }
     old
 }
@@ -1034,6 +1080,7 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
 fn live_parts<'a, I, B, L, S, R>(
     items: I,
     count: usize,
+    buffer_key: impl Fn(&B) -> usize,
 ) -> (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>)
 where
     I: IntoIterator<
@@ -1055,7 +1102,8 @@ where
 {
     let mut table = Vec::with_capacity(count * 2);
     let mut offsets = Vec::with_capacity(count);
-    let mut buffers = Vec::with_capacity(count);
+    let mut buffers = Vec::new();
+    let mut held_buffers = crate::host::FastSet::with_capacity_and_hasher(count, Default::default());
     let mut leases = Vec::with_capacity(count);
     let mut spans = Vec::with_capacity(count);
     let mut ranges = Vec::with_capacity(count);
@@ -1065,7 +1113,11 @@ where
         }
         table.extend_from_slice(&[address, gpu]);
         offsets.push(offset);
-        buffers.push(buffer.clone());
+        // Hold a buffer shared by several BLASes (a slab, or the arena's block) once,
+        // without AddRef/Release for each BLAS in it.
+        if held_buffers.insert(buffer_key(buffer)) {
+            buffers.push(buffer.clone());
+        }
         if let Some(lease) = lease {
             leases.push(lease.clone());
         }
@@ -1088,12 +1140,130 @@ struct Live {
     table: Vec<u64>,
     offsets: Vec<u32>,
     holds: Arc<Holds>,
+    /// (empty for a table made of parts: they hold the copies' ranges themselves)
     ranges: Arc<Vec<Arc<Range>>>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Live {}
 // SAFETY: as above.
 unsafe impl Sync for Live {}
+
+/// The entries of [`Live`] of a stretch of names: from `first` (the first part's: from 0) up to
+/// the next part's `first`. A part no change touched is the same object in the next table.
+struct Part<H> {
+    first: u64,
+    table: Vec<u64>,
+    offsets: Vec<u32>,
+    #[allow(dead_code)]
+    holds: H,
+}
+
+/// What a [`Part`] holds of its bottom levels, as [`Holds`], with the copies' ranges.
+struct PartHolds {
+    #[allow(dead_code)]
+    buffers: Vec<ID3D12Resource>,
+    #[allow(dead_code)]
+    leases: Vec<Arc<Lease>>,
+    #[allow(dead_code)]
+    spans: Vec<Arc<Span>>,
+    #[allow(dead_code)]
+    ranges: Vec<Arc<Range>>,
+}
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for PartHolds {}
+// SAFETY: as above.
+unsafe impl Sync for PartHolds {}
+
+/// Entries of a part made new.
+const PART: usize = 64;
+
+/// The parts of the table after the bottom levels named `changed` (sorted) changed: each part of
+/// `old` with no changed name in its stretch as it is, the others made again from `map`
+/// (`bottom`: whether an entry is in the table; `make`: a part's arrays and holds from its
+/// entries), [`PART`] entries each when one has grown past twice that. All of it with `old`
+/// empty.
+fn remade<S, H>(
+    old: &[Arc<Part<H>>],
+    changed: &[u64],
+    map: &BTreeMap<u64, S>,
+    bottom: impl Fn(&S) -> bool,
+    make: impl Fn(&[(u64, &S)]) -> (Vec<u64>, Vec<u32>, H),
+) -> Vec<Arc<Part<H>>> {
+    let mut parts: Vec<Arc<Part<H>>> = Vec::with_capacity(old.len() + 4);
+    let mut changed = changed;
+    let whole = old.is_empty();
+    for i in 0..old.len().max(1) {
+        let from = if i == 0 { 0 } else { old[i].first };
+        let to = old.get(i + 1).map(|p| p.first);
+        let here = to.map_or(changed.len(), |to| changed.partition_point(|&c| c < to));
+        changed = &changed[here..];
+        if !whole && here == 0 {
+            parts.push(old[i].clone());
+            continue;
+        }
+        let end = to.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+        let entries: Vec<(u64, &S)> = map
+            .range((std::ops::Bound::Included(from), end))
+            .filter(|(_, s)| bottom(s))
+            .map(|(&a, s)| (a, s))
+            .collect();
+        let size = if entries.len() > 2 * PART { PART } else { 2 * PART };
+        for (n, some) in entries.chunks(size).enumerate() {
+            let (table, offsets, holds) = make(some);
+            parts.push(Arc::new(Part { first: if n == 0 { from } else { some[0].0 }, table, offsets, holds }));
+        }
+    }
+    parts
+}
+
+/// [`Live`] from parts ([`remade`]) under the map's lock: the last table's parts and the names
+/// changed since, or everything.
+fn live_of_parts(m: Option<&BTreeMap<u64, Structure>>, last: Option<&Live>) -> Live {
+    let changed = CHANGED.lock().unwrap_or_else(|e| e.into_inner()).replace(Vec::new());
+    let none = BTreeMap::new();
+    let m = m.unwrap_or(&none);
+    let make = |entries: &[(u64, &Structure)]| {
+        let items = entries.iter().map(|&(address, s)| {
+            (
+                false,
+                address,
+                s.gpu,
+                s.range.as_ref().map_or(NONE, |r| r.at as u32),
+                &s.resource,
+                s.lease.as_ref(),
+                s.span.as_ref(),
+                s.range.as_ref(),
+            )
+        });
+        let (table, offsets, buffers, leases, spans, ranges) =
+            live_parts(items, entries.len(), |r| r.as_raw() as usize);
+        (table, offsets, PartHolds { buffers, leases, spans, ranges })
+    };
+    let old = last.map_or(&[][..], |l| &l.holds.parts[..]);
+    // (many small parts, after many structures ended: made whole again)
+    let entries = last.map_or(0, |l| l.offsets.len());
+    let parts = match changed {
+        Some(mut names) if !old.is_empty() && old.len() < 16 + entries / (PART / 4) => {
+            names.sort_unstable();
+            names.dedup();
+            remade(old, &names, m, |s| !s.top, make)
+        }
+        _ => remade(&[], &[], m, |s| !s.top, make),
+    };
+    let count = parts.iter().map(|p| p.offsets.len()).sum();
+    let mut table = Vec::with_capacity(count * 2);
+    let mut offsets = Vec::with_capacity(count);
+    for p in &parts {
+        table.extend_from_slice(&p.table);
+        offsets.extend_from_slice(&p.offsets);
+    }
+    Live {
+        table,
+        offsets,
+        ranges: Arc::new(Vec::new()),
+        holds: Arc::new(Holds { buffers: Vec::new(), leases: Vec::new(), spans: Vec::new(), parts }),
+    }
+}
 
 /// [`Live`]s made, for the report.
 static TABLES: AtomicU64 = AtomicU64::new(0);
@@ -1105,7 +1275,7 @@ static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
     let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, table, offsets, mut buffers, leases, spans, ranges) = {
+    let (at, table, offsets, buffers, leases, spans, ranges) = {
         let m = map_read();
         let at = BOTTOMS.load(Ordering::Relaxed);
         if let Some((made_at, live)) = kept.as_ref()
@@ -1113,9 +1283,16 @@ fn live() -> Arc<Live> {
         {
             return live.clone();
         }
-        // Build the persistent arrays directly from the map. The old
-        // intermediate tuple Vec cloned every resource and Arc, then
-        // cloned the Arcs again into the arrays below.
+        if table_parts() {
+            let live = Arc::new(live_of_parts(m.as_ref(), kept.as_ref().map(|k| &*k.1)));
+            drop(m);
+            TABLES.fetch_add(1, Ordering::Relaxed);
+            let before = kept.replace((at, live.clone()));
+            drop(kept);
+            drop(before);
+            return live;
+        }
+        // Build the persistent arrays directly, in the order of title addresses.
         let count = m.as_ref().map_or(0, |m| m.values().filter(|s| !s.top).count());
         let items = m
             .as_ref()
@@ -1133,17 +1310,15 @@ fn live() -> Arc<Live> {
                     s.range.as_ref(),
                 )
             });
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count);
+        let (table, offsets, buffers, leases, spans, ranges) =
+            live_parts(items, count, |r| r.as_raw() as usize);
         (at, table, offsets, buffers, leases, spans, ranges)
     };
-    // (in the order of the title addresses: the map's)
-    buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
-    buffers.dedup_by_key(|r| r.as_raw() as usize);
     let live = Arc::new(Live {
         table,
         offsets,
         ranges: Arc::new(ranges),
-        holds: Arc::new(Holds { buffers, leases, spans }),
+        holds: Arc::new(Holds { buffers, leases, spans, parts: Vec::new() }),
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
     *kept = Some((at, live.clone()));
@@ -1164,6 +1339,8 @@ struct Holds {
     leases: Vec<Arc<Lease>>,
     #[allow(dead_code)]
     spans: Vec<Arc<Span>>,
+    /// The same of a table made of parts ([`live_of_parts`]).
+    parts: Vec<Arc<Part<PartHolds>>>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Holds {}
@@ -2059,9 +2236,42 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
         return None;
     }
     let mut v = T::default();
+    // In place, with no call into the system and no lock: the call's descriptions, what they
+    // point at and the title's records are memory the title wrote just before. A page that is
+    // not there ends the copy ([`crate::safecopy::copy_known`]) and the kernel is asked below.
+    if quick_reads() && crate::safecopy::copy_known(at as *const u8, (&raw mut v).cast::<u8>(), size_of::<T>()) {
+        return Some(v);
+    }
     // SAFETY: `v` is plain data of that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
     crate::host::read_into(at as *const u8, bytes).then_some(v)
+}
+
+/// Whether the switch `name` is on: unset or anything but `0`.
+fn unless_zero(name: &str) -> bool {
+    std::env::var(name).ok().as_deref().map(str::trim) != Some("0")
+}
+
+/// `HLE_RT_QUICK_READS` unset or anything but `0` (read once): the title's structure
+/// descriptions and the headers of its packed index buffers are read in place, not each field
+/// through the kernel.
+pub(crate) fn quick_reads() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| unless_zero("HLE_RT_QUICK_READS"))
+}
+
+/// `HLE_RT_KEEP_INDICES` unset or anything but `0` (read once): an update takes the indices its
+/// structure's full build decoded ([`Kept`]).
+fn keeps_indices() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| unless_zero("HLE_RT_KEEP_INDICES"))
+}
+
+/// `HLE_RT_TABLE_PARTS` unset or anything but `0` (read once): the table of the bottom levels
+/// is made again only where one changed ([`remade`]).
+fn table_parts() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| unless_zero("HLE_RT_TABLE_PARTS"))
 }
 
 /// One structure of a call, as the host builds it.
@@ -2073,7 +2283,11 @@ struct Job {
     /// Bottom level: the geometry descriptions (host addresses).
     geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
     /// Bottom level: packed index buffers to decode (geometry, source, triangles, corner swap).
+    /// With [`kept`](Job::kept) taken from a structure none is made, and the sources are 0.
     decodes: Vec<(usize, (u64, u64), u32, bool)>,
+    /// Bottom level: its decoded indices kept for its updates ([`Kept`]): an update's taken from
+    /// the structure it updates, a full build's made by it.
+    kept: Option<Arc<Kept>>,
     /// Bottom level: quantised positions (vertex format 16) to decode (geometry, source of the
     /// header and vertices, vertices, stride).
     positions: Vec<(usize, (u64, u64), u32, u32)>,
@@ -2131,7 +2345,10 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let d = descs as u64 + i * 80;
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else { continue };
         let posts = post_asks(d);
-        if let Some(mut job) = job(dest, d + 8) {
+        // (one whose destination an earlier build of the call makes again is not looked at: that
+        // structure is not in the map yet)
+        let update = !jobs.iter().any(|j: &Job| j.dest == dest);
+        if let Some(mut job) = job(dest, d + 8, update) {
             job.posts = posts;
             size_job(ready, &mut job);
             // An update writes where its source stands and needs the source's bytes (D3D12: "the
@@ -2256,7 +2473,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     for (i, d, dest) in dests {
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
-        if let Some(mut job) = job(dest, d + 8) {
+        if let Some(mut job) = job(dest, d + 8, false) {
             job.flags &= !0x20;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
@@ -2353,6 +2570,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         }
         let (from_resource, from_span) = (from.resource.clone(), from.span.clone());
         let (from_range, ranges) = (from.range.clone(), from.ranges.clone());
+        let from_indices = from.indices.clone();
         let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
             gone(m, dest);
             return;
@@ -2439,6 +2657,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 compactable,
                 compacted,
                 updated,
+                indices: from_indices,
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -2463,7 +2682,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
 
 /// The host form of the D3D12 inputs at `inputs` (type, flags, count, layout, pointer) for a
 /// structure at `dest`; `None` (the structure loses any host structure it had) when refused.
-fn job(dest: u64, inputs: u64) -> Option<Job> {
+/// With `update`, an update of the structure mapped there takes its kept indices ([`Kept`])
+/// where it is the same geometries: its index buffers are not looked at.
+fn job(dest: u64, inputs: u64, update: bool) -> Option<Job> {
     let refuse = |r: Refusal| -> Option<Job> {
         r.count();
         map().as_mut().and_then(|m| gone(m, dest));
@@ -2480,6 +2701,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         count,
         geometries: Vec::new(),
         decodes: Vec::new(),
+        kept: None,
         positions: Vec::new(),
         transforms: Vec::new(),
         instances: None,
@@ -2523,9 +2745,57 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         COPIES.with(|c| c.borrow_mut().push((copy, at, len)));
         return Some(job);
     }
+    if update && flags & 0x20 != 0 && keeps_indices() {
+        let standing = map_read()
+            .as_ref()
+            .and_then(|m| m.get(&dest))
+            .and_then(|s| s.indices.clone().map(|k| (k, (s.top, s.updatable, s.build_flags, s.geom_sig))));
+        if let Some((kept, existing)) = standing {
+            if let Ok(copies) = geometries(&mut job, at, true)
+                && same_decodes(&kept.at, &job.decodes)
+                && update_compatible(existing, false, flags, placed_signature(&mut job))
+            {
+                COPIES.with(|c| c.borrow_mut().extend(copies));
+                job.kept = Some(kept);
+                return Some(job);
+            }
+            // Not the structure's own build again, or a description refused: looked at in full.
+            job.geometries.clear();
+            job.decodes.clear();
+            job.positions.clear();
+            job.transforms.clear();
+            #[cfg(feature = "diagnostics")]
+            job.sources.clear();
+        }
+    }
+    match geometries(&mut job, at, false) {
+        Ok(copies) => COPIES.with(|c| c.borrow_mut().extend(copies)),
+        Err(r) => return refuse(r),
+    }
+    Some(job)
+}
+
+/// [`geom_signature`] of `job` as [`record_jobs`] takes it, once its transforms are placed
+/// ([`place_transforms`]).
+fn placed_signature(job: &mut Job) -> u64 {
+    for t in &job.transforms {
+        job.geometries[t.0].Anonymous.Triangles.Transform3x4 = 1;
+    }
+    let signature = geom_signature(job.top, job.count, &job.geometries);
+    for t in &job.transforms {
+        job.geometries[t.0].Anonymous.Triangles.Transform3x4 = 0;
+    }
+    signature
+}
+
+/// The geometry descriptions at `at` into `job`, a bottom level ([`geometry`]), and the host
+/// copies they read. With `kept`, packed index buffers are named in [`Job::decodes`] and not
+/// looked at.
+#[allow(clippy::type_complexity)]
+fn geometries(job: &mut Job, at: u64, kept: bool) -> Result<Vec<(Arc<crate::shadow::Shadow>, u64, u64)>, Refusal> {
     let mut copies = Vec::new();
-    for i in 0..u64::from(count.min(MOST_GEOMETRIES)) {
-        match geometry(at + i * 56, &mut copies) {
+    for i in 0..u64::from(job.count.min(MOST_GEOMETRIES)) {
+        match geometry(at + i * 56, &mut copies, kept) {
             Ok((g, decode, positions, transform, seen)) => {
                 if let Some((source, triangles, swap)) = decode {
                     job.decodes.push((job.geometries.len(), source, triangles, swap));
@@ -2544,11 +2814,10 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
                 #[cfg(not(feature = "diagnostics"))]
                 let () = seen;
             }
-            Err(r) => return refuse(r),
+            Err(r) => return Err(r),
         }
     }
-    COPIES.with(|c| c.borrow_mut().extend(copies));
-    Some(job)
+    Ok(copies)
 }
 
 /// The host's sizes of `job` built in full (an update's scratch beside them), into
@@ -2804,11 +3073,13 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
 /// addresses), the packed index buffer to decode for it: (host address and bias, triangles,
 /// corner swap), the quantised positions to decode for it: (host address and bias of the
 /// header, stride), its transform (title address, the 48 bytes there now; the description's
-/// `Transform3x4` is set by [`place_transforms`]), and its title side.
+/// `Transform3x4` is set by [`place_transforms`]), and its title side. With `kept` a packed
+/// index buffer is not looked at: its source is 0.
 #[allow(clippy::type_complexity)]
 fn geometry(
     g: u64,
     copies: &mut Vec<(Arc<crate::shadow::Shadow>, u64, u64)>,
+    kept: bool,
 ) -> Result<
     (
         D3D12_RAYTRACING_GEOMETRY_DESC,
@@ -2881,6 +3152,7 @@ fn geometry(
             (gpu, None)
         }
         // 53 ([`describe`] takes no other)
+        _ if kept => (0, Some(((0, 0), indices / 3, swap))),
         _ => {
             let len = crate::bvh::packed_indices(ib);
             if len == 0 {
@@ -3105,43 +3377,91 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if jobs.is_empty() {
         return false;
     }
-    // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
-    // the call.
+    // An update of a bottom level whose full build kept its decoded indices reads them ([`Kept`])
+    // and decodes none.
+    for job in &mut jobs {
+        let Some(kept) = job.kept.clone() else { continue };
+        for &(g, at, ..) in &kept.at {
+            job.geometries[g].Anonymous.Triangles.IndexBuffer = at;
+        }
+        l.keep(&kept.resource);
+        C[C_DECODES_KEPT].fetch_add(kept.at.len() as u64, Ordering::Relaxed);
+    }
+    // A full build of a bottom level that takes updates decodes its indices into a buffer the
+    // structure keeps for them; the rest of the call's decoded indices ([`decoded_indices`]) and
+    // the positions (12 bytes a vertex) go in one buffer for the call, which only the list holds.
+    let index_len = |j: &Job| j.decodes.iter().map(|d| decoded_indices(d.2)).sum::<u64>();
+    let keeps =
+        |j: &Job| j.kept.is_none() && !j.top && j.flags & ALLOW_UPDATE != 0 && !j.decodes.is_empty() && keeps_indices();
+    let keeping: u64 = jobs.iter().filter(|j| keeps(j)).map(index_len).sum();
+    let kept_out = (keeping > 0)
+        .then(|| buffer(keeping, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing kept indices"))
+        .flatten();
+    // (without that buffer they go in the call's, and are not kept)
+    let in_call = |j: &Job| j.kept.is_none() && !(kept_out.is_some() && keeps(j));
     let decoded: u64 = jobs
         .iter()
-        .flat_map(|j| {
-            let indices = j.decodes.iter().map(|d| decoded_indices(d.2));
-            indices.chain(j.positions.iter().map(|p| (u64::from(p.2) * 12).next_multiple_of(256)))
+        .map(|j| {
+            let indices = if in_call(j) { index_len(j) } else { 0 };
+            indices + j.positions.iter().map(|p| (u64::from(p.2) * 12).next_multiple_of(256)).sum::<u64>()
         })
         .sum();
+    let out = (decoded > 0)
+        .then(|| buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs"))
+        .flatten();
+    if decoded > 0 && out.is_none() {
+        // No buffer: the structures with indices or quantised positions to decode in it get none.
+        jobs.retain(|j| {
+            if (!in_call(j) || j.decodes.is_empty()) && j.positions.is_empty() {
+                return true;
+            }
+            map().as_mut().and_then(|m| gone(m, j.dest));
+            false
+        });
+    }
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
-    if decoded > 0
-        && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
-    {
-        // SAFETY: a live buffer.
-        let base = unsafe { out.GetGPUVirtualAddress() };
-        let mut at = 0u64;
-        if jobs.iter().any(|j| !j.decodes.is_empty()) {
-            ready.decode.bind(l);
+    // (a buffer's address and the next byte of it to write)
+    // SAFETY: live buffers.
+    let start = |o: &ID3D12Resource| (unsafe { o.GetGPUVirtualAddress() }, 0u64);
+    let mut call = out.as_ref().map(start);
+    let mut own = kept_out.as_ref().map(start);
+    if jobs.iter().any(|j| j.kept.is_none() && !j.decodes.is_empty()) {
+        ready.decode.bind(l);
+        passes = true;
+    }
+    for job in &mut jobs {
+        if job.kept.is_some() || job.decodes.is_empty() {
+            continue;
         }
-        for job in &mut jobs {
-            for &(g, (source, bias), triangles, swap) in &job.decodes {
-                // SAFETY: an open list, live buffers (the copy is held by the list).
-                unsafe {
-                    let constants = [triangles, u32::from(swap), bias as u32, 0];
-                    l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
-                    l.list.SetComputeRootShaderResourceView(1, source);
-                    l.list.SetComputeRootUnorderedAccessView(2, base + at);
-                    l.list.Dispatch(triangles.div_ceil(2).div_ceil(64).max(1), 1, 1);
-                    job.geometries[g].Anonymous.Triangles.IndexBuffer = base + at;
-                }
-                at += decoded_indices(triangles);
-                C[C_DECODED].fetch_add(1, Ordering::Relaxed);
+        let keep = !in_call(job);
+        let mut at_kept = Vec::new();
+        for &(g, (source, bias), triangles, swap) in &job.decodes {
+            let Some((base, at)) = (if keep { own.as_mut() } else { call.as_mut() }) else { break };
+            let to = *base + *at;
+            // SAFETY: an open list, live buffers (the copy is held by the list).
+            unsafe {
+                let constants = [triangles, u32::from(swap), bias as u32, 0];
+                l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+                l.list.SetComputeRootShaderResourceView(1, source);
+                l.list.SetComputeRootUnorderedAccessView(2, to);
+                l.list.Dispatch(triangles.div_ceil(2).div_ceil(64).max(1), 1, 1);
+                job.geometries[g].Anonymous.Triangles.IndexBuffer = to;
             }
+            *at += decoded_indices(triangles);
+            if keep {
+                at_kept.push((g, to, triangles, swap));
+            }
+            C[C_DECODED].fetch_add(1, Ordering::Relaxed);
         }
+        if keep && let Some(resource) = &kept_out {
+            job.kept = Some(Arc::new(Kept { resource: resource.clone(), at: at_kept }));
+        }
+    }
+    if let Some((base, at)) = call.as_mut() {
         if jobs.iter().any(|j| !j.positions.is_empty()) {
             ready.positions.bind(l);
+            passes = true;
         }
         for job in &mut jobs {
             for &(g, (source, bias), vertices, stride) in &job.positions {
@@ -3150,27 +3470,17 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     let constants = [vertices, stride, bias as u32, 0];
                     l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
                     l.list.SetComputeRootShaderResourceView(1, source);
-                    l.list.SetComputeRootUnorderedAccessView(2, base + at);
+                    l.list.SetComputeRootUnorderedAccessView(2, *base + *at);
                     l.list.Dispatch(vertices.div_ceil(64).max(1), 1, 1);
-                    job.geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = base + at;
+                    job.geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = *base + *at;
                 }
-                at += (u64::from(vertices) * 12).next_multiple_of(256);
+                *at += (u64::from(vertices) * 12).next_multiple_of(256);
                 C[C_POSITIONS].fetch_add(1, Ordering::Relaxed);
                 C[C_POSITION_VERTICES].fetch_add(u64::from(vertices), Ordering::Relaxed);
             }
         }
-        passes = true;
-        written.push(out);
-    } else if decoded > 0 {
-        // No buffer: the structures with packed indices or quantised positions get none.
-        jobs.retain(|j| {
-            if j.decodes.is_empty() && j.positions.is_empty() {
-                return true;
-            }
-            map().as_mut().and_then(|m| gone(m, j.dest));
-            false
-        });
     }
+    written.extend(out.into_iter().chain(kept_out));
     // Top levels: the instances with host addresses, and each instance's copy in the top
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
@@ -3462,6 +3772,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     compactable,
                     compacted,
                     updated,
+                    indices: job.kept.clone(),
                 },
             );
             descs.push((
@@ -5112,7 +5423,7 @@ pub(crate) fn report(frames: f64) {
     let lp = |k: usize| format!("{:.1} ({})", leaves[k] as f64 / frames, all[k]);
     tracing::debug!(
         "  host ray tracing (tier {}.{}), per frame: builds {:.2}, updates {:.2}, top-level builds \
-         {:.2} (the table of the bottom levels made again {:.2} times), rehydrates {:.2}, copies {:.2}, rehydrates in the range of the structure they replace {:.2}, packed index buffers decoded {:.2}, quantised \
+         {:.2} (the table of the bottom levels made again {:.2} times), rehydrates {:.2}, copies {:.2}, rehydrates in the range of the structure they replace {:.2}, packed index buffers decoded {:.2} (taken from their full build by updates {:.2}), quantised \
          (format 16) geometries decoded {:.2} with {:.0} vertices; updates without a structure (full builds) {:.2}, \
          copies without a source {:.2}; refused: {}; instances naming no host structure {:.1}; structures alive \
          {alive} ({tops} top levels), {:.1} MB; the layer's scratch (rehydrates) at most {:.1} MB a call; frees {:.2} of a structure, {:.2} \
@@ -5130,6 +5441,7 @@ pub(crate) fn report(frames: f64) {
         per(C_COPIES),
         per(C_IN_PLACE),
         per(C_DECODED),
+        per(C_DECODES_KEPT),
         per(C_POSITIONS),
         per(C_POSITION_VERTICES),
         per(C_UPDATE_WITHOUT),
@@ -5401,6 +5713,189 @@ mod live_parts_tests {
     use super::live_parts;
 
     #[test]
+    fn kept_indices_serve_only_the_same_decodes() {
+        use super::same_decodes;
+        let kept = [(0usize, 0x1000u64, 64u32, false), (2, 0x1100, 9, true)];
+        assert!(same_decodes(&kept, &[(0, (0, 0), 64, false), (2, (0, 0), 9, true)]));
+        // Where the title's buffer lies does not matter; another geometry, triangle count, corner
+        // swap or number of decodes does.
+        assert!(same_decodes(&kept, &[(0, (0xc000, 4), 64, false), (2, (0xd000, 4), 9, true)]));
+        assert!(!same_decodes(&kept, &[(1, (0, 0), 64, false), (2, (0, 0), 9, true)]));
+        assert!(!same_decodes(&kept, &[(0, (0, 0), 63, false), (2, (0, 0), 9, true)]));
+        assert!(!same_decodes(&kept, &[(0, (0, 0), 64, true), (2, (0, 0), 9, true)]));
+        assert!(!same_decodes(&kept, &[(0, (0, 0), 64, false)]));
+    }
+
+    /// (a top level, its card address, its copy's offset)
+    type Entry = (bool, u64, u32);
+    type Parts = Vec<std::sync::Arc<super::Part<Vec<u64>>>>;
+
+    fn parts_of(old: &Parts, changed: &[u64], map: &std::collections::BTreeMap<u64, Entry>) -> Parts {
+        super::remade(
+            old,
+            changed,
+            map,
+            |s| !s.0,
+            |entries| {
+                (
+                    entries.iter().flat_map(|(a, s)| [*a, s.1]).collect(),
+                    entries.iter().map(|(_, s)| s.2).collect(),
+                    entries.iter().map(|(a, _)| *a).collect(),
+                )
+            },
+        )
+    }
+
+    #[test]
+    fn a_table_made_again_in_parts_is_the_whole_table() {
+        use std::collections::BTreeMap;
+        let mut map: BTreeMap<u64, Entry> = BTreeMap::new();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut parts: Parts = parts_of(&Vec::new(), &[], &map);
+        assert!(parts.is_empty());
+        let mut reused = 0;
+        for round in 0..1200u64 {
+            // Grows, then shrinks to nothing, then grows again; names 0 and the greatest too.
+            let grow = !(500..1000).contains(&round);
+            let mut changed = Vec::new();
+            for _ in 0..next() % 24 {
+                let some = match next() % 40 {
+                    0 => 0,
+                    1 => u64::MAX,
+                    _ => (next() % 6000) * 256,
+                };
+                if grow && next() % 5 != 0 {
+                    map.insert(some, (next() % 9 == 0, next(), next() as u32));
+                    changed.push(some);
+                } else {
+                    let n = (next() % map.len().max(1) as u64) as usize;
+                    let Some(at) = map.keys().nth(n).copied() else { continue };
+                    map.remove(&at);
+                    changed.push(at);
+                }
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            let made = parts_of(&parts, &changed, &map);
+            reused += made.iter().filter(|p| parts.iter().any(|o| std::sync::Arc::ptr_eq(o, p))).count();
+            let whole: Vec<(u64, u64, u32)> =
+                map.iter().filter(|(_, s)| !s.0).map(|(a, s)| (*a, s.1, s.2)).collect();
+            let got: Vec<(u64, u64, u32)> = made
+                .iter()
+                .flat_map(|p| p.table.chunks_exact(2).zip(&p.offsets).map(|(t, o)| (t[0], t[1], *o)))
+                .collect();
+            assert_eq!(got, whole, "round {round}");
+            assert!(made.windows(2).all(|w| w[0].first < w[1].first), "round {round}");
+            assert!(made.iter().all(|p| p.offsets.len() <= 2 * super::PART && p.holds.len() == p.offsets.len()));
+            if round == 999 {
+                assert!(map.is_empty(), "shrank to nothing: {}", map.len());
+            }
+            parts = made;
+        }
+        assert!(reused > 1000, "parts are kept: {reused}");
+    }
+
+    #[test]
+    #[ignore = "microbenchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_table_of_parts() {
+        use std::{collections::BTreeMap, sync::Arc, time::Instant};
+        // What the layer's own table costs: entries whose holds are counted references spread
+        // over the heap, one structure changed between two top-level builds.
+        struct S {
+            top: bool,
+            gpu: u64,
+            at: u32,
+            holds: [Arc<[u64; 12]>; 3],
+            _rest: [u64; 24],
+        }
+        for n in [2_000u64, 6_000, 12_000] {
+            let mut map = BTreeMap::new();
+            for i in 0..n {
+                let k = i.wrapping_mul(7919) % n;
+                let holds = std::array::from_fn(|_| Arc::new([k; 12]));
+                map.insert(k * 256, S { top: k % 50 == 0, gpu: k, at: k as u32, holds, _rest: [0; 24] });
+            }
+            let make = |e: &[(u64, &S)]| {
+                (
+                    e.iter().flat_map(|(a, s)| [*a, s.gpu]).collect::<Vec<u64>>(),
+                    e.iter().map(|(_, s)| s.at).collect::<Vec<u32>>(),
+                    e.iter().flat_map(|(_, s)| s.holds.iter().cloned()).collect::<Vec<_>>(),
+                )
+            };
+            let mut cold = vec![0u8; 96 << 20];
+            let mut time = |f: &mut dyn FnMut(u64)| {
+                let mut us = 0.0;
+                for round in 0..40u64 {
+                    // (a frame's other work between two tables: nothing is left in the caches)
+                    cold.iter_mut().step_by(64).for_each(|b| *b = b.wrapping_add(1));
+                    let t = Instant::now();
+                    f(round);
+                    us += t.elapsed().as_secs_f64() * 1e6;
+                }
+                us / 40.0
+            };
+            let whole = time(&mut |_| {
+                let entries: Vec<(u64, &S)> = map.iter().filter(|(_, s)| !s.top).map(|(a, s)| (*a, s)).collect();
+                std::hint::black_box(make(&entries));
+            });
+            let mut parts = super::remade(&[], &[], &map, |s: &S| !s.top, make);
+            let some = time(&mut |round| {
+                let changed = [(round * 131 % n) * 256];
+                parts = super::remade(&parts, &changed, &map, |s: &S| !s.top, make);
+                let mut table = Vec::with_capacity(2 * n as usize);
+                let mut offsets = Vec::with_capacity(n as usize);
+                for p in &parts {
+                    table.extend_from_slice(&p.table);
+                    offsets.extend_from_slice(&p.offsets);
+                }
+                std::hint::black_box((table, offsets));
+            });
+            println!("rt table, {n} structures, one changed: whole {whole:.0} us, parts {some:.0} us");
+        }
+    }
+
+    #[test]
+    #[ignore = "microbenchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_description_reads() {
+        use std::{hint::black_box, time::Instant};
+        // A description's ten fields, as [`super::describe`] reads them, of memory no heap or
+        // view of the layer's tables covers.
+        let g: Vec<u32> = (0..14 * 4096).collect();
+        let base = g.as_ptr() as u64;
+        let fields = [0u64, 4, 8, 16, 20, 24, 28, 32, 40, 48];
+        let kernel = |at: u64| {
+            let mut b = [0u8; 4];
+            assert!(crate::host::read_into(at as *const u8, &mut b));
+            u32::from_le_bytes(b)
+        };
+        let place = |at: u64| {
+            let mut v = 0u32;
+            assert!(crate::safecopy::copy_known(at as *const u8, (&raw mut v).cast(), 4));
+            v
+        };
+        let run = |f: &dyn Fn(u64) -> u32| {
+            let t = Instant::now();
+            let mut sum = 0u64;
+            for d in 0..4096u64 {
+                for o in fields {
+                    sum += u64::from(black_box(f(base + d * 56 + o)));
+                }
+            }
+            (t.elapsed().as_secs_f64() * 1e9 / 4096.0, sum)
+        };
+        let (a, x) = run(&kernel);
+        let (b, y) = run(&place);
+        assert_eq!(x, y);
+        println!("rt description of 56 bytes: through the kernel {a:.0} ns, in place {b:.0} ns");
+    }
+
+    #[test]
     fn live_parts_keeps_entry_arrays_aligned_and_filters_optional_holds() {
         let buffers = [1u8, 2, 3, 4];
         let leases = [10u8];
@@ -5439,13 +5934,28 @@ mod live_parts_tests {
                 Some(&ranges[1]),
             ),
         ];
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3);
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3, |r| usize::from(*r));
         assert_eq!(table, [0x10, 0x110, 0x20, 0x220, 0x30, 0x330]);
         assert_eq!(offsets, [1, 2, 3]);
         assert_eq!(buffers, [2, 3, 4]);
         assert_eq!(leases, [10]);
         assert_eq!(spans, [20]);
         assert_eq!(ranges, [30, 40]);
+    }
+
+    #[test]
+    fn live_parts_holds_shared_slab_once_without_dropping_ranges() {
+        let slab = 7u8;
+        let ranges = [10u8, 20];
+        let items = [
+            (false, 0x10, 0x110, 1, &slab, None::<&u8>, None::<&u8>, Some(&ranges[0])),
+            (false, 0x20, 0x220, 2, &slab, None, None, Some(&ranges[1])),
+        ];
+        let (table, offsets, buffers, _, _, ranges) = live_parts(items, 2, |r| usize::from(*r));
+        assert_eq!(table, [0x10, 0x110, 0x20, 0x220]);
+        assert_eq!(offsets, [1, 2]);
+        assert_eq!(buffers, [7]);
+        assert_eq!(ranges, [10, 20]);
     }
 
     #[test]

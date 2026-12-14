@@ -32,7 +32,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
     ),
     (
         "compact.tab.image",
-        &["upscaler_sharpening", "exposure", "gamma", "motion_blur", "motion_blur_scale", "texture_detail", "taa", "scaling_mode"],
+        &["upscaler_sharpening", "exposure", "gamma", "motion_blur", "motion_blur_scale", "texture_detail", "crowd_density", "traffic_density", "taa", "scaling_mode"],
     ),
     // (Read by the title, their effect on this host not measured: the user tries them live.)
     (

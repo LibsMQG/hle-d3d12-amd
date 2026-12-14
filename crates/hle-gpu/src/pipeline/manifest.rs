@@ -48,7 +48,16 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 30] = [
+const RUNTIME_ONLY: [&str; 51] = [
+    "HLE_BIG_CODE",
+    // Which pages the title's heaps lie on (`hle_system` `bigheap`).
+    "HLE_BIG_HEAPS",
+    // How the reverb is computed (`dsp::convolution`).
+    "HLE_DSP_LONG_BLOCKS",
+    // What the DirectStorage store keeps of what is streamed in (`dstorage::store`).
+    "HLE_DSTORAGE_KEEP_ZLIB",
+    "HLE_FED_DIRECT",
+    "HLE_OBJECTS_ASIDE",
     "HLE_PRELOAD",
     "HLE_KEEP_GRAPHICS_PIPELINES",
     "HLE_KEEP_DRAWN_PIPELINES",
@@ -72,6 +81,27 @@ const RUNTIME_ONLY: [&str; 30] = [
     // reaches a pipeline's description.
     "HLE_DSP_REVERB",
     "HLE_SUBRENDER_WORKERS",
+    // The priority of the threads that record the title's lists (`list`).
+    "HLE_OPT_RECORD_PRIORITY",
+    // Large submissions in two groups (`host` `sendprep`).
+    "HLE_SPLIT_SENDS",
+    // How many lists are sent ahead of the card (`host`).
+    "HLE_LATE_MOST",
+    // How short reads of title memory are copied (`safecopy`).
+    "HLE_SAFECOPY_SMALL",
+    // How many threads make upload memory at once (`turn`).
+    "HLE_ONE_MAKER",
+    // How the calls that build ray-tracing structures are read and recorded (`rt`).
+    "HLE_RT_QUICK_READS",
+    "HLE_RT_KEEP_INDICES",
+    "HLE_RT_TABLE_PARTS",
+    // How streamed memory is copied up and given back.
+    "HLE_PIECES_IN_PLACE",
+    "HLE_PAGER_ASIDE",
+    "HLE_STREAM_PRIORITY",
+    "HLE_LIST_PRIORITY",
+    "HLE_PLAY_AHEAD_OF_OTHERS",
+    "HLE_MIPS_FRESH_READS",
     // The community CPU fixes' switches in the launcher's Lab: host-side locks and
     // caches only, so turning one off keeps the manifest.
     "HLE_SUBRENDER_TLS",
@@ -88,10 +118,12 @@ const RUNTIME_ONLY: [&str; 30] = [
     "HLE_NV_QUEUE_TURNS",
     "HLE_NV_FG_HAND_OFF",
     "HLE_NV_FG_EVEN_STEPS",
+    "HLE_SOUND_STORE",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
-const DIAGNOSTIC_ONLY: [&str; 6] = [
+const DIAGNOSTIC_ONLY: [&str; 7] = [
     "HLE_STALL_S",
+    "HLE_HITCH_STACKS",
     "HLE_STACKS",
     "HLE_STACKS_AT_KILL",
     "HLE_TITLE_WATCHDOG",
@@ -790,6 +822,12 @@ mod tests {
             ("HLE_TRACY_WAIT", "10"),
             ("HLE_DSP_REVERB", "0"),
             ("HLE_SUBRENDER_WORKERS", "6"),
+            ("HLE_OPT_RECORD_PRIORITY", "1"),
+            ("HLE_OPT_RECORD_PRIORITY", "ab"),
+            ("HLE_SPLIT_SENDS", "1"),
+            ("HLE_LATE_MOST", "128"),
+            ("HLE_SAFECOPY_SMALL", "0"),
+            ("HLE_ONE_MAKER", "0"),
             ("HLE_SUBRENDER_TLS", "0"),
             ("HLE_FILLCLOSE_BATCH", "0"),
             ("HLE_MIP_IMAGE_UNLOCKED", "0"),
@@ -825,6 +863,7 @@ mod tests {
         for (key, value) in [
             ("HLE_STALL_S", "20"),
             ("HLE_STALL_S", "0"),
+            ("HLE_HITCH_STACKS", "350"),
             ("HLE_STACKS", "10,60"),
             ("HLE_STACKS_AT_KILL", "1"),
             ("HLE_TITLE_WATCHDOG", "0"),

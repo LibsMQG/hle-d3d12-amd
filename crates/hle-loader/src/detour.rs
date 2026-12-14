@@ -29,7 +29,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualProtect};
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE};
+
+use crate::bigcode::protect;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// `jmp [rip+0]`, followed by the address.
@@ -146,16 +148,16 @@ unsafe fn detour_in(
     // contract, made writable for the jump and given their protection back.
     unsafe {
         let mut target_old = 0u32;
-        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut target_old) == 0 {
+        if protect(target, len, PAGE_EXECUTE_READWRITE, &mut target_old) == 0 {
             return Err(DetourError::Protect(target));
         }
         let mut page_old = 0u32;
-        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut page_old) == 0 {
-            VirtualProtect(target as *const _, len, target_old, &mut target_old);
+        if protect(page, PAGE, PAGE_EXECUTE_READWRITE, &mut page_old) == 0 {
+            protect(target, len, target_old, &mut target_old);
             return Err(DetourError::Protect(page));
         }
         std::ptr::copy_nonoverlapping(code.as_ptr(), relay as *mut u8, code.len());
-        VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut page_old);
+        protect(page, PAGE, PAGE_EXECUTE_READ, &mut page_old);
         FlushInstructionCache(GetCurrentProcess(), relay as *const _, code.len());
 
         // Commit the relay slot and publish `original` only after both
@@ -168,7 +170,7 @@ unsafe fn detour_in(
         entry[0] = 0xE9;
         entry[1..5].copy_from_slice(&jump.to_le_bytes());
         entry[5..].fill(0xCC);
-        VirtualProtect(target as *const _, len, target_old, &mut target_old);
+        protect(target, len, target_old, &mut target_old);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
     tracing::trace!(
@@ -207,11 +209,11 @@ fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
     // SAFETY: our page, executable whenever a detour in it can run.
     unsafe {
         let mut old = 0u32;
-        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+        if protect(page, PAGE, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
             return Err(DetourError::Protect(page));
         }
         std::ptr::copy_nonoverlapping(code.as_ptr(), relay as *mut u8, code.len());
-        VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut old);
+        protect(page, PAGE, PAGE_EXECUTE_READ, &mut old);
         FlushInstructionCache(GetCurrentProcess(), relay as *const _, code.len());
     }
     pages[index].1 = used + SLOT;
@@ -253,14 +255,14 @@ pub unsafe fn replace(target: usize, entry: &[u8], hook: usize) -> Result<(), De
     // jump and given their protection back.
     unsafe {
         let mut old = 0u32;
-        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+        if protect(target, len, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
             return Err(DetourError::Protect(target));
         }
         let bytes = std::slice::from_raw_parts_mut(target as *mut u8, len);
         bytes[0] = 0xE9;
         bytes[1..5].copy_from_slice(&jump.to_le_bytes());
         bytes[5..].fill(0xCC);
-        VirtualProtect(target as *const _, len, old, &mut old);
+        protect(target, len, old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
     tracing::trace!(
@@ -323,11 +325,11 @@ pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourE
             return Err(DetourError::OtherCode(target));
         }
         let mut before = 0u32;
-        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut before) == 0 {
+        if protect(target, len, PAGE_EXECUTE_READWRITE, &mut before) == 0 {
             return Err(DetourError::Protect(target));
         }
         std::ptr::copy_nonoverlapping(new.as_ptr(), target as *mut u8, len);
-        VirtualProtect(target as *const _, len, before, &mut before);
+        protect(target, len, before, &mut before);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
     Ok(())
@@ -366,11 +368,11 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
         // SAFETY: our page, executable whenever code in it can run.
         unsafe {
             let mut was = 0u32;
-            if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut was) == 0 {
+            if protect(page, PAGE, PAGE_EXECUTE_READWRITE, &mut was) == 0 {
                 return Err(DetourError::Protect(page));
             }
             std::ptr::copy_nonoverlapping(stub.as_ptr(), (page + used) as *mut u8, stub.len());
-            VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut was);
+            protect(page, PAGE, PAGE_EXECUTE_READ, &mut was);
             FlushInstructionCache(GetCurrentProcess(), (page + used) as *const _, stub.len());
         }
         pages[index].1 = used + SLOT;
@@ -388,6 +390,7 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Memory::VirtualProtect;
     use windows_sys::Win32::System::Memory::{
         CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
         MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc, VirtualFree,

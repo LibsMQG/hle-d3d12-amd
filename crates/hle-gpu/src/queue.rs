@@ -317,7 +317,7 @@ fn submit_cut(this: This, lists: &[This]) {
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
         let to = crate::queues::for_kind(queue(this).kind);
-        if crate::nvidia::on(crate::nvidia::Part::SplitSends) {
+        if crate::host::sendprep::on() {
             crate::host::sendprep::execute(host, &lists[..first], to);
         } else {
             let (taken, order) = crate::list::detach(&lists[..first]);

@@ -156,7 +156,7 @@ pub(crate) fn frame(now: std::time::Instant) {
             from_this_pcs_tally = v.learned,
             "deferred lists (auto): {} translate for the next {} s",
             if v.defer { "threads of ours" } else { "the title's threads" },
-            adapt::HOLD.as_secs(),
+            v.keep.as_secs(),
         );
     }
 }
@@ -558,6 +558,7 @@ fn start() {
     let n = threads();
     for i in 0..n {
         let worker = move || {
+            crate::turns::translator(i == 0);
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {

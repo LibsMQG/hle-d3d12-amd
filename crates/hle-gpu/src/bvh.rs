@@ -37,6 +37,11 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
         return None;
     }
     let mut v = T::default();
+    // (in place where the pages are there, as `crate::rt` reads)
+    if crate::rt::quick_reads() && crate::safecopy::copy_known(at as *const u8, (&raw mut v).cast::<u8>(), size_of::<T>())
+    {
+        return Some(v);
+    }
     // SAFETY: `v` is plain data of that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
     crate::host::read_into(at as *const u8, bytes).then_some(v)
@@ -60,6 +65,24 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
         return 0;
     };
     let blocks = u64::from(d0 & 0x1FFFF);
+    if crate::rt::quick_reads() && blocks > 0 {
+        // In place, into memory the thread keeps.
+        thread_local! {
+            static RECORDS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let len = RECORDS.with(|r| {
+            let mut r = r.borrow_mut();
+            let bytes = (blocks * 16) as usize;
+            if r.len() < bytes {
+                r.resize(bytes, 0);
+            }
+            crate::safecopy::copy_known((ib + 12) as *const u8, r.as_mut_ptr(), bytes)
+                .then(|| packed_indices_len(d0, d1, &r[..bytes]))
+        });
+        if let Some(len) = len {
+            return len;
+        }
+    }
     let mut records = vec![0u8; (blocks * 16) as usize];
     if records.is_empty() || crate::host::read_into((ib + 12) as *const u8, &mut records) {
         packed_indices_len(d0, d1, &records)

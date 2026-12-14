@@ -1,5 +1,6 @@
-//! Large submissions sent in two groups (community work; NVIDIA cards only,
-//! `crate::nvidia` `Part::SplitSends`): the title's lists of one submission go
+//! Large submissions sent in two groups (community work; on NVIDIA cards
+//! `crate::nvidia` `Part::SplitSends`, on any other card only when asked with
+//! `HLE_SPLIT_SENDS=1`, [`on`]): the title's lists of one submission go
 //! to the card as two groups, the first as soon as it is prepared, so that the
 //! card has work while the processor prepares the second.
 //!
@@ -30,6 +31,11 @@ use crate::object::This;
 const MIN_WEIGHT: u64 = 96;
 /// Places looked at for a cut before the submission goes whole.
 const MAX_TRIES: usize = 4;
+
+/// Whether large submissions are sent in two groups here.
+pub(crate) fn on() -> bool {
+    crate::nvidia::on(crate::nvidia::Part::SplitSends) || crate::perf_flags::opt_split_sends()
+}
 
 /// The submissions looked at since the last report, those sent in two groups,
 /// and those heavy enough that had no place to cut.
@@ -299,7 +305,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) {
 /// Behind the submission stages' line (`crate::submitzones::report`): how many
 /// submissions went in two groups since the last one, per frame.
 pub(crate) fn report(frames: f64) {
-    if !crate::nvidia::on(crate::nvidia::Part::SplitSends) {
+    if !on() {
         return;
     }
     let per = |n: &AtomicU64| n.swap(0, Relaxed) as f64 / frames;

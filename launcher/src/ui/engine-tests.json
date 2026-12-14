@@ -12,6 +12,72 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_SOUND_STORE",
+  "values": ["128"],
+  "labels": ["128 MB"],
+  "release": "Off",
+  "label": "Keep sounds that are played again and again",
+  "about": "Engines, tyres and crowds play the same sounds over and over, and each time the processor unpacks them anew. The sounds unpacked twice are now kept in memory and played from there: the same sound, to the last bit.",
+  "look": "engines, crowds, radio and voices: the same as before, with no clicks and no gaps.",
+  "cost": "Up to 128 MB of memory.",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_BIG_CODE",
+  "values": ["1", "64k"],
+  "labels": ["On (2 MB where offered)", "64 KB only"],
+  "release": "Off",
+  "label": "The game's code on larger memory pages",
+  "about": "The game's program is put on larger pieces of memory, as on the console, so the processor loses less time finding the code it runs. 2 MB pieces need a helper started before the game; without it 64 KB pieces are used, which need no permission.",
+  "look": "driving through the city, the frame rate and the hitches. The picture does not change.",
+  "cost": "About 180 MB more memory.",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_PLAY_AHEAD_OF_OTHERS",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "The game goes ahead of other programs",
+  "about": "While you play, Windows gives the processors to the game first and to other programs after it. In menus and loads nothing changes.",
+  "look": "the frame rate and small stutters with other programs open, such as a chat or a stream.",
+  "cost": "Other programs, a stream or a recording may run less smoothly while you play.",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_OPT_RECORD_PRIORITY",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "City frame rate: the game's drawing threads go first",
+  "about": "The threads that prepare each frame's drawing run at the same high priority as the game's other work, so they no longer wait for a free processor. Other players measured 1 to 3.6 ms less a frame in the city on 8-core processors.",
+  "look": "the city in traffic: frame rate and small stutters, and that the sound does not crackle.",
+  "cost": "Other programs open beside the game (browser, recording) can get slower.",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_LATE_MOST",
+  "values": ["192", "128"],
+  "labels": ["Shorter (192)", "Short (128)"],
+  "release": "Off",
+  "label": "Graphics card freezes: less work queued ahead",
+  "about": "For games that freeze and close after a while because the graphics card stops answering. The processor hands the card less work ahead. Other players with RX 7900 cards played for hours at 128 where the card froze before; it is not proven yet.",
+  "look": "whether the freezes stop in long sessions, and the frame rate in the dense city.",
+  "cost": "The frame rate can go down. If 128 costs too much, try 192.",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_SPLIT_SENDS",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "City frame rate: large submissions sent in two groups",
+  "about": "AMD and Intel cards (on NVIDIA cards this is already on). A large batch of the game's work goes to the graphics card in two groups: the card starts on the first while the second is prepared. Another player measured about 4 % more frames on an NVIDIA card; not measured on AMD yet.",
+  "look": "frame rate and small stutters in the dense city; any object missing or wrong for a moment; the world loads (a hang there).",
+  "cost": "",
+  "group": "Try something new"
+},
+{
   "key": "HLE_NIGHT_BALANCE",
   "values": ["1"],
   "labels": ["On"],
@@ -376,6 +442,128 @@
   "about": "NVIDIA cards only; no effect on AMD and Intel cards. The ray-traced shadow and light passes tell the card that there are only triangles to test, and the shadow rays read the memory less often. The picture is the same.",
   "look": "ray-traced shadows and reflections on an NVIDIA card, and the frame rate.",
   "cost": "The driver compiles about 70 programs again, once.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_RT_KEEP_INDICES",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Ray tracing: moving objects keep their decoded triangles",
+  "about": "Characters and moving objects are updated for ray tracing at every frame. Their list of triangles does not change, so it is now decoded once and kept, instead of again at every frame. Less work for the processor and for the card; the picture is the same.",
+  "look": "the frame rate in the city; reflections and shadows of characters and vehicles as they move.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_RT_QUICK_READS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Ray tracing: descriptions read without asking Windows",
+  "about": "The game describes each ray tracing object in a few dozen bytes. They are now read directly, instead of with a call into Windows for each number. The picture is the same.",
+  "look": "the frame rate in the city.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_RT_TABLE_PARTS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Ray tracing: only the changed part of the object table is made again",
+  "about": "When an object appears or goes away, only its piece of the table of all ray tracing objects is made again, not the whole table. The picture is the same.",
+  "look": "the frame rate and small stutters while you move through the city.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_STREAM_PRIORITY",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Streaming: the thread that installs what arrives goes first",
+  "about": "One of the game's threads puts in place the shapes and textures that arrive as you move. The frame waits for it, but it stood in line behind fourteen others. Now it has their priority.",
+  "look": "the frame rate and small stutters while you drive through the city.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_LIST_PRIORITY",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "The threads that prepare the card's commands go first",
+  "about": "The engine's threads that translate the game's drawing commands have the same priority as the game's own working threads. The frame waits for them, but they stood in line behind those.",
+  "look": "the frame rate and small stutters while you drive through the city.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_PIECES_IN_PLACE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Streaming: meshes copied without asking Windows",
+  "about": "The shapes that arrive as you move are copied to the graphics card directly, instead of through a call into Windows. The picture is the same.",
+  "look": "the frame rate and small stutters while you drive through the city.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_DSP_LONG_BLOCKS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "release": "On",
+  "label": "Echo of rooms and streets with less work",
+  "about": "On the console a chip computes the echo of rooms, tunnels and streets; on a PC the processor does. The long end of an echo is now computed in larger pieces, less often: the same sound, for up to five times less work.",
+  "look": "the sound in tunnels, garages and large rooms: the same as before, with no clicks and no missing echo.",
+  "cost": "None known.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_FED_DIRECT",
+  "values": ["0"],
+  "labels": ["Off (copy queue)"],
+  "release": "On",
+  "label": "Write straight into the card's memory",
+  "about": "What the processor prepares for the card at each frame is written directly into the card's memory instead of going through a queue of thousands of copies, and whole objects are written by the engine's own threads. The card waits less for its data and the game's threads are free sooner. On by itself on AMD cards with resizable BAR; elsewhere nothing changes.",
+  "look": "driving through the city, the frame rate and the hitches; people, cars, signs and light that all look right, with no flicker and no part out of place.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_PAGER_ASIDE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Streaming: memory given back to Windows by a helper",
+  "about": "The memory of what you leave behind goes back to Windows on a helper thread, so the game does not wait for it.",
+  "look": "the frame rate and small stutters while you drive through the city.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_MIPS_FRESH_READS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Streaming: no needless cleaning of texture memory",
+  "about": "The memory that textures are read into was filled with zeros first, then written over by the read. That first pass is gone.",
+  "look": "the frame rate while you drive; that every texture arrives whole.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_ONE_MAKER",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "One thread makes texture memory while the others wait",
+  "about": "When many textures arrive at once, one part of the engine makes the memory they pass through and the others use it. Before, up to a dozen made their own in the same moment and threw most of it away, and the picture stopped for about a second. It is also made in smaller pieces and ahead of time.",
+  "look": "the long hitches (about a second) while you move through the city; that every texture still arrives.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_SAFECOPY_SMALL",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Short memory reads copied the quicker way",
+  "about": "The layer reads many small pieces of the game's memory every frame. They are now copied by a short routine made for small pieces. The picture is the same.",
+  "look": "the frame rate in the city.",
+  "cost": "",
   "group": "Turn a fix off"
 },
 {

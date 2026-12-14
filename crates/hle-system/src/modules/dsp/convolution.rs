@@ -5,6 +5,7 @@ use super::fft::{
     CFFT_HALF, FFT_SIZE, HALF_BINS, IFFT_SCALE, Spectrum, bit_reverse_swap, c2r_pack, fft_plan,
     fft1024, pack_zero_padded_input, r2c_unpack,
 };
+use super::tail::{self, Tail};
 use super::{BLOCK_SIZE, CONVOLUTION, StreamDesc};
 
 const IR_SENTINEL: u32 = 0xFFFF_ACE1;
@@ -26,12 +27,49 @@ fn ring_next(head: usize, len: usize) -> usize {
     if head + 1 == len { 0 } else { head + 1 }
 }
 
+/// The partition whose window is `window` (what [`tail::window_of`] gives
+/// back, but for the Nyquist bin the partitions lack).
+fn spectrum_of_window(window: &[f32; FFT_SIZE]) -> Spectrum {
+    let plan = fft_plan();
+    let (early, late) = window.split_at(BLOCK_SIZE);
+    let mut out = Spectrum::ZERO;
+    let mut buf = Box::new(Spectrum::ZERO);
+    // Each half as a block with zeros after it; the late one turned by half
+    // the window, which is the sign of every other bin.
+    for (half, sign) in [(early, 1.0f32), (late, -1.0)] {
+        let half: &[f32; BLOCK_SIZE] = half.try_into().unwrap();
+        pack_zero_padded_input(half, &mut buf, plan);
+        fft1024::<false, true>(&mut buf, plan);
+        let mut bins = Box::new(Spectrum::ZERO);
+        r2c_unpack(&buf, &mut bins, plan);
+        for b in 0..HALF_BINS {
+            let s = if b % 2 == 0 { 1.0 } else { sign };
+            // The partitions' scale: half that of the samples.
+            out.re[b] += 0.5 * s * bins.re[b];
+            out.im[b] += 0.5 * s * bins.im[b];
+        }
+    }
+    out
+}
+
 pub(super) struct ConvolutionState {
     ir_partitions: Vec<Spectrum>,
     num_partitions: usize,
     ring: Vec<Spectrum>,
     ring_head: usize,
     fft_buf: Box<Spectrum>,
+    /// The late part of a long response (`HLE_DSP_LONG_BLOCKS`): the
+    /// partitions are then only those of the part before it.
+    tail: Option<Tail>,
+    /// No block yet, and the late part is to be split off at the first.
+    fresh: bool,
+}
+
+/// The late part of a long response is convolved in longer blocks ([`tail`]);
+/// `HLE_DSP_LONG_BLOCKS=0`: in the title's own, as before.
+fn long_blocks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("HLE_DSP_LONG_BLOCKS").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no")))
 }
 
 impl ConvolutionState {
@@ -77,12 +115,60 @@ impl ConvolutionState {
             ring: vec![Spectrum::ZERO; num_partitions],
             ring_head: 0,
             fft_buf: Box::new(Spectrum::ZERO),
+            tail: None,
+            fresh: long_blocks(),
         })
+    }
+
+    /// Splits off the late part where asked, and says so with
+    /// `HLE_LOG_AUDIO=1`. At a stream's
+    /// first block, on our thread: the activation is on the title's mixer.
+    fn split_as_asked(&mut self) {
+        let partitions = self.num_partitions;
+        let split = self.split();
+        static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if std::env::var("HLE_LOG_AUDIO").is_ok_and(|v| v.trim() == "1") && SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
+            tracing::info!(
+                partitions,
+                ?split,
+                "audio DSP: a response's late part in long blocks (HLE_DSP_LONG_BLOCKS; Err: the share its windows disagree by; the first 16 are said)"
+            );
+        }
+    }
+
+    /// Splits off the late part of a long response. Whether it did; `Err`
+    /// where the partitions are not windows of one response.
+    pub(super) fn split(&mut self) -> Result<bool, f64> {
+        if self.num_partitions < tail::WORTH {
+            return Ok(false);
+        }
+        let response = tail::response_of(&self.ir_partitions)?;
+        let Some(late) = Tail::new(&response) else {
+            return Ok(false);
+        };
+        // The partitions before the late part, and the next one's early
+        // half: the samples before it that a sound in the block of that age
+        // is still to be heard through.
+        let last = tail::LONG / BLOCK_SIZE;
+        let mut window = [0.0f32; FFT_SIZE];
+        window[..BLOCK_SIZE].copy_from_slice(&response[(last - 1) * BLOCK_SIZE..last * BLOCK_SIZE]);
+        self.ir_partitions.truncate(last + 1);
+        self.ir_partitions.shrink_to_fit();
+        self.ir_partitions[last] = spectrum_of_window(&window);
+        self.num_partitions = last + 1;
+        self.ring = vec![Spectrum::ZERO; last + 1];
+        self.ring_head = 0;
+        self.tail = Some(late);
+        Ok(true)
     }
 
     pub(super) fn process(&mut self, input: &[f32], output: &mut [f32], gains: [f32; 2]) {
         let input: &[f32; BLOCK_SIZE] = input[..BLOCK_SIZE].try_into().unwrap();
         let output: &mut [f32; BLOCK_SIZE] = (&mut output[..BLOCK_SIZE]).try_into().unwrap();
+
+        if std::mem::take(&mut self.fresh) {
+            self.split_as_asked();
+        }
 
         // A sample that is not finite is silence: once in the spectra ring
         // it would turn every output sample to NaN for as many blocks as the
@@ -119,6 +205,17 @@ impl ConvolutionState {
         c2r_pack(&mut self.fft_buf, plan);
         bit_reverse_swap(&mut self.fft_buf, plan);
         fft1024::<true, false>(&mut self.fft_buf, plan);
+
+        if let Some(tail) = &mut self.tail {
+            if let Some(late) = tail.now() {
+                // (To the samples before their scale, as the rest.)
+                for (j, pair) in late.as_chunks::<2>().0.iter().enumerate() {
+                    self.fft_buf.re[CFFT_HALF + j] += pair[0] * (1.0 / IFFT_SCALE);
+                    self.fft_buf.im[CFFT_HALF + j] += pair[1] * (1.0 / IFFT_SCALE);
+                }
+            }
+            tail.take(&clean);
+        }
 
         let gain_start = gains[0];
         let gain_step = (gains[1] - gains[0]) / (BLOCK_SIZE as f32);
@@ -720,6 +817,116 @@ mod tests {
                 max_err / peak < 1e-4,
                 "NaN recovery mismatch (partitions={num_partitions}): {max_err} against {peak}"
             );
+        }
+    }
+
+    /// The partitions of a response as the title gives them: spectra of
+    /// windows each half over the one before.
+    fn windows_of(response: &[f32]) -> Vec<f32> {
+        let mut ir = Vec::new();
+        for p in 0..=response.len() / BLOCK_SIZE {
+            let mut window = [0.0f32; FFT_SIZE];
+            for (i, w) in window.iter_mut().enumerate() {
+                let at = (p * BLOCK_SIZE + i).wrapping_sub(BLOCK_SIZE);
+                *w = response.get(at).copied().unwrap_or(0.0);
+            }
+            let spec = spectrum_of_window(&window);
+            ir.extend((0..HALF_BINS).flat_map(|b| [spec.re[b], spec.im[b]]));
+        }
+        ir
+    }
+
+    fn room(blocks: usize, seed: u64) -> Vec<f32> {
+        let mut rng = 0x9E37_79B9_7F4A_7C15 ^ seed;
+        // Neighbours averaged: next to nothing at the Nyquist frequency, as recorded sound.
+        let noise: Vec<f32> = (0..blocks * BLOCK_SIZE + 8).map(|_| next_rand_f32(&mut rng)).collect();
+        let len = (blocks * BLOCK_SIZE) as f32;
+        noise.windows(8).take(blocks * BLOCK_SIZE).enumerate()
+            .map(|(i, w)| w.iter().sum::<f32>() * 0.02 * (-5.0 * i as f32 / len).exp())
+            .collect()
+    }
+
+    #[test]
+    fn long_blocks_sound_the_same() {
+        for blocks in [24usize, 31, 40, 63] {
+            let response = room(blocks, blocks as u64);
+            let ir = windows_of(&response);
+            let desc = test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+            let mut whole = ConvolutionState::from_desc(&desc).unwrap();
+            let mut split = ConvolutionState::from_desc(&desc).unwrap();
+            assert_eq!(split.split(), Ok(true), "{blocks}");
+            let mut rng = 0xABCD_EF01_2345_6789_u64;
+            let (mut a, mut b) = ([0.0f32; BLOCK_SIZE], [0.0f32; BLOCK_SIZE]);
+            let (mut said, mut off, mut plain, mut exact, mut exact_whole) = (Vec::new(), 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for block in 0..3 * blocks + 20 {
+                let mut input = [0.0f32; BLOCK_SIZE];
+                // Sound, a silence longer than the response, sound again.
+                if block < blocks / 2 || block > 2 * blocks + 9 {
+                    input.iter_mut().for_each(|s| *s = next_rand_f32(&mut rng));
+                }
+                said.extend_from_slice(&input);
+                whole.process(&input, &mut a, [1.0, 1.0]);
+                split.process(&input, &mut b, [1.0, 1.0]);
+                off = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(off, f32::max);
+                plain = a.iter().fold(plain, |m, v| m.max(v.abs()));
+                // The convolution itself, at a few samples.
+                for i in [0usize, 1, 511, 1023] {
+                    let t = block * BLOCK_SIZE + i;
+                    let sum: f64 = (0..=t.min(response.len() - 1)).map(|d| f64::from(response[d]) * f64::from(said[t - d])).sum();
+                    exact = exact.max((sum - f64::from(b[i])).abs() as f32);
+                    exact_whole = exact_whole.max((sum - f64::from(a[i])).abs() as f32);
+                }
+            }
+            // (The partitions lack the Nyquist bin, which the uniform method
+            // leaves out of all it gives and the late part does not.)
+            assert!(off < 2e-4 * plain && exact < 2.0 * exact_whole + 1e-5 * plain, "{blocks} blocks: {off}, {exact}, {exact_whole} of {plain}");
+        }
+    }
+
+    #[test]
+    fn partitions_that_are_no_response_stay_whole() {
+        let ir = make_random_ir(40, 77);
+        let mut conv = ConvolutionState::from_desc(&test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir)).unwrap();
+        assert!(conv.split().is_err());
+        assert!(conv.tail.is_none() && conv.num_partitions == 40);
+    }
+
+    /// Twelve long responses in turn, as in game: more memory than a core's caches.
+    #[test]
+    #[ignore = "microbenchmark: run in --release with -- --ignored --nocapture"]
+    fn bench_many_long_responses() {
+        let mut rng = 0xCAFE_BABE_1234_5678_u64;
+        let mut input = [0.0f32; BLOCK_SIZE];
+        input.iter_mut().for_each(|s| *s = next_rand_f32(&mut rng));
+        let mut output = [0.0f32; BLOCK_SIZE];
+        for n in [32usize, 100, 200] {
+            for split in [false, true] {
+                let mut all: Vec<_> = (0..12)
+                    .map(|i| {
+                        let ir = windows_of(&room(n, i));
+                        let mut c = ConvolutionState::from_desc(&test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir)).unwrap();
+                        assert!(!split || c.split() == Ok(true));
+                        c
+                    })
+                    .collect();
+                let (mut best, mut worst) = (f64::MAX, 0.0f64);
+                for round in 0..5 {
+                    let t = std::time::Instant::now();
+                    for _ in 0..n {
+                        for conv in &mut all {
+                            let one = std::time::Instant::now();
+                            conv.process(std::hint::black_box(&input), &mut output, [0.5, 0.9]);
+                            if round > 0 {
+                                worst = worst.max(one.elapsed().as_secs_f64() * 1e6);
+                            }
+                        }
+                    }
+                    if round > 0 {
+                        best = best.min(t.elapsed().as_secs_f64() * 1e6 / (12 * n) as f64);
+                    }
+                }
+                eprintln!("BANCO 12 responses of {n} partitions, long blocks {split}: {best:.1} us a block, longest {worst:.0}");
+            }
         }
     }
 

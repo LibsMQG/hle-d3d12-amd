@@ -34,6 +34,7 @@ pub mod xgameruntime;
 pub mod xgamesave;
 pub mod xgameui;
 pub mod xmem;
+mod bigheap;
 pub mod xnetworking;
 pub mod xpackage;
 pub mod xstore;

@@ -27,6 +27,7 @@ use std::sync::{Mutex, OnceLock};
 
 mod convolution;
 mod fft;
+mod tail;
 
 use convolution::ConvolutionState;
 

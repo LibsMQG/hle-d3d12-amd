@@ -517,6 +517,117 @@ fn settle_resting(
     }
 }
 
+/// Blocks given back whose pages a thread of their own returns to the system
+/// (`HLE_PAGER_ASIDE`, on; `0` returns them where they are given back, as
+/// before). The title gives streamed memory back on threads its frame waits
+/// for, and the system takes tens of microseconds for each block: every
+/// processor is told to forget its pages. A block is among the free ones
+/// again only once its pages are gone, so a hand-out always finds pages
+/// that are not committed; until then what a late reader finds there is the
+/// block's last bytes, not a fault.
+mod leaving {
+    use std::collections::VecDeque;
+    use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+
+    /// The most pages that wait: with more, the giver returns its own.
+    const MOST: u32 = (128 << 20) / super::PAGE as u32;
+
+    /// A block: the arena's base, its first page, order and committed pages.
+    type Block = (usize, u32, usize, u32);
+
+    struct Leaving {
+        queue: VecDeque<Block>,
+        /// The committed pages of `queue`.
+        pages: u32,
+        /// The thread returns a block's pages now.
+        busy: bool,
+        /// Blocks whose pages are gone: the free ones' at the next look.
+        gone: Vec<Block>,
+    }
+
+    static LEAVING: Mutex<Leaving> = Mutex::new(Leaving { queue: VecDeque::new(), pages: 0, busy: false, gone: Vec::new() });
+    static WAKE: Condvar = Condvar::new();
+    static DONE: Condvar = Condvar::new();
+
+    fn leaving() -> MutexGuard<'static, Leaving> {
+        LEAVING.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            std::env::var("HLE_PAGER_ASIDE").ok().as_deref().map(str::trim) != Some("0")
+                && std::thread::Builder::new().name("hle-pager-aside".into()).spawn(run).is_ok()
+        })
+    }
+
+    fn run() {
+        let mut l = leaving();
+        loop {
+            let Some((base, page, order, committed)) = l.queue.pop_front() else {
+                l = WAKE.wait(l).unwrap_or_else(|e| e.into_inner());
+                continue;
+            };
+            l.pages -= committed;
+            l.busy = true;
+            drop(l);
+            super::State::decommit_at(base, page, committed);
+            l = leaving();
+            l.busy = false;
+            l.gone.push((base, page, order, committed));
+            DONE.notify_all();
+        }
+    }
+
+    /// Queues the block for the thread; false if the caller is to return its
+    /// pages itself.
+    pub(super) fn leave(base: usize, page: u32, order: usize, committed: u32) -> bool {
+        if !on() {
+            return false;
+        }
+        let first = {
+            let mut l = leaving();
+            if l.pages + committed > MOST {
+                return false;
+            }
+            l.pages += committed;
+            l.queue.push_back((base, page, order, committed));
+            l.queue.len() == 1 && !l.busy
+        };
+        if first {
+            WAKE.notify_one();
+        }
+        true
+    }
+
+    /// Hands `give` the blocks of the arena at `base` whose pages are gone.
+    pub(super) fn gone(base: usize, mut give: impl FnMut(u32, usize)) {
+        if !on() {
+            return;
+        }
+        let mut l = leaving();
+        l.gone.retain(|&(of, page, order, _)| {
+            if of == base {
+                give(page, order);
+            }
+            of != base
+        });
+    }
+
+    /// [`gone`], after every block that waits has left.
+    pub(super) fn all_gone(base: usize, give: impl FnMut(u32, usize)) {
+        if !on() {
+            return;
+        }
+        let mut l = leaving();
+        while l.busy || !l.queue.is_empty() {
+            l = DONE.wait(l).unwrap_or_else(|e| e.into_inner());
+        }
+        drop(l);
+        gone(base, give);
+    }
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
@@ -565,28 +676,44 @@ impl State {
     }
 
     /// A block nothing holds any more, its first `committed` pages
-    /// committed, goes back to the free ones and its pages to the system,
-    /// unless a storage read still writes it: then it rests as it is.
+    /// committed, goes back to the free ones and its pages to the system
+    /// (by [`leaving`]'s thread where it takes it, else here), unless a
+    /// storage read still writes it: then it rests as it is.
     fn give(&mut self, page: u32, order: usize, committed: u32) {
         if self.written(page, order) {
             self.resting.push((page, order, committed));
             add(RESTED, 1);
-        } else {
+        } else if !leaving::leave(self.base, page, order, committed) {
             self.decommit(page, committed);
             self.buddy.give(page, order);
         }
     }
 
-    /// The resting blocks whose reads are done go back to the free ones.
+    /// 2^`order` free pages. With none, the blocks whose pages are still on
+    /// their way back to the system are waited for.
+    fn take_pages(&mut self, order: usize) -> Option<u32> {
+        if let Some(page) = self.buddy.take(order) {
+            return Some(page);
+        }
+        let buddy = &mut self.buddy;
+        leaving::all_gone(self.base, |page, order| buddy.give(page, order));
+        self.buddy.take(order)
+    }
+
+    /// The resting blocks whose reads are done go back to the free ones, and
+    /// those whose pages [`leaving`]'s thread gave back to the system.
     fn settle(&mut self) {
         let base = self.base;
         let (resting, buddy) = (&mut self.resting, &mut self.buddy);
+        leaving::gone(base, |page, order| buddy.give(page, order));
         settle_resting(
             resting,
             |page, order| Self::written_at(base, page, order),
             |page, order, committed| {
-                Self::decommit_at(base, page, committed);
-                buddy.give(page, order);
+                if !leaving::leave(base, page, order, committed) {
+                    Self::decommit_at(base, page, committed);
+                    buddy.give(page, order);
+                }
             },
         );
     }
@@ -650,7 +777,7 @@ impl State {
     fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
         let order = order_for(bytes);
         self.settle();
-        let Some(page) = self.buddy.take(order) else {
+        let Some(page) = self.take_pages(order) else {
             refuse(REFUSED_ROOM, round64k(bytes));
             return None;
         };
@@ -734,7 +861,7 @@ impl State {
             return None;
         }
         self.settle();
-        let Some(page) = self.buddy.take(0) else {
+        let Some(page) = self.take_pages(0) else {
             refuse(REFUSED_ROOM, asked);
             return None;
         };
@@ -924,6 +1051,7 @@ fn slots_for(size: u64) -> u32 {
 /// # Safety
 /// As [`alloc_map`].
 pub unsafe fn free_map(map: *mut u8) {
+    crate::pieces::installing();
     let t = Locked::take();
     // SAFETY: the map's header, by the contract.
     let (mut virtuals, physicals, kept) =
@@ -1344,6 +1472,43 @@ mod tests {
         assert_eq!(auto_stream_budget(0, 16 << 30, 16 << 30), 0);
         assert_eq!(auto_stream_budget(0, 0, 0), 0);
         assert_eq!(auto_stream_budget(0, 8 << 30, 0), 0);
+    }
+
+    /// An arena of `pages` pages, its first block handed out, and given back
+    /// by the thread: the next hand-out of the whole arena waits for it and
+    /// finds pages of zeros.
+    #[test]
+    fn a_block_given_back_aside_is_handed_out_again_once_its_pages_are_gone() {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        let pages = 1u32 << 8;
+        // SAFETY: a reservation of this test's own.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), pages as usize * PAGE, MEM_RESERVE, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        let mut st = State::new(base, pages);
+        let whole = u64::from(pages) * PAGE as u64;
+        for _ in 0..50 {
+            let at = st.block(whole, Kind::Gpu).expect("the whole arena is free again");
+            assert_eq!(at, base);
+            // SAFETY: the block is committed.
+            unsafe {
+                assert_eq!((at as *const u8).read_volatile(), 0, "pages that had gone to the system");
+                (at as *mut u8).write_volatile(7);
+            }
+            let b = st.blocks.remove(&0).unwrap();
+            st.give(0, b.order as usize, b.committed);
+        }
+        // Small pieces: every one comes back, the buddies join again.
+        for _ in 0..20 {
+            let all: Vec<_> = (0..pages).map(|_| st.block(PAGE as u64, Kind::Cpu).expect("a page")).collect();
+            for at in all {
+                let page = st.page_of(at).unwrap();
+                let b = st.blocks.remove(&page).unwrap();
+                st.give(page, b.order as usize, b.committed);
+            }
+        }
+        assert!(st.block(whole, Kind::Gpu).is_some());
+        // SAFETY: the reservation above, whose blocks have all left.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
     }
 
     fn refused(budget: u64, budget_bytes: u64, room: u64, room_bytes: u64) -> Refused {

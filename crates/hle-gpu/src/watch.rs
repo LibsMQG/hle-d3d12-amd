@@ -921,6 +921,12 @@ fn is_view(start: usize, end: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
+    // A heap the title commits whole is none, though it may be mapped: from
+    // the helper's 2 MiB pages (`HLE_BIG_HEAPS`), in which no protection can
+    // be changed.
+    if crate::regions::in_committed_heap(start, 0) {
+        return false;
+    }
     let mut at = start;
     loop {
         // SAFETY: plain data filled in by the query.

@@ -393,6 +393,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        // One of the option's own values, with or without the percent sign.
+        Target::CrowdDensity | Target::TrafficDensity => {
+            let t = text.trim().trim_end_matches('%');
+            s.choices.iter().find(|c| c.text.trim_end_matches('%') == t).map(|c| c.value)
+        }
         Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
@@ -442,7 +447,7 @@ fn env_values(s: &Setting) -> String {
         Target::FrameGenerator => format!("{}, or 1 to 4", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex => names(),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::CrowdDensity | Target::TrafficDensity => names(),
         Target::AntiLag2 | Target::SkipEmptyLists => format!("{}, or 0 or 1", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
@@ -480,6 +485,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => hle_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => hle_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::CrowdDensity => crate::population::ask_crowd(value),
+        Target::TrafficDensity => crate::population::ask_traffic(value),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -536,6 +543,8 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => hle_gpu::dlssfg::status(),
         Target::TextureDetail => hle_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => hle_gpu::nvapi::status(),
+        Target::CrowdDensity => crate::population::crowd_status(),
+        Target::TrafficDensity => crate::population::traffic_status(),
         Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
@@ -1471,6 +1480,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => None,
         }
     }
@@ -1519,6 +1530,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => {}
         }
     }
@@ -2008,6 +2021,15 @@ mod tests {
             own_env(by_key("texture_detail"), "2"),
             Some(("2".to_owned(), 2.0))
         );
+        assert_eq!(
+            own_env(by_key("crowd_density"), "50"),
+            Some(("50".to_owned(), 0.5))
+        );
+        assert_eq!(
+            own_env(by_key("traffic_density"), "100%"),
+            Some(("100%".to_owned(), 1.0))
+        );
+        assert_eq!(own_env(by_key("traffic_density"), "150%"), None);
         assert_eq!(
             own_env(by_key("language"), "auto"),
             Some(("auto".to_owned(), -1.0))

@@ -394,6 +394,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             Flags: flags[n],
         };
         let mut heap: Option<ID3D12Heap> = None;
+        let _slow = crate::turn::slow("a heap of the alias pool");
         // SAFETY: plain creation.
         let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
         let Some(heap) = made.as_ref().ok().and(heap) else {

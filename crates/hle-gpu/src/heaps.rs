@@ -38,20 +38,37 @@
 //! otherwise make and release a heap at the boundary, also while the card's
 //! use is past the layer's target, where it stays on a small card. So
 //! memory the reserved buffers give back is the card's again, but for one
-//! heap. A heap's number stays its own while it lives (pieces name it); a released
+//! heap.
+//! A heap's number stays its own while it lives (pieces name it); a released
 //! one's number is taken by the next heap made. Releasing is safe once every
 //! piece is free: a buffer's piece is given back when the host destroys the
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
 //! submission may use it.
 //!
+//! **Small heaps of the PC's memory.** Upload memory is not cached by the
+//! processor, so Windows first clears from the caches every page it gives to
+//! such a heap that held something cached. Once the files the title reads
+//! have filled the free RAM that is every page: 128 MiB took 74 ms (87 at
+//! most) on a Ryzen 9 5900X, 8 ms when the pages had been upload memory just
+//! before, and any other thread that made memory of the card's meanwhile
+//! waited for as long. These were the longest frames left of a run. So the
+//! textures go up from [`Kind::Shared`] heaps, which are cached
+//! (`crate::texevents`), and the heaps of both kinds are 32 MiB, one arena
+//! of textures each: 3 ms at most, 25 ms for upload memory. As much of each
+//! stays empty as of the other kinds, in four heaps.
+//!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
 //! The driver call that makes a heap is made with no lock held; the heap is
 //! installed under the lock afterwards, its number looked for again there
-//! ([`take`]). A heap is released after the lock is let go ([`put_back`]).
+//! ([`take`]). One thread makes a heap of a kind at a time (`crate::turn`):
+//! those that find no room meanwhile wait for it and look again, as a burst
+//! of them made a heap each, of which most were let go at once
+//! (`HLE_ONE_MAKER=0`: each makes its own). A heap is released after the
+//! lock is let go ([`put_back`]).
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -63,6 +80,21 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// committed, as before).
 const HEAP: u64 = 128 << 20;
 const MOST: u64 = 32 << 20;
+
+/// The size of a heap of `kind`. Those that textures and other bytes go up
+/// from are as small as they can be (module comment, "Small heaps of the
+/// PC's memory").
+fn heap_bytes(kind: usize) -> u64 {
+    let small = kind == Kind::Upload as usize || kind == Kind::Shared as usize;
+    if small && crate::turn::one_maker() { MOST } else { HEAP }
+}
+
+/// How many empty heaps of `kind` stay for the next pieces: [`HEAP`] bytes
+/// of them (module comment, "Heaps go back").
+fn kept_empty(kind: usize) -> usize {
+    (HEAP / heap_bytes(kind)) as usize
+}
+
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 
@@ -79,12 +111,15 @@ pub(crate) enum Kind {
     /// System memory the CPU maps (write-back) and shaders read and write
     /// (`Host::shared_buffer`'s).
     Shared = 3,
+    /// The card's memory that the CPU maps for writing (`GPU_UPLOAD`,
+    /// `Host::gpu_upload_heaps`); shaders may write it.
+    CardMapped = 4,
 }
 
 impl Kind {
     /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
-        if self == Kind::Card { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+        if matches!(self, Kind::Card | Kind::CardMapped) { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
     }
 }
 
@@ -94,15 +129,17 @@ struct Heap {
     free: BTreeMap<u64, u64>,
     /// Their bytes.
     free_bytes: u64,
+    /// The whole heap's.
+    bytes: u64,
 }
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free_bytes == HEAP
+        self.free_bytes == self.bytes
     }
 }
 
-/// Give memory pressure time to ease before another 128 MiB allocation.
+/// Give memory pressure time to ease before another allocation.
 const HEAP_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 enum HeapCreation {
@@ -212,6 +249,53 @@ struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
     creation: HeapCreation,
+    /// Whose turn it is to make its next heap.
+    turn: crate::turn::Turn,
+}
+
+impl Pool {
+    /// A piece of `len` bytes from the fullest heap with a free piece that
+    /// long, first fit within it; `None`: no heap has room.
+    fn cut(&mut self, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+        let (_, i, at, n) = self
+            .heaps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                let h = h.as_ref()?;
+                let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
+                Some((h.free_bytes, i, at, n))
+            })
+            .min_by_key(|&(free, ..)| free)?;
+        let h = self.heaps[i].as_mut()?;
+        h.free.remove(&at);
+        if n > len {
+            h.free.insert(at + len, n - len);
+        }
+        h.free_bytes -= len;
+        Some((h.heap.clone(), i, at))
+    }
+
+    /// Puts a new heap of `bytes` in a free number, its first `len` bytes
+    /// taken: that piece.
+    fn install(&mut self, heap: ID3D12Heap, bytes: u64, len: u64) -> (ID3D12Heap, usize, u64) {
+        let mut free = BTreeMap::new();
+        if bytes > len {
+            free.insert(len, bytes - len);
+        }
+        let made = Heap { heap: heap.clone(), free, free_bytes: bytes - len, bytes };
+        let number = match self.heaps.iter().position(Option::is_none) {
+            Some(i) => {
+                self.heaps[i] = Some(made);
+                i
+            }
+            None => {
+                self.heaps.push(Some(made));
+                self.heaps.len() - 1
+            }
+        };
+        (heap, number, 0)
+    }
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
@@ -221,15 +305,18 @@ unsafe impl Send for Pool {}
 #[cfg(test)]
 pub(crate) static TEST_PIECES: Mutex<()> = Mutex::new(());
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new(
-    [const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; 4],
+static POOLS: Mutex<[Pool; 5]> = Mutex::new(
+    [const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0), turn: crate::turn::Turn::new() } }; 5],
 );
+/// By kind: a heap of it was installed, or could not be made
+/// (`crate::turn`).
+static INSTALLED: [Condvar; 5] = [const { Condvar::new() }; 5];
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
+fn pools() -> std::sync::MutexGuard<'static, [Pool; 5]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -239,47 +326,57 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
 /// has room.
 ///
 /// `POOLS` protects the table only: the heap is made with no lock held, so
-/// that a creation (a driver call of 128 MiB) never holds up the buffers the
+/// that a creation (a driver call) never holds up the buffers the
 /// host gives back ([`put_back`]) or another take that finds room. The made
 /// heap is then installed under the lock, in a free number looked for again
 /// (one may have been released meanwhile), with its first piece cut from it.
 /// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once can make a heap each.
+/// releases it before. Takes short of room at once wait for one of them to
+/// make it (`crate::turn`), at most `crate::turn::LONGEST`.
 /// Out of memory pauses growth of that kind and admits one retry at a time.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    let attempt = {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
-        let fullest = pool
-            .heaps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                let h = h.as_ref()?;
-                let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
-                Some((h.free_bytes, i, at, n))
-            })
-            .min_by_key(|&(free, ..)| free);
-        if let Some((_, i, at, n)) = fullest
-            && let Some(h) = pool.heaps[i].as_mut()
-        {
-            h.free.remove(&at);
-            if n > len {
-                h.free.insert(at + len, n - len);
-            }
-            h.free_bytes -= len;
-            return Some((h.heap.clone(), i, at));
-        }
-        pool.creation.begin(Instant::now)?
-    };
+    let fresh = std::cell::Cell::new(false);
+    let resumed = std::cell::Cell::new(false);
+    let piece = crate::turn::find_or_make(
+        crate::turn::one_maker(),
+        &POOLS,
+        &INSTALLED[kind as usize],
+        &crate::turn::BLOCKS,
+        |pools| &mut pools[kind as usize].turn,
+        |pools| pools[kind as usize].cut(len),
+        || {
+            let attempt = pools()[kind as usize].creation.begin(Instant::now)?;
+            make_heap(device, kind, attempt).map(|heap| (heap, attempt))
+        },
+        |pools, (heap, attempt)| {
+            fresh.set(true);
+            let pool = &mut pools[kind as usize];
+            resumed.set(pool.creation.succeeded(attempt));
+            pool.install(heap, heap_bytes(kind as usize), len)
+        },
+    );
+    if fresh.get() {
+        crate::made::at("heap of placed buffers", heap_bytes(kind as usize));
+    }
+    if resumed.get() {
+        RETRY_COUNT[1].fetch_add(1, Ordering::Relaxed);
+        tracing::info!(kind = kind as usize, "heap creation for placed buffers resumed");
+    }
+    piece
+}
+
+/// A heap of `kind`, with no lock held; `attempt`, the creation's epoch
+/// ([`HeapCreation::begin`]).
+fn make_heap(device: &ID3D12Device, kind: Kind, attempt: u64) -> Option<ID3D12Heap> {
     let retry = heap_retry();
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: heap_bytes(kind as usize),
         Properties: match kind {
             Kind::Card => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
             Kind::ReadBack => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+            Kind::CardMapped => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
             Kind::Shared => D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_CUSTOM,
                 CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
@@ -291,8 +388,16 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
     let mut heap: Option<ID3D12Heap> = None;
+    let slow = crate::turn::slow(match kind {
+        Kind::Card => "a heap of placed buffers on the card",
+        Kind::Upload => "a heap of upload memory",
+        Kind::ReadBack => "a heap of read-back memory",
+        Kind::Shared => "a heap of shared memory",
+        Kind::CardMapped => "a heap of card memory the CPU maps",
+    });
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    drop(slow);
     let Some(heap) = made.as_ref().ok().and(heap) else {
         let error = made.err().map(|err| err.code());
         let notice = {
@@ -317,38 +422,14 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         return None;
     };
-    crate::made::at("heap of placed buffers", HEAP);
-    crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    crate::hostmem::heap_of_pieces(kind.place(), heap_bytes(kind as usize));
     crate::residency::set_heap(
         device,
         &heap,
-        if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
+        if matches!(kind, Kind::Card | Kind::CardMapped) { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
-    let mut free = BTreeMap::new();
-    if HEAP > len {
-        free.insert(len, HEAP - len);
-    }
-    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len };
-    let mut pools = pools();
-    let pool = &mut pools[kind as usize];
-    let number = match pool.heaps.iter().position(Option::is_none) {
-        Some(i) => {
-            pool.heaps[i] = Some(made);
-            i
-        }
-        None => {
-            pool.heaps.push(Some(made));
-            pool.heaps.len() - 1
-        }
-    };
-    let recovered = pool.creation.succeeded(attempt);
-    drop(pools);
-    if recovered {
-        RETRY_COUNT[1].fetch_add(1, Ordering::Relaxed);
-        tracing::info!(kind = kind as usize, "heap creation for placed buffers resumed");
-    }
-    Some((heap, number, 0))
+    Some(heap)
 }
 
 /// Gives a placed buffer's piece back ([`put_back`]), counted.
@@ -358,8 +439,8 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
 }
 
 /// A piece free again: joined with the free pieces beside it. A heap it
-/// leaves empty is released unless it is its kind's spare (module comment,
-/// "Heaps go back").
+/// leaves empty is released unless it is one of its kind's spares (module
+/// comment, "Heaps go back").
 fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     let released = {
         let mut pools = pools();
@@ -378,8 +459,9 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
-        let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
+        let others_empty =
+            || pool.heaps.iter().enumerate().filter(|(i, h)| *i != heap && h.as_ref().is_some_and(Heap::empty)).count();
+        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && others_empty() >= kept_empty(kind) {
             pool.heaps[heap].take()
         } else {
             None
@@ -387,8 +469,8 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     };
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        let place = if kind == Kind::Card as usize || kind == Kind::CardMapped as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
+        crate::hostmem::heap_of_pieces_gone(place, h.bytes);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
@@ -705,6 +787,162 @@ mod tests {
             assert_eq!(creation.begin(unexpected_clock), None);
             assert_eq!(other_kind.begin(unexpected_clock), Some(0));
         }
+    }
+
+    /// 12 threads that each take the largest piece at once, as a burst of
+    /// textures does: the heaps made are those the pieces fill (before, one
+    /// for each thread). Needs a device.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn a_burst_of_takes_makes_only_the_heaps_it_fills() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        const THREADS: usize = 12;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            eprintln!("no D3D12 device: skipped");
+            return;
+        }
+        let device = device.expect("a device");
+        let _alone = TEST_PIECES.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..10 {
+            let before = crate::turn::BLOCKS.made_now();
+            let start = std::sync::Barrier::new(THREADS);
+            let began = Instant::now();
+            let pieces: Vec<ID3D12Resource> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            buffer(
+                                &device,
+                                Kind::ReadBack,
+                                crate::hostmem::Pool::Upload,
+                                MOST,
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                                D3D12_RESOURCE_FLAG_NONE,
+                            )
+                            .expect("a piece")
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().expect("a thread of the test")).collect()
+            });
+            let took = began.elapsed();
+            // SAFETY: plain queries of live buffers.
+            let mut at: Vec<u64> = pieces.iter().map(|p| unsafe { p.GetGPUVirtualAddress() }).collect();
+            at.sort_unstable();
+            assert!(at.windows(2).all(|w| w[1] - w[0] >= MOST), "no piece lies in another");
+            let made = crate::turn::BLOCKS.made_now() - before;
+            println!("{made} heaps made in {took:?}");
+            assert!(made <= THREADS as u64 * MOST / HEAP, "{made} heaps made");
+        }
+    }
+
+    /// What the CPU writes into a piece of [`Kind::Shared`] is what the card
+    /// copies from it, on both kinds of queue that send textures, also when
+    /// the same piece is written again: the writes may still lie in the
+    /// processor's caches then. Needs a device.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn the_card_copies_what_the_cpu_wrote_into_cached_memory() {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        const LEN: u64 = 8 << 20;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            eprintln!("no D3D12 device: skipped");
+            return;
+        }
+        let device = device.expect("a device");
+        let _alone = TEST_PIECES.lock().unwrap_or_else(|e| e.into_inner());
+        let piece = |kind, state, flags| buffer(&device, kind, crate::hostmem::Pool::Upload, LEN, state, flags).expect("a piece");
+        let from = piece(Kind::Shared, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        let back = piece(Kind::ReadBack, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+        let map = |b: &ID3D12Resource| {
+            let mut data = std::ptr::null_mut();
+            // SAFETY: live buffers in memory the CPU maps, mapped whole.
+            unsafe { b.Map(0, None, Some(&mut data)) }.expect("mapped");
+            data.cast::<u64>()
+        };
+        let (source, result) = (map(&from), map(&back));
+        // SAFETY: plain recording and sending of one copy between live
+        // buffers of `LEN` bytes, waited for before they are read.
+        unsafe {
+            let event = CreateEventW(None, false, false, None).expect("an event");
+            for kind in [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY] {
+                let desc = D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() };
+                let queue: ID3D12CommandQueue = device.CreateCommandQueue(&desc).expect("a queue");
+                let memory: ID3D12CommandAllocator = device.CreateCommandAllocator(kind).expect("an allocator");
+                let list: ID3D12GraphicsCommandList =
+                    device.CreateCommandList(0, kind, &memory, None).expect("a list");
+                list.CopyBufferRegion(&back, 0, &from, 0, LEN);
+                list.Close().expect("closed");
+                let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("a fence");
+                for round in 1..=16u64 {
+                    let word = |i: usize| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (round << 32);
+                    for i in 0..LEN as usize / 8 {
+                        source.add(i).write(word(i));
+                    }
+                    queue.ExecuteCommandLists(&[Some(list.cast().expect("a command list"))]);
+                    queue.Signal(&fence, round).expect("a signal");
+                    fence.SetEventOnCompletion(round, event).expect("an event on it");
+                    WaitForSingleObject(event, INFINITE);
+                    let wrong = (0..LEN as usize / 8).filter(|&i| result.add(i).read() != word(i)).count();
+                    assert_eq!(wrong, 0, "round {round} on a queue of type {}", kind.0);
+                }
+            }
+            let _ = CloseHandle(event);
+        }
+    }
+
+    /// The heaps textures go up from hold one largest piece each; as many
+    /// bytes of them stay empty as of the other kinds, so that the next burst of
+    /// that size makes none. Needs a device.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn small_heaps_keep_as_much_empty() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            eprintln!("no D3D12 device: skipped");
+            return;
+        }
+        let device = device.expect("a device");
+        let _alone = TEST_PIECES.lock().unwrap_or_else(|e| e.into_inner());
+        const KIND: usize = Kind::Shared as usize;
+        assert_eq!(heap_bytes(Kind::Upload as usize), MOST);
+        assert_eq!(heap_bytes(Kind::Card as usize), HEAP);
+        assert_eq!(heap_bytes(KIND) * kept_empty(KIND) as u64, HEAP);
+        let burst = |n: usize| -> Vec<ID3D12Resource> {
+            (0..n)
+                .map(|_| {
+                    buffer(
+                        &device,
+                        Kind::Shared,
+                        crate::hostmem::Pool::Upload,
+                        MOST,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    )
+                    .expect("a piece")
+                })
+                .collect()
+        };
+        let empty = || pools()[KIND].heaps.iter().flatten().filter(|h| h.empty()).count();
+        drop(burst(kept_empty(KIND) + 3));
+        assert_eq!(empty(), kept_empty(KIND), "the rest is released");
+        let before = crate::turn::BLOCKS.made_now();
+        for _ in 0..20 {
+            let pieces = burst(kept_empty(KIND));
+            assert_eq!(empty(), 0);
+            drop(pieces);
+        }
+        assert_eq!(empty(), kept_empty(KIND), "all kept");
+        assert_eq!(crate::turn::BLOCKS.made_now(), before, "no heap made");
     }
 
     /// A buffer object's uploaded copy (`crate::shadow`'s

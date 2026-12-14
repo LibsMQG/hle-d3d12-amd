@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER,
     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
     MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3,
-    MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
+    MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOMBINE, SEC_COMMIT,
     SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualQueryEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
@@ -412,22 +412,33 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    // SAFETY: the title's own arguments, cleaned of console bits; the
-    // parameter points at `requirements`, which outlives the call.
-    let mut at = unsafe {
-        VirtualAlloc2(
-            GetCurrentProcess(),
-            base,
-            size,
-            kind,
-            protect,
-            if constrained {
-                &mut parameter
-            } else {
-                std::ptr::null_mut()
-            },
-            constrained.into(),
-        )
+    // A heap the title commits whole in 2 MiB pages gets them where a helper
+    // offers some (`super::bigheap`).
+    let heap = constrained
+        && asked_kind & (PAGES_64K | MEM_COMMIT) == PAGES_2M | MEM_COMMIT
+        && kind & MEM_COMMIT != 0
+        && asked_protect & PAGE_WRITECOMBINE == 0
+        && protect == PAGE_READWRITE;
+    let big = if heap { super::bigheap::take(size, &mut parameter) } else { None };
+    let mut at = match big {
+        Some(at) => at as *mut c_void,
+        // SAFETY: the title's own arguments, cleaned of console bits; the
+        // parameter points at `requirements`, which outlives the call.
+        None => unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                base,
+                size,
+                kind,
+                protect,
+                if constrained {
+                    &mut parameter
+                } else {
+                    std::ptr::null_mut()
+                },
+                constrained.into(),
+            )
+        },
     };
     if at.is_null() && constrained && flags & ADDRESS_32BIT != 0 && release_low4g_cushion() {
         // SAFETY: same arguments, retrying into the freshly freed low-4GiB cushion.

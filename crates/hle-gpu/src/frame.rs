@@ -81,6 +81,13 @@ static REQUESTED_US: AtomicU64 = AtomicU64::new(0);
 /// menu's or `settings.ini`'s `frame_rate`), 0 before any.
 static SETTING_RATE: AtomicU32 = AtomicU32::new(0);
 
+/// The title's frame-rate cap now, in frames a second: the settings' `frame_rate` as last
+/// applied by [`setting_rate`] (`HLE_FRAME_RATE` is already folded into it), 0 before any. The
+/// **maximum** the title aims for, not the rate a frame happened to take.
+pub fn target_fps() -> u32 {
+    SETTING_RATE.load(Ordering::Relaxed)
+}
+
 /// A cap above 60 frames a second, if one is asked for: the settings'
 /// `frame_rate` once applied (which `HLE_FRAME_RATE` starts, or fixes with
 /// `HLE_ENV_LOCKS=1`), before that `HLE_FRAME_RATE`.

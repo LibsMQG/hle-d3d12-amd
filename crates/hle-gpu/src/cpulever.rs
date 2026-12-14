@@ -23,6 +23,10 @@ pub static STALE_SKIPPED: AtomicU64 = AtomicU64::new(0);
 /// Heap feed through the shards: copies queued, merged into the copy before,
 /// bytes taken with the lock let go.
 pub static FEED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The fed heap written straight into card memory the CPU maps
+/// (`HLE_FED_DIRECT=1`, `crate::heapfeed::written_direct`): announcements,
+/// bytes, stripes found held, and the microseconds waited for them.
+pub static FEED_DIRECT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// Submissions that waited for the shards' writers past the spins, and the
 /// microseconds of those waits.
 pub static FEED_WAITS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -348,6 +352,8 @@ pub(crate) fn line(frames: f64) {
     let stale = STALE_SKIPPED.swap(0, Relaxed);
     let [queued, merged, unlocked] = take(&FEED);
     let [feed_waits, feed_us] = take(&FEED_WAITS);
+    let [direct, direct_bytes, stripe_waits, stripe_us] = take(&FEED_DIRECT);
+    let [straight, straight_bytes, straight_asked, straight_own, straight_waited] = take(&crate::shadow::STRAIGHT_COUNT);
     let [list_waits, list_us, list_self] = take(&LIST_WAITS);
     let audio_now = AUDIO[AUDIO_NOW].load(Relaxed);
     let audio_peak = AUDIO[AUDIO_PEAK].swap(audio_now, Relaxed);
@@ -559,7 +565,9 @@ pub(crate) fn line(frames: f64) {
         "cpu lever per frame: heap pass slots looked at {:.0}, left in place {:.0} ({:.0}%), stale slots skipped {stale}; heap feed shards: copies {:.1}, \
          merged {:.1}, {:.3} MB taken outside the lock, submissions waiting for writers {:.2} ({:.3} ms); lists translated by \
          {lists}: title waits {:.1} ({:.3} ms), recordings it translated itself {:.2}; audio on our threads: jobs {:.1}, in \
-         flight now {audio_now}, at most {audio_peak}, queue full {audio_full}",
+         flight now {audio_now}, at most {audio_peak}, queue full {audio_full}; written straight into card memory: heap \
+         announcements {:.1} ({:.3} MB, stripe waits {:.2}, {:.3} ms), objects {:.1} ({:.3} MB) of {:.1} announced, {:.1} \
+         written by the submission, which waited for one {:.2} times",
         n(looked),
         n(kept),
         if looked > 0 { kept as f64 * 100.0 / looked as f64 } else { 0.0 },
@@ -572,6 +580,15 @@ pub(crate) fn line(frames: f64) {
         n(list_us) / 1e3,
         n(list_self),
         n(audio_sent),
+        n(direct),
+        n(direct_bytes) / 1e6,
+        n(stripe_waits),
+        n(stripe_us) / 1e3,
+        n(straight),
+        n(straight_bytes) / 1e6,
+        n(straight_asked),
+        n(straight_own),
+        n(straight_waited),
     );
 }
 

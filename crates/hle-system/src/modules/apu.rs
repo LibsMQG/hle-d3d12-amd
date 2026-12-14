@@ -579,7 +579,7 @@ fn report(id: &CommandId, process: u32, result: &ApuResult) {
 /// An active stream: its Opus decoder (decoding kinds) and its converter
 /// (converting kinds).
 struct Stream {
-    decoder: Option<OpusDecoder>,
+    decoder: Option<heard::Decoder>,
     converter: Option<Converter>,
 }
 
@@ -591,7 +591,7 @@ impl Stream {
         let channels = channels as usize;
         let decoder = match process {
             CONVERT_PCM => None,
-            _ => Some(OpusDecoder::new(48_000, channels).ok()?),
+            _ => Some(heard::Decoder::new(channels)?),
         };
         let converter = (process != DECODE_OPUS).then(|| Converter::new(channels, start_pitch));
         Some(Stream { decoder, converter })
@@ -601,7 +601,7 @@ impl Stream {
     /// `XApuCommandOptions::Decoder` the decoder only.
     fn reset(&mut self, decoder_only: bool) {
         if let Some(d) = &mut self.decoder {
-            let _ = d.reset_state();
+            d.reset();
         }
         if let Some(c) = &mut self.converter
             && !decoder_only
@@ -852,27 +852,110 @@ fn opus_log(connection: usize, stream: usize, frames: Option<u32>) {
 /// Decodes one Opus packet into `pcm`, returning the requested frame slice
 /// (`first_frame..`, at most `max_frames` frames), or `None` on a bad packet.
 fn decode_into_scratch<'a>(
-    decoder: &mut OpusDecoder,
+    decoder: &mut heard::Decoder,
     packet: &[u8],
     pcm: &'a mut Vec<f32>,
     first_frame: u32,
     max_frames: usize,
 ) -> Option<&'a [f32]> {
+    let _count = repeats::count(packet);
     let channels = decoder.channels();
     let needed = MAX_FRAMES * channels;
     if pcm.len() < needed {
         pcm.resize(needed, 0.0);
     }
-    let decoded = decoder.decode(packet, MAX_FRAMES, &mut pcm[..needed]).ok()?;
+    let decoded = decoder.decode(packet, &mut pcm[..needed])?;
     let first = (first_frame as usize).min(decoded);
     let count = (decoded - first).min(max_frames);
     Some(&pcm[first * channels..(first + count) * channels])
 }
 
+mod heard;
+
+/// `HLE_LOG_AUDIO=1`: every ten seconds, how many Opus packets were
+/// decoded, the time they took and how many of them had been decoded before
+/// in this run (the same bytes): what a store of decoded sound would serve.
+mod repeats {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct Counts {
+        since: Option<Instant>,
+        packets: u64,
+        bytes: u64,
+        again: u64,
+        time: Duration,
+        /// Packets by their hash: when last seen.
+        seen: HashMap<u64, Instant>,
+        /// Of those seen before, seen in the last minute.
+        lately: u64,
+    }
+
+    pub(super) struct Count(Option<(Instant, u64, usize)>);
+
+    pub(super) fn count(packet: &[u8]) -> Count {
+        static ON: OnceLock<bool> = OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var("HLE_LOG_AUDIO").is_ok_and(|v| v.trim() == "1"));
+        Count(on.then(|| {
+            let hash = blake3::hash(packet);
+            let hash = u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default());
+            (Instant::now(), hash, packet.len())
+        }))
+    }
+
+    impl Drop for Count {
+        fn drop(&mut self) {
+            static COUNTS: Mutex<Option<Counts>> = Mutex::new(None);
+            let Some((start, hash, bytes)) = self.0 else { return };
+            let now = Instant::now();
+            let mut counts = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+            let c = counts.get_or_insert_default();
+            c.packets += 1;
+            c.bytes += bytes as u64;
+            c.time += now - start;
+            // (Packets of a few bytes are silence, alike in every sound.)
+            if bytes > 8
+                && let Some(last) = c.seen.insert(hash, now)
+            {
+                c.again += 1;
+                c.lately += u64::from(now - last < Duration::from_secs(60));
+            }
+            let since = *c.since.get_or_insert(now);
+            let s = (now - since).as_secs_f64();
+            if s < 10.0 {
+                return;
+            }
+            let n = c.packets as f64;
+            let (served, again) = super::heard::tally();
+            tracing::info!(
+                "audio: Opus packets {:.0} a second, {:.0} bytes and {:.1} us each, {:.0} ms of a processor a second; {:.0} % decoded before \
+                 in this run ({:.0} % in the last minute), {} different ones so far; {:.0} % served from the store, {:.0} a second decoded \
+                 again to catch up",
+                n / s,
+                c.bytes as f64 / n,
+                c.time.as_secs_f64() * 1e6 / n,
+                c.time.as_secs_f64() * 1e3 / s,
+                100.0 * c.again as f64 / n,
+                100.0 * c.lately as f64 / n,
+                c.seen.len(),
+                100.0 * served as f64 / n,
+                again as f64 / s
+            );
+            // (Bounded: a run of hours starts its record again.)
+            if c.seen.len() > 4_000_000 {
+                c.seen.clear();
+            }
+            (c.since, c.packets, c.bytes, c.again, c.lately, c.time) = (Some(now), 0, 0, 0, 0, Duration::ZERO);
+        }
+    }
+}
+
 /// Decodes one packet into the command's output buffer, keeping the frames
 /// from `first_frame` on, at most `frame_count` of them.
 fn process(
-    decoder: &mut OpusDecoder,
+    decoder: &mut heard::Decoder,
     options: u32,
     command: &Process,
     pcm: &mut Vec<f32>,
@@ -1503,7 +1586,7 @@ mod tests {
         let mut packet = [0u8; 1500];
         let n = encoder.encode(&tone, 960, &mut packet).unwrap();
 
-        let mut decoder = OpusDecoder::new(48_000, 1).unwrap();
+        let mut decoder = heard::Decoder::new(1).unwrap();
         let mut scratch = Vec::new();
         let first_len = decode_into_scratch(&mut decoder, &packet[..n], &mut scratch, 0, 960)
             .expect("first decode")

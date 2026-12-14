@@ -906,11 +906,15 @@ static NON_GAMEPLAY_WINDOWS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn note_gameplay_frames(frames: u64) {
     NON_GAMEPLAY_WINDOWS.store(0, Ordering::Relaxed);
     GAMEPLAY_FRAMES.fetch_add(frames, Ordering::Relaxed);
+    if world_loaded() {
+        crate::turns::playing(true);
+    }
 }
 
 pub(crate) fn note_non_gameplay_window() {
     if NON_GAMEPLAY_WINDOWS.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
         GAMEPLAY_FRAMES.store(0, Ordering::Relaxed);
+        crate::turns::playing(false);
     }
 }
 

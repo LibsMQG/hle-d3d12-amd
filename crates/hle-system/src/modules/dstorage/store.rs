@@ -28,6 +28,10 @@
 //! (256 by default), or sooner when storing more would leave its drive
 //! with less than [`KEEP_FREE`] free ([`Room`]; `HLE_DSTORAGE_KEEP_FREE_GB`
 //! sets that room, `0` leaves the drive's free space unchecked, as before).
+//!
+//! With `HLE_DSTORAGE_KEEP_ZLIB=1` and the store on a drive without seeks,
+//! requests that are only zlib are kept too, and the store is read past
+//! the system's file cache (see [`wanted`] and [`Reader`]).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -94,6 +98,19 @@ const INDEX_CHUNK_RECORDS: usize = 910;
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
 
+const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+/// What an unbuffered read's file offset, length and memory are multiples
+/// of: the largest sector of the drives in use.
+const SECTOR: usize = 4096;
+
+/// Set when the store opens: requests that are only zlib are kept too.
+static KEEP_ZLIB: AtomicBool = AtomicBool::new(false);
+
+/// `HLE_DSTORAGE_KEEP_ZLIB=1`: see [`wanted`].
+fn asked_keep_zlib() -> bool {
+    std::env::var("HLE_DSTORAGE_KEEP_ZLIB").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+}
+
 /// Not opened yet, being read, serving, or failed to open (nothing served
 /// or stored).
 const OFF: u8 = 0;
@@ -158,6 +175,8 @@ struct Store {
     index: RwLock<IndexMap>,
     queue: Mutex<VecDeque<Entry>>,
     wake: Condvar,
+    /// Hits are read past the system's file cache.
+    direct: AtomicBool,
 }
 
 impl Store {
@@ -168,6 +187,7 @@ impl Store {
             index: RwLock::new(IndexMap::default()),
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
+            direct: AtomicBool::new(false),
         }
     }
 }
@@ -245,6 +265,19 @@ pub(crate) fn open(dir: PathBuf) {
             let Some(store) = STORE.get() else { return };
             match load(store, &dir) {
                 Ok(files) => {
+                    if asked_keep_zlib() {
+                        // A spinning disk reads the file's fewer packed bytes sooner than the store's.
+                        let on = super::seek_penalty(&files.data) == Some(false);
+                        store.direct.store(on, Relaxed);
+                        KEEP_ZLIB.store(on, Relaxed);
+                        if on {
+                            below_normal();
+                        }
+                        tracing::info!(
+                            on,
+                            "dstorage store: results of plain zlib requests are kept too (HLE_DSTORAGE_KEEP_ZLIB)"
+                        );
+                    }
                     STATE.store(READY, Release);
                     write(store, files);
                 }
@@ -262,6 +295,13 @@ pub(crate) fn open(dir: PathBuf) {
             WRITING.store(false, Release);
         }
     }
+}
+
+/// The writer's checksums and writes wait for the title's threads.
+fn below_normal() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // SAFETY: the pseudo-handle is valid for the calling thread.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
 /// The store's identity: its format and the decoder (its source and
@@ -333,6 +373,19 @@ fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io
                 out = &mut out[n..];
                 at += n as u64;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Fills whole sectors of `out` from `at` (both multiples of [`SECTOR`]) until
+/// it has the first `need` bytes: the last sector may be past the file's end.
+fn read_sectors_at(file: &std::fs::File, out: &mut [u8], at: u64, need: usize) -> std::io::Result<()> {
+    let mut got = 0;
+    while got < need {
+        match file.seek_read(&mut out[got..], at + got as u64)? {
+            n if n > 0 && (got + n >= need || n % SECTOR == 0) => got += n,
+            _ => return Err(std::io::ErrorKind::UnexpectedEof.into()),
         }
     }
     Ok(())
@@ -657,10 +710,15 @@ pub(crate) struct Wanted<'a> {
 
 /// The store's interest in a request: a BCPack request (with or without
 /// zlib) from a file the store can tell apart, while the store is open.
-/// zlib alone is not stored: its inflate is a small part of the requests'
-/// time, and a hit would read more bytes than the source it saves.
+///
+/// A request that is only zlib is of interest with `HLE_DSTORAGE_KEEP_ZLIB`
+/// alone: a hit reads about 2.4 times the bytes of the packed source, and
+/// costs the processor about an eighth of the inflate. While driving, those
+/// inflates are nearly all of the streaming's processor time (31 ms of 45 a
+/// frame, over all its workers), and the frames with the most of it are the
+/// longest.
 pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
-    if request.options & BCPACK == 0 {
+    if request.options & BCPACK == 0 && !KEEP_ZLIB.load(Relaxed) {
         return None;
     }
     match STATE.load(Acquire) {
@@ -682,8 +740,11 @@ pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<
 }
 
 /// Per-thread reader handle and reusable scratch buffer for cache hits.
+/// Read past the system's file cache (`direct`), the drive writes into the
+/// scratch buffer itself: no copy out of the cache and no cache pages to
+/// find, zero and evict, which is half of a hit's processor time.
 struct Reader {
-    open: Option<(PathBuf, std::fs::File)>,
+    open: Option<(PathBuf, bool, std::fs::File)>,
     scratch: Vec<u8>,
 }
 
@@ -695,17 +756,18 @@ impl Reader {
         }
     }
 
-    fn file_for(&mut self, path: &Path) -> Option<&std::fs::File> {
-        let matches = self.open.as_ref().is_some_and(|(p, _)| p == path);
+    fn file_for(&mut self, path: &Path, direct: bool) -> Option<&std::fs::File> {
+        let matches = self.open.as_ref().is_some_and(|(p, d, _)| p == path && *d == direct);
         if !matches {
             self.open = OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(if direct { FILE_FLAG_NO_BUFFERING } else { 0 })
                 .open(path)
                 .ok()
-                .map(|file| (path.to_path_buf(), file));
+                .map(|file| (path.to_path_buf(), direct, file));
         }
-        self.open.as_ref().map(|(_, file)| file)
+        self.open.as_ref().map(|(_, _, file)| file)
     }
 
     fn return_scratch(&mut self, buf: Vec<u8>) {
@@ -804,24 +866,36 @@ impl Wanted<'_> {
     /// handle on the data file and reusable scratch buffer.
     fn read(&self, store: &Store, loc: Loc) -> Result<Stored, Unread> {
         let need = loc.record_len() as usize;
+        let direct = store.direct.load(Relaxed);
+        // Where the record starts in `record`.
+        let mut at = 0;
         let (mut record, read) = READER.with(|cell| {
             let mut reader = cell.borrow_mut();
             let mut record = std::mem::take(&mut reader.scratch);
-            let Some(file) = reader.file_for(&store.data) else {
+            let Some(file) = reader.file_for(&store.data, direct) else {
                 reader.return_scratch(record);
                 return (Vec::new(), None);
             };
-            if record.len() < need {
-                record.resize(need, 0);
+            let room = if direct { need + 3 * SECTOR } else { need };
+            if record.len() < room {
+                record.resize(room, 0);
             }
-            let ok = read_all_at(file, &mut record[..need], loc.offset).is_ok();
-            (record, Some(ok))
+            let ok = if direct {
+                let base = record.as_ptr().align_offset(SECTOR);
+                let lead = (loc.offset % SECTOR as u64) as usize;
+                at = base + lead;
+                let whole = (lead + need).next_multiple_of(SECTOR);
+                read_sectors_at(file, &mut record[base..base + whole], loc.offset - lead as u64, lead + need)
+            } else {
+                read_all_at(file, &mut record[..need], loc.offset)
+            };
+            (record, Some(ok.is_ok()))
         });
         let Some(read) = read else {
             return Err(Unread::NoReader);
         };
         let start = RECORD_HEAD + loc.path_len as usize;
-        let slice = &record[..need];
+        let slice = &record[at..at + need];
         let ok = read
             && slice[..4] == RECORD_MAGIC.to_le_bytes()
             && slice[4..8] == loc.path_len.to_le_bytes()
@@ -829,7 +903,7 @@ impl Wanted<'_> {
             && slice[RECORD_HEAD..start] == *self.file.path.as_bytes()
             && zlib_rs::crc32::crc32(0, &slice[start..]) == loc.crc;
         if ok {
-            Ok(Stored { record, start, end: need })
+            Ok(Stored { record, start: at + start, end: at + need })
         } else {
             READER.with(|cell| cell.borrow_mut().return_scratch(std::mem::take(&mut record)));
             Err(Unread::Bad)
@@ -906,7 +980,7 @@ pub(crate) fn report() {
     };
     let mb = |b: u64| b as f64 / 1e6;
     tracing::debug!(
-        "dstorage store ({state}): BCPack requests served {} ({:.1} MB), not found {}, bad entries {}, \
+        "dstorage store ({state}): requests served {} ({:.1} MB), not found {}, bad entries {}, \
          not looked up: memory source {}, store not read yet {}, file not known {}; stored {} ({:.1} MB), \
          already stored {}, not stored: writer's queue full {}, over the cap {}; in the store {} entries, \
          {:.2} GB; checked {}, different {}",
@@ -1004,7 +1078,7 @@ mod tests {
         fn drop(&mut self) {
             let _ = READER.try_with(|cell| {
                 if let Ok(mut reader) = cell.try_borrow_mut()
-                    && reader.open.as_ref().is_some_and(|(p, _)| p.starts_with(&self.0))
+                    && reader.open.as_ref().is_some_and(|(p, ..)| p.starts_with(&self.0))
                 {
                     reader.open = None;
                 }
@@ -1149,6 +1223,32 @@ mod tests {
             retained_cap <= SCRATCH_RETAIN_CAP,
             "oversized buffer ({retained_cap}) must not be retained in TLS"
         );
+    }
+
+    #[test]
+    fn unbuffered_hits_read_the_same_bytes_at_any_offset_and_at_the_end() {
+        let dir = TempDir::new("direct");
+        let store = Store::new(&dir.0, 64 << 20);
+        let mut files = load(&store, &dir.0).expect("load store");
+        let file = fake_file("G:\\data\\levels.rpf");
+        let mut write_buf = Vec::new();
+        let sizes = [0usize, 1, 17, 3949, 4096, 4097, 44_256, 65_536, 589_824, 1];
+        let entries: Vec<Entry> = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| make_entry(&file, i as u64 * 16, (0..n).map(|k| ((k * 7 + i) & 0xff) as u8).collect()))
+            .collect();
+        store.direct.store(true, Relaxed);
+        for e in &entries {
+            append_entry(&store, &mut files, e, &mut write_buf).expect("write");
+            // The last record just written, behind the writer's buffered write.
+            let got = Wanted { key: e.key, file: &file }.get_from(&store).expect("hit");
+            assert_eq!(got.bytes(), e.bytes.0.as_slice());
+        }
+        for e in entries.iter().rev() {
+            let got = Wanted { key: e.key, file: &file }.get_from(&store).expect("hit");
+            assert_eq!(got.bytes(), e.bytes.0.as_slice());
+        }
     }
 
     #[test]

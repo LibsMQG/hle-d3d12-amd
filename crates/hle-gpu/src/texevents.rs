@@ -91,11 +91,14 @@
 //!
 //! The queue's lock protects the queue: upload memory is made with no lock
 //! held and installed under the lock afterwards, what was decided before
-//! decided again there ([`upload_then`]).
+//! decided again there ([`upload_then`]). One thread makes an arena at a
+//! time, and the next one is made ahead by a thread of its own once the
+//! current one is half full, so a burst of textures finds it there
+//! (`crate::turn`; `HLE_ONE_MAKER=0`: each thread makes its own, none ahead).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -1051,6 +1054,12 @@ struct Queue {
     /// Upload bytes waiting.
     bytes: u64,
     arena: Option<Arena>,
+    /// The arena after it, made ahead ([`ask_ahead`]).
+    next: Option<Arena>,
+    /// The one after the current arena was asked for already.
+    asked: bool,
+    /// Whose turn it is to make an arena.
+    turn: crate::turn::Turn,
     /// Uploads into title texture objects' host copies (the video planes),
     /// in event order, their bytes taken at the event ([`take_objects`]).
     objects: Vec<ObjectUpload>,
@@ -1077,16 +1086,25 @@ enum Made {
 type Cut = (ID3D12Resource, u64, *mut u8);
 
 /// The upload memory `want` asks for. Called with no lock held: a creation
-/// is a driver call.
+/// is a driver call. In memory the processor caches (with `HLE_ONE_MAKER=0`,
+/// in the upload heap, which it does not): the card copies from both at the
+/// same speed (28 GB/s on an RX 7900 XTX), but Windows makes a cached heap
+/// without the long wait (`crate::heaps`, "Small heaps of the PC's memory"),
+/// and one thread detiles into it at twice the speed (7.8 against 3.8 GB/s
+/// on a Ryzen 9 5900X; eight at once 10 % slower).
 fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
+    let memory = |len| {
+        let pool = crate::hostmem::Pool::Upload;
+        if crate::turn::one_maker() { host.shared_scratch(pool, len) } else { host.upload_buffer(pool, len) }
+    };
     Some(match want {
         Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
+            let (buffer, data) = memory(len)?;
             Made::Own(buffer, data)
         }
         Want::Arena => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
+            let (buffer, data) = memory(ARENA)?;
             crate::host::name(&buffer, || "texture events' upload memory".into());
             Made::Arena(Arena { buffer, data, used: 0 })
         }
@@ -1122,6 +1140,142 @@ impl Queue {
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
     }
+
+    /// `len` bytes (at most [`OWN_UPLOAD`]) of upload memory on
+    /// [`PLACEMENT`], cut from the arena, or from the next one once the arena
+    /// is full: the one made ahead, or `made`. `None`: neither is there.
+    /// `made` not needed now is kept for next ([`Queue::keep`]). With the cut,
+    /// an arena to be let go after the lock.
+    fn cut_shared(&mut self, len: u64, mut made: Option<Arena>) -> Option<(Cut, Option<Arena>)> {
+        let len = len.next_multiple_of(PLACEMENT);
+        let mut full = None;
+        if self.arena.as_ref().is_none_or(|a| a.used + len > ARENA) {
+            let ready = self.next.take();
+            if ready.is_some() {
+                crate::turn::ARENAS.taken_ahead();
+            }
+            full = self.arena.replace(ready.or_else(|| made.take())?);
+            self.asked = false;
+        }
+        // (At most one of the two: `made` is left over only where the arena
+        // had room or the next one was there, which leaves `next` free.)
+        let spare = self.keep(made).or(full);
+        let a = self.arena.as_mut()?;
+        let at = a.used;
+        a.used += len;
+        // SAFETY: inside the arena's mapping (`ARENA` bytes).
+        Some(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+    }
+
+    /// Keeps `made` as the next arena; handed back if there is one.
+    fn keep(&mut self, made: Option<Arena>) -> Option<Arena> {
+        if self.next.is_none() {
+            self.next = made;
+            return None;
+        }
+        made
+    }
+
+    /// Whether to ask for the next arena now: the current one is half full,
+    /// and the next neither there nor asked for.
+    fn asks_ahead(&mut self) -> bool {
+        let ask = !self.asked && self.next.is_none() && self.arena.as_ref().is_some_and(|a| a.used > ARENA / 2);
+        self.asked |= ask;
+        ask
+    }
+}
+
+/// An arena was made, or could not be (`crate::turn`, with [`QUEUE`]).
+static ARENA_MADE: Condvar = Condvar::new();
+
+/// A new arena, made with no lock held.
+fn make_arena() -> Option<Arena> {
+    match make_upload(Want::Arena)? {
+        Made::Arena(a) => Some(a),
+        Made::Own(..) => None,
+    }
+}
+
+/// Has the thread that makes arenas ahead make the next one. Called with no
+/// lock held. Without the thread the arenas are made when they are needed.
+fn ask_ahead() {
+    static ASK: OnceLock<Option<std::sync::mpsc::Sender<()>>> = OnceLock::new();
+    let ask = ASK.get_or_init(|| {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().name("hle-upload-ahead".into()).spawn(move || {
+            while asked.recv().is_ok() {
+                make_ahead();
+            }
+        });
+        match thread {
+            Ok(_) => Some(ask),
+            Err(error) => {
+                tracing::warn!(%error, "no thread to make upload memory ahead: it is made when it is needed");
+                None
+            }
+        }
+    });
+    if let Some(ask) = ask {
+        let _ = ask.send(());
+    }
+}
+
+/// Makes the next arena unless there is one, in its turn (`crate::turn`):
+/// a thread that lacks one meanwhile waits for this one.
+fn make_ahead() {
+    let spare = crate::turn::find_or_make(
+        true,
+        &QUEUE,
+        &ARENA_MADE,
+        &crate::turn::ARENAS,
+        |g| &mut g.get_or_insert_with(Queue::default).turn,
+        |g| g.as_ref().is_some_and(|q| q.next.is_some()).then_some(None),
+        make_arena,
+        |g, made| g.get_or_insert_with(Queue::default).keep(Some(made)),
+    );
+    drop(spare);
+}
+
+/// [`upload_then`] for a cut of an arena, the arenas made by one thread at a
+/// time (`crate::turn`) and ahead.
+fn upload_shared<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
+    /// What to answer, what to let go after the lock, whether to ask for
+    /// the next arena.
+    type Found<R> = (Option<R>, Option<Arena>, bool);
+    let then = std::cell::Cell::new(Some(then));
+    // (As `queue_for_writing` and `with_queue` keep the flags.)
+    let cut = |g: &mut Option<Queue>, made: Option<Arena>| -> Option<Found<R>> {
+        QUEUE_HAS_WORK.store(true, Release);
+        OBJECTS_HAS_WORK.store(true, Release);
+        let q = g.get_or_insert_with(Queue::default);
+        let found = if may(q) {
+            q.cut_shared(len, made).map(|(cut, spare)| {
+                let ask = q.asks_ahead();
+                (then.take().map(|then| then(q, cut)), spare, ask)
+            })
+        } else {
+            let spare = q.keep(made);
+            Some((None, spare, false))
+        };
+        sync_queue_flags(q);
+        found
+    };
+    let (answer, spare, ask) = crate::turn::find_or_make(
+        true,
+        &QUEUE,
+        &ARENA_MADE,
+        &crate::turn::ARENAS,
+        |g| &mut g.get_or_insert_with(Queue::default).turn,
+        |g| cut(g, None),
+        make_arena,
+        // (With an arena at hand there is always a cut.)
+        |g, made| cut(g, Some(made)).unwrap_or((None, None, false)),
+    )?;
+    drop(spare);
+    if ask {
+        ask_ahead();
+    }
+    answer
 }
 
 /// `len` bytes of upload memory cut under `QUEUE`, and `then` run on the
@@ -1134,8 +1288,12 @@ impl Queue {
 /// then the lock is taken again, `may` decided again, and the cut made
 /// with the new memory, which replaces the arena only if it still lacks
 /// room (another cut may have made one meanwhile; the spare is let go after
-/// the lock).
+/// the lock). Cuts of the arenas go by [`upload_shared`] instead, unless
+/// `HLE_ONE_MAKER=0`.
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
+    if len <= OWN_UPLOAD && crate::turn::one_maker() {
+        return upload_shared(len, may, then);
+    }
     let want = {
         let mut g = queue_for_writing();
         let q = g.get_or_insert_with(Queue::default);
@@ -5037,6 +5195,50 @@ mod tests {
             #[cfg(feature = "diagnostics")]
             present: std::sync::atomic::AtomicU32::new(0),
         })
+    }
+
+    /// Bursts of 12 threads that each cut 2 MiB of upload memory at once, as
+    /// the reads of streamed textures land: every cut is its own, and no more
+    /// arenas are made than the cuts fill and the one ahead (before, each
+    /// thread that found the arena full made one). Needs a device.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn bursts_of_cuts_make_only_the_arenas_they_fill() {
+        const THREADS: usize = 12;
+        const BURSTS: usize = 20;
+        const LEN: u64 = 2 << 20;
+        if crate::host::host().is_none() {
+            eprintln!("no D3D12 device: skipped");
+            return;
+        }
+        let before = crate::turn::ARENAS.made_now();
+        for _ in 0..BURSTS {
+            let start = std::sync::Barrier::new(THREADS);
+            let cuts: Vec<(ID3D12Resource, u64)> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..THREADS)
+                    .map(|i| {
+                        let start = &start;
+                        s.spawn(move || {
+                            start.wait();
+                            let (buffer, at, data) = upload_memory(LEN).expect("upload memory");
+                            // SAFETY: the cut's own bytes.
+                            unsafe { std::ptr::write_bytes(data, i as u8 + 1, LEN as usize) };
+                            // SAFETY: as above.
+                            let own = unsafe { std::slice::from_raw_parts(data, LEN as usize) };
+                            start.wait();
+                            assert!(own.iter().all(|&b| b == i as u8 + 1), "no other cut lies in this one");
+                            (buffer, at)
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().expect("a thread of the test")).collect()
+            });
+            assert_eq!(cuts.len(), THREADS);
+        }
+        let made = crate::turn::ARENAS.made_now() - before;
+        let filled = (BURSTS * THREADS) as u64 * LEN / ARENA;
+        println!("{made} arenas made for the {filled} filled");
+        assert!(made <= filled + 2, "{made} arenas made for the {filled} filled");
     }
 
     #[test]
