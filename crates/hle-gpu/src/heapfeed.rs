@@ -556,8 +556,10 @@ const STRIPE_SHIFT: u32 = 8;
 const WORD_SHIFT: u32 = STRIPE_SHIFT + 6;
 const STRIPE_WORDS: usize = 1024;
 /// The most one hold covers: a range is cut at multiples of it
-/// ([`spans`]), so the words of a hold never come round to its first.
-const SPAN: usize = 1 << 20;
+/// ([`spans`]), so the words of a hold never come round to its first, and
+/// who meets a long announcement waits for the microseconds one span
+/// takes, not for the whole of it.
+const SPAN: usize = 1 << 16;
 const _: () = assert!((STRIPE_WORDS << WORD_SHIFT).is_multiple_of(SPAN) && STRIPE_WORDS << WORD_SHIFT > SPAN);
 
 /// The stripes being written, a bit each ([`Stripes`]): an announcement
@@ -598,11 +600,12 @@ fn stripe_pause(round: &mut u32) {
     *round += 1;
     if *round < 200 {
         std::hint::spin_loop();
-    } else if *round < 400 {
+    } else if *round < 4000 {
         std::thread::yield_now();
     } else {
         // (The holder may be a thread of lower priority without a
-        // processor: a yield alone never gives it one.)
+        // processor: a yield alone never gives it one. Last, since a sleep
+        // asked for 50 us lasts up to a timer tick.)
         std::thread::sleep(std::time::Duration::from_micros(50));
     }
 }
@@ -1294,6 +1297,11 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
     if stop == 0 {
         return false;
     }
+    // Mapped since the caller looked ([`DIRECT`] is set before [`RANGE`]):
+    // written straight in, never queued ([`written`]).
+    if DIRECT.get().is_some() {
+        return written_direct(address, end, event);
+    }
     let (from, to) = (address.max(start), end.min(stop));
     if from >= to {
         return true;
@@ -1806,6 +1814,18 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut pending: Vec<Pending> = Vec::new();
     loop {
         let mut feed = feed();
+        // The heap was made mapped ([`fill`] sets it, [`DIRECT`] and
+        // [`RANGE`] in one section of this lock) after this announcement
+        // read the range as unknown: written straight in, never queued. A
+        // copy queued now would land after a later direct write of the same
+        // bytes and put the older bytes back (a case found in community
+        // work, here at the switch to direct writes).
+        if at == address && feed.heap.is_some() && DIRECT.get().is_some() {
+            drop(feed);
+            drop(made);
+            let _ = written_direct(address, end, event);
+            return;
+        }
         let held = std::time::Instant::now();
         let Some(heap) = &feed.heap else {
             drop(feed);
@@ -3453,8 +3473,8 @@ mod tests {
                 let inside = &inside;
                 scope.spawn(move || {
                     for round in 0..3000usize {
-                        let from = (t * 977 + round * 131) % (SPAN - 70_000);
-                        let held = Stripes::hold(from, from + 1 + (round * 7919) % 70_000);
+                        let from = (t * 977 + round * 131) % (SPAN / 2);
+                        let held = Stripes::hold(from, from + 1 + (round * 7919) % (SPAN / 2));
                         inside.fetch_add(1, Ordering::SeqCst);
                         inside.fetch_sub(1, Ordering::SeqCst);
                         drop(held);

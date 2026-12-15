@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-15 Smoother straight card writes, and a fix
+
+- Engine, AMD cards with resizable BAR: a long straight write into the card's memory now holds at most 64 KiB at a time, so another thread that needs the same place waits microseconds, not for the whole write. In the city the waits fell from about 3,700 a frame to about 200, some 0.1 ms a frame in all.
+- Engine, fix: a write that arrived in the very moment the card's memory became directly writable could go into the queue of copies and later put older bytes back over a newer write. It is now written straight in. This also concerns 2026.12.14.1551, where straight writes are on by default on AMD.
+- Played on an RX 7900 XTX with no errors. Also in this version: the render phase order of 2026-12-15 (Lab, off by default).
+- Community work in part. No shader and no pipeline is made again.
+
 ## 2026-12-15 Render phases in a better order (Lab)
 
 - Launcher, Lab, "Try something new", off by default: the threads that record the frame take the longest ready render phases first; the lighting phase can run as up to four parts and phase 11 as two, on different threads (HLE_SUBRENDER_LPT, HLE_LIGHTING_SPLIT, HLE_P11_SPLIT, HLE_SUBRENDER_BOOST).
