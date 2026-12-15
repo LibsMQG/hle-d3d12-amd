@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 51] = [
+const RUNTIME_ONLY: [&str; 58] = [
     "HLE_BIG_CODE",
     // Which pages the title's heaps lie on (`hle_system` `bigheap`).
     "HLE_BIG_HEAPS",
@@ -119,6 +119,16 @@ const RUNTIME_ONLY: [&str; 51] = [
     "HLE_NV_FG_HAND_OFF",
     "HLE_NV_FG_EVEN_STEPS",
     "HLE_SOUND_STORE",
+    // The order the recording threads take the render phases in, and the
+    // phases cut in parts (`apps/hle` `subrender_order`): the same draws and
+    // pipelines, recorded by other threads.
+    "HLE_SUBRENDER_LPT",
+    "HLE_LPT_HOIST_DEP",
+    "HLE_LPT_DYNAMIC_POP",
+    "HLE_LIGHTING_SPLIT",
+    "HLE_LIGHTING_3WAY_SYNC",
+    "HLE_P11_SPLIT",
+    "HLE_SUBRENDER_BOOST",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
 const DIAGNOSTIC_ONLY: [&str; 7] = [
@@ -822,6 +832,10 @@ mod tests {
             ("HLE_TRACY_WAIT", "10"),
             ("HLE_DSP_REVERB", "0"),
             ("HLE_SUBRENDER_WORKERS", "6"),
+            ("HLE_SUBRENDER_LPT", "1"),
+            ("HLE_LIGHTING_SPLIT", "1"),
+            ("HLE_P11_SPLIT", "1"),
+            ("HLE_SUBRENDER_BOOST", "1"),
             ("HLE_OPT_RECORD_PRIORITY", "1"),
             ("HLE_OPT_RECORD_PRIORITY", "ab"),
             ("HLE_SPLIT_SENDS", "1"),

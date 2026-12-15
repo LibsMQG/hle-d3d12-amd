@@ -56,6 +56,50 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_SUBRENDER_LPT",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "City frame rate: the longest drawing jobs start first",
+  "about": "Each frame the game hands its drawing jobs to its recording threads always in the same order, so a long job taken last makes the whole frame wait for it. With this, the jobs that are ready and measured longest start first; the order of what is sent to the graphics card does not change. Game build 1.0.2.1 only.",
+  "look": "the city and fast driving: fewer small stutters and drops, the frame rate in the city; everything drawn as before.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_LIGHTING_SPLIT",
+  "values": ["1", "3", "2"],
+  "labels": ["4 parts", "3 parts", "2 parts"],
+  "release": "Off",
+  "label": "Lighting drawn by several threads at once",
+  "about": "The game's lighting job, the longest of the frame, is cut in up to four parts that run on different threads, each waiting for the part before where the game needs it. Game build 1.0.2.1 only. If light or shadows look wrong, turn this off first.",
+  "look": "light and shadows in the city by day and by night: no patches, flicker, black or too bright areas; and fewer stutters.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_P11_SPLIT",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "Scene, water and reflections drawn by two threads",
+  "about": "The game's second-longest drawing job (scene, water, reflections) is cut in two parts on two threads. Game build 1.0.2.1 only.",
+  "look": "water, puddles and reflections: the same as before, no flicker or missing reflections.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_SUBRENDER_BOOST",
+  "values": ["1", "2"],
+  "labels": ["Above normal", "Highest"],
+  "release": "Off",
+  "label": "Lighting and ray-tracing jobs at a higher priority",
+  "about": "The threads that draw the lighting parts and the ray-tracing job run at a higher priority while they do it. With 'City frame rate: the game's drawing threads go first' on, those threads are already at the highest, and this changes nothing.",
+  "look": "the sound: no crackling; the frame rate in the city.",
+  "cost": "Other programs open beside the game can get slower.",
+  "group": "Try something new"
+},
+{
   "key": "HLE_LATE_MOST",
   "values": ["192", "128"],
   "labels": ["Shorter (192)", "Short (128)"],
@@ -777,6 +821,17 @@
   "about": "Times on the graphics card at each pipeline change and summed by the game's render phase (shadows, g-buffer, lighting and so on), and how long the game's update, render and submit threads wait for each other each frame.",
   "look": "nothing in game; the log is longer.",
   "cost": "Lower frame rate while on: the card writes a timestamp at every change and empty lists are no longer left out. For a measuring run, not for playing.",
+  "group": "Logs and crash report"
+},
+{
+  "key": "HLE_LOG_SUBRENDER",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "Drawing threads' rounds, in the log",
+  "about": "Every 5 seconds: how long the recording threads take for a round of drawing jobs, how long the last thread runs after the others, which jobs were moved forward and what the lighting and water parts take.",
+  "look": "nothing in game; the log has render order: lines.",
+  "cost": "",
   "group": "Logs and crash report"
 },
 {

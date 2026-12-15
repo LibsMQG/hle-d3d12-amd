@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-15 Render phases in a better order (Lab)
+
+- Launcher, Lab, "Try something new", off by default: the threads that record the frame take the longest ready render phases first; the lighting phase can run as up to four parts and phase 11 as two, on different threads (HLE_SUBRENDER_LPT, HLE_LIGHTING_SPLIT, HLE_P11_SPLIT, HLE_SUBRENDER_BOOST).
+- Played on an RX 7900 XTX with nothing out of place; in the city the frame was 0 to 1.4 ms shorter at the same number of draws, within the usual difference between runs.
+- Game build 1.0.2.1 only: every address is checked byte for byte first, and with another build nothing turns on. No shader and no pipeline is made again.
+- Community work in part.
+
 ## 2026-12-14 Less work for the processor: the card's memory, echoes
 
 - Engine, AMD cards with resizable BAR: what the processor prepares for the card at each frame is written straight into the card's memory, with no queue of copies. On an RX 7900 XTX preparing those copies took about 5 ms of the threads' time a frame, now under 1; how much of it reaches the frame rate is not proven. Other cards keep the copies.

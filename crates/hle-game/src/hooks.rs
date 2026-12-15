@@ -1356,6 +1356,9 @@ pub struct Hooks {
     pub range_allocator: Option<RangeAllocator>,
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
+    /// The order the recording threads take the render phases in, and the
+    /// lighting and phase 11 cut in parts (`crate::render_order`).
+    pub render_order: Option<&'static crate::render_order::RenderOrder>,
     pub viewports: Option<Viewports>,
     /// `xmem_alloc_wc_256_or_break(size) -> address`: a block of ray-tracing structure memory
     /// from the write-combined heap (it calls `xmem_alloc_bvh_q(size, 1)` and breaks on a null
@@ -1785,6 +1788,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         perspective: 0x6D0,
     }),
     subrender: Some(&crate::subrender::SUBRENDER),
+    render_order: Some(&crate::render_order::RENDER_ORDER_1_0_2_1),
     capacities: Some(Capacities {
         wc_heap: [(0x618_6268, 0x4FD0_0000), (0x618_62B8, 0x8970_0000)],
         wc_heap_allocator: 0x71C_2808,
