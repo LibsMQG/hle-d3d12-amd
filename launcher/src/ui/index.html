@@ -457,7 +457,8 @@ const LEVELS = {
   'eng:HLE_HEAP_PASS_THREADS': 't', 'eng:HLE_VIEW_CACHE': 't', 'eng:HLE_MIP_BIAS': 't', 'eng:HLE_UPLOADED_PLACED': 'f', 'eng:HLE_HEAP_PASS_SHARE': 'f',
   'eng:HLE_PROMPTS_ON_SCREEN': 'f', 'eng:HLE_HEAP_PASS_KEPT': 'f', 'eng:HLE_HEAP_CLAIM_EARLY': 'f', 'eng:HLE_CARD_SWEEP_HINTS': 'f',
   'eng:HLE_LOG_REPORTS': 'a', 'eng:HLE_CPU_REPORT': 'a', 'eng:HLE_CARD_TIMES': 'a', 'eng:HLE_LOG_SUBRENDER': 'a', 'eng:HLE_LOG_PARTS': 'a',
-  'eng:HLE_SUBMIT_STAGES': 'a', 'eng:HLE_D3D12_DRED': 'a'
+  'eng:HLE_SUBMIT_STAGES': 'a', 'eng:HLE_D3D12_DRED': 'a',
+  'eng:HLE_PAIRED_MASKS': 't nvidia'
 };
 function levelOf(id) { const v = LEVELS[id]; return v ? v.split('|')[0].split(' ')[0] : 'b'; }
 function cardOf(id) { const v = LEVELS[id]; return v ? (v.split('|')[0].split(' ')[1] || '') : ''; }
