@@ -875,11 +875,14 @@ $dlssDll = 'nvngx_dlss.dll'
 # discrete card; else the first video controller Windows lists. A card taken out of the PC stays on that
 # list, last seen before the list itself was: it does not count.
 $cardVendor = $null
+$cardName = ''
 function Get-CardVendor {
     if ($null -ne $script:cardVendor) { return $script:cardVendor }
-    # The window names the maker of the card it found; the launcher's tests stand in another's.
+    # The window names the maker of the card it found (and whether it is an RTX card, HLE_LAUNCHER_RTX);
+    # the launcher's tests stand in another's.
     if ($env:HLE_LAUNCHER_VENDOR -match '^0x([0-9a-fA-F]{1,4})$') { $script:cardVendor = [Convert]::ToInt32($Matches[1], 16); return $script:cardVendor }
     $vendor = 0
+    $name = ''
     try {
         $best = -1
         $list = 'HKLM:\SOFTWARE\Microsoft\DirectX'
@@ -890,24 +893,56 @@ function Get-CardVendor {
             # Last seen over a minute before the list (in 100 ns): a card no longer in this PC.
             if ($seen -and $p.LastSeen -and ([double]$seen - [double]$p.LastSeen) -gt 6e8) { continue }
             $mem = $(if ($null -ne $p.DedicatedVideoMemory) { [double]$p.DedicatedVideoMemory } else { 0 })
-            if ($mem -gt $best) { $best = $mem; $vendor = [int][uint32]$p.VendorId }
+            if ($mem -gt $best) { $best = $mem; $vendor = [int][uint32]$p.VendorId; $name = "$($p.Description)" }
         }
     } catch { }
     if (-not $vendor) {
         try {
-            $id = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.PNPDeviceID } | Where-Object { $_ -match 'VEN_([0-9A-F]{4})' }) | Select-Object -First 1
-            if ($id -match 'VEN_([0-9A-F]{4})') { $vendor = [Convert]::ToInt32($Matches[1], 16) }
+            $vc = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.PNPDeviceID -match 'VEN_([0-9A-F]{4})' }) | Select-Object -First 1
+            if ($vc -and $vc.PNPDeviceID -match 'VEN_([0-9A-F]{4})') { $vendor = [Convert]::ToInt32($Matches[1], 16); $name = "$($vc.Name)" }
         } catch { }
     }
+    $script:cardName = $name
     $script:cardVendor = $vendor
     $vendor
 }
 function Test-NvidiaCard { (Get-CardVendor) -eq 0x10de }
+# A card NVIDIA's DLSS runs on: an NVIDIA RTX (GTX, MX and older have no DLSS). The window tells
+# (HLE_LAUNCHER_RTX, from DXGI's name of the card); else the name Windows lists; the launcher's tests,
+# which name only a maker, stand in an RTX card.
+function Test-DlssCard {
+    if (-not (Test-NvidiaCard)) { return $false }
+    if ($env:HLE_LAUNCHER_RTX -in @('0', '1')) { return $env:HLE_LAUNCHER_RTX -eq '1' }
+    if ($env:HLE_LAUNCHER_VENDOR) { return $true }
+    $script:cardName -match '\bRTX\b'
+}
+
+# Whether folder $Dir holds file $Name; false (never a stop) for a path this PC cannot have, as a drive
+# that is not there.
+function Test-FileIn([string]$Dir, [string]$Name) {
+    if (-not $Dir) { return $false }
+    try { Test-Path -LiteralPath ([IO.Path]::Combine($Dir, $Name)) -PathType Leaf } catch { $false }
+}
+
+# A variable the start sets through the extra settings (More, over the Lab's engine tests), '' if none.
+function Get-MoreValue($S, [string]$Name) {
+    $found = ''
+    foreach ($list in @($S.LabEngine, $S.More)) {
+        foreach ($pair in ("$list" -split ';' | Where-Object { $_.Trim() })) {
+            $k, $v = $pair -split '=', 2
+            if ($null -ne $v -and $k.Trim() -eq $Name) { $found = $v.Trim().Trim("'", '"') }
+        }
+    }
+    $found
+}
 
 # NVIDIA's DLSS on this PC: HLE_DLSS_PATH of this PC's, the dlss folder beside hle.exe (where the engine
 # looks by itself), or the folder Get NVIDIA's DLSS fills. @{ Path; From }.
 function Find-Dlss($S) {
-    $hasDll = { param($d) $d -and (Test-Path -LiteralPath (Join-Path $d $dlssDll) -PathType Leaf) }
+    $hasDll = { param($d) Test-FileIn $d $dlssDll }
+    # The extra settings' HLE_DLSS_PATH is what the engine gets (it wins over the launcher's own).
+    $more = Get-MoreValue $S 'HLE_DLSS_PATH'
+    if (& $hasDll $more) { return @{ Path = $more; From = 'HLE_DLSS_PATH in More' } }
     if (& $hasDll $env:HLE_DLSS_PATH) { return @{ Path = $env:HLE_DLSS_PATH; From = 'HLE_DLSS_PATH' } }
     $beside = Join-Path $repo "target\$(Resolve-Build $S)\dlss"
     if (& $hasDll $beside) { return @{ Path = $beside; From = 'beside hle.exe' } }
@@ -916,9 +951,11 @@ function Find-Dlss($S) {
 }
 
 # Whether a start with these choices hands the upscaling to NVIDIA's DLSS: an NVIDIA card, its file here,
-# DLSS not turned off, upscaling on and no frame generation (which stays AMD FSR's).
+# DLSS not turned off, upscaling on and no frame generation (which stays AMD FSR's), and no other
+# upscaler named in the extra settings (HLE_UPSCALER there wins).
 function Test-DlssUsed($S) {
-    $S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and $S.FrameGen -eq 'off' -and (Test-NvidiaCard) -and (Find-Dlss $S).Path
+    $named = Get-MoreValue $S 'HLE_UPSCALER'
+    $S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and $S.FrameGen -eq 'off' -and (-not $named -or $named -eq 'dlss') -and (Test-DlssCard) -and [bool](Find-Dlss $S).Path
 }
 
 # One file got from NVIDIA, checked as Get NVIDIA's DLSS checks it: its size, its SHA-256 against
@@ -976,8 +1013,17 @@ function Get-DlssFromNvidia([string]$Into, [scriptblock]$Say) {
             $wrong = Test-DlssFile $to $f
             if ($wrong) { throw "$wrong, as downloaded" }
         }
-        if (Test-Path -LiteralPath $Into) { Remove-Item -LiteralPath $Into -Recurse -Force }
-        Move-Item -LiteralPath $part -Destination $Into
+        # The checked files take the place of the old ones one by one (what else the folder holds stays),
+        # each move tried again for a few seconds: an antivirus may still hold a file just written.
+        New-Item -ItemType Directory -Force $Into | Out-Null
+        foreach ($f in $dlssFiles) {
+            $from = Join-Path $part $f.Name
+            for ($try = 1; ; $try++) {
+                try { Move-Item -LiteralPath $from -Destination (Join-Path $Into $f.Name) -Force -ErrorAction Stop; break }
+                catch { if ($try -ge 10) { throw "$($f.Name) could not be put in $Into ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 500 }
+            }
+        }
+        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
         & $Say "Got: NVIDIA's DLSS $dlssVersion in $Into, the same bytes NVIDIA published, signed by NVIDIA. NVIDIA's license is beside it."
         0
     } catch {
@@ -1166,7 +1212,7 @@ function Clear-ForeignPaths {
         $ok = $(if ($k -eq 'HLE_FSR_PATH') {
                 Test-Path -LiteralPath (Join-Path $v $ffxLoader) -PathType Leaf
             } elseif ($k -eq 'HLE_DLSS_PATH') {
-                Test-Path -LiteralPath (Join-Path $v $dlssDll) -PathType Leaf
+                Test-FileIn $v $dlssDll
             } else { Test-Path -LiteralPath $v -PathType Container })
         if (-not $ok) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     }
@@ -1302,15 +1348,21 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     $output = $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output })
     if ($output -ne 'title' -and $output -ne '3840x2160') { $a.Resolution = $output }
     # NVIDIA's DLSS where it does the upscaling (Test-DlssUsed): the same size, DLSS named. Turned off
-    # with its file on this PC: FSR named, as the engine's own pick takes DLSS where it is ready.
+    # with its file on this PC: FSR named, as the engine's own pick takes DLSS where it is ready; no
+    # upscaler at all when AMD's files are not here either (the engine would drop FSR and take DLSS).
     $dlss = Test-DlssUsed $S
+    $dlssOff = (-not $dlss) -and $S.Dlss -eq 'off' -and (Test-DlssCard) -and [bool](Find-Dlss $S).Path
+    $ffxHere = $(if ($dlssOff) { [bool](Find-FidelityFX $S).Path } else { $true })
     switch ($S.Fsr) {
         'auto' {
             if ($dlss) { $a.Upscaler = 'dlss' }
-            elseif ($S.Dlss -eq 'off' -and (Test-NvidiaCard) -and (Find-Dlss $S).Path) { $a.Upscaler = 'fsr' }
+            elseif ($dlssOff) { $a.Upscaler = $(if ($ffxHere) { 'fsr' } else { 'off' }) }
         }
         'off' { $a.Upscaler = 'off' }
-        default { $a.Upscaler = $(if ($dlss) { 'dlss' } else { 'fsr' }); $a.Scale = $S.Fsr }
+        default {
+            $a.Upscaler = $(if ($dlss) { 'dlss' } elseif ($dlssOff -and -not $ffxHere) { 'off' } else { 'fsr' })
+            if ($a.Upscaler -ne 'off') { $a.Scale = $S.Fsr }
+        }
     }
     if ($S.FrameGen -ne 'off') { $a.FrameGen = $S.FrameGen }
     if ($S.Fsr -ne 'off') {
@@ -1584,7 +1636,7 @@ function Get-Warnings($S) {
         if ($ffx.Level -ne 'ok') { $w += "AMD FSR files: $($ffx.Text)" }
     }
     if ($S.FidelityFX -and $S.FidelityFX -ne $ffxPath -and $ffxPath) { $w += "AMD FSR files: the folder picked ($($S.FidelityFX)) is not on this PC; using $ffxPath." }
-    if ($S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and (Test-NvidiaCard) -and -not (Find-Dlss $S).Path) {
+    if ($S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and $S.FrameGen -eq 'off' -and (Test-DlssCard) -and -not (Find-Dlss $S).Path) {
         $w += "NVIDIA DLSS: not installed. On this NVIDIA card it gives a sharper picture than AMD FSR at the same size, so the game can draw at a lower resolution for more fps. Get NVIDIA's DLSS gets it from NVIDIA (about $dlssMB MB)."
     }
     if ($S.FrameGen -ne 'off') {
@@ -2632,7 +2684,7 @@ if ($Facts) {
         ffxKept = [bool](-not @($ffxFiles | Where-Object { $p = Join-Path $ffxHome $_.Name; -not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -eq $_.Bytes) }).Count)
         # NVIDIA's DLSS (NVIDIA cards only): where it is, whether Get NVIDIA's DLSS has put it in its folder
         # (NVIDIA's sizes: the quick look), and whether a start with these choices uses it.
-        dlss = [ordered]@{ nvidia = [bool](Test-NvidiaCard); path = $dlssFound.Path; from = $dlssFound.From; used = [bool](Test-DlssUsed $s)
+        dlss = [ordered]@{ nvidia = [bool](Test-DlssCard); path = $dlssFound.Path; from = $dlssFound.From; used = [bool](Test-DlssUsed $s)
             kept = [bool](-not @($dlssFiles | Where-Object { $p = Join-Path $dlssHome $_.Name; -not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -eq $_.Bytes) }).Count)
             home = $dlssHome; mb = $dlssMB; version = $dlssVersion }
         search = [ordered]@{ notes = @($searchLog); seconds = [math]::Round($searchSeconds, 1); file = $searchLogFile }

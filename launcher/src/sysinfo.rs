@@ -26,6 +26,33 @@ pub(crate) fn card() -> (u32, u64) {
     }
 }
 
+/// The name DXGI gives the card [`card`] reads (`NVIDIA GeForce RTX 3060`), '' when none.
+#[cfg(windows)]
+pub(crate) fn card_name() -> String {
+    use windows::Win32::Graphics::Dxgi::*;
+    // SAFETY: plain DXGI calls on objects this function owns.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) else { return String::new() };
+        let mut index = 0u32;
+        while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
+            index += 1;
+            let Ok(d) = adapter.GetDesc1() else { continue };
+            if d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+            return String::from_utf16_lossy(&d.Description[..end]).trim().to_string();
+        }
+        String::new()
+    }
+}
+
+/// Whether NVIDIA's DLSS runs on a card of this maker and name: an NVIDIA RTX (GTX, MX and older
+/// have no DLSS).
+pub(crate) fn dlss_card(vendor: u32, name: &str) -> bool {
+    vendor == crate::nvheap::NVIDIA && name.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "RTX")
+}
+
 /// The screen HDR follows, as the engine picks it (every adapter's outputs: an HDR one first, then the
 /// brightest): whether Windows has it in HDR, and its peak in nits as the engine takes it (1000 when
 /// the screen tells 100 or less). `None` when no output is described.
@@ -149,5 +176,23 @@ water_quality=high
         assert_eq!(controls_values(&[missing.clone(), file.clone()]), (Some("auto".into()), Some("1".into())));
         assert_eq!(controls_values(&[missing]), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod dlss_card_tests {
+    use super::dlss_card;
+
+    /// NVIDIA's DLSS is offered to RTX cards only, whatever else the name says.
+    #[test]
+    fn only_nvidia_rtx_cards_take_dlss() {
+        for name in ["NVIDIA GeForce RTX 3060", "NVIDIA GeForce RTX 4090 Laptop GPU", "NVIDIA RTX A2000", "Quadro RTX 4000", "NVIDIA TITAN RTX"] {
+            assert!(dlss_card(0x10de, name), "{name}");
+        }
+        for name in ["NVIDIA GeForce GTX 1660 SUPER", "NVIDIA GeForce MX450", "NVIDIA GeForce GTX 1080 Ti", "NVIDIA GeForce RTXT", ""] {
+            assert!(!dlss_card(0x10de, name), "{name}");
+        }
+        assert!(!dlss_card(0x1002, "AMD Radeon RX 7900 XTX"));
+        assert!(!dlss_card(0x1002, "RTX"));
     }
 }

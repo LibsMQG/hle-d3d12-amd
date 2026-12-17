@@ -690,7 +690,9 @@ mod tests {
                 .arg(&file)
                 .arg(switch)
                 .env("LOCALAPPDATA", &local)
-                .env("HLE_LAUNCHER_VENDOR", vendor)
+                // "0x10de:gtx": an NVIDIA card without RTX, as the window tells it.
+                .env("HLE_LAUNCHER_VENDOR", vendor.trim_end_matches(":gtx"))
+                .env("HLE_LAUNCHER_RTX", if vendor.ends_with(":gtx") { "0" } else { "1" })
                 .env_remove("HLE_DLSS_PATH")
                 .env_remove("HLE_FSR_VERSION")
                 .output()
@@ -720,9 +722,15 @@ mod tests {
         let facts = run("Fsr=performance\r\n", "nv-facts", "0x10de", "-Facts").expect("ran");
         assert!(!facts.contains("NVIDIA DLSS: not installed") && !facts.contains("AMD FSR files: Not found"), "{facts}");
         assert!(facts.contains(r#""used":true"#), "{facts}");
+        // DLSS turned off with its file here: FSR where AMD's files are, else no upscaler at all (the
+        // engine would drop FSR and take DLSS by itself).
+        let ffx_here = !run("Dlss=off\r\n", "nv-off-facts", "0x10de", "-Facts").expect("ran").contains(r#""ffx":{"path":"""#);
+        for (choices, tag) in [("Fsr=performance\r\nDlss=off\r\n", "nv-off"), ("Dlss=off\r\n", "nv-auto-off")] {
+            let line = run(choices, tag, "0x10de", "-PrintArgs").expect("ran");
+            let want = if ffx_here { "-Upscaler fsr" } else { "-Upscaler off" };
+            assert!(line.contains(want) && !line.contains("dlss") && !line.contains("HLE_DLSS_PATH"), "{tag}: {line}");
+        }
         for (choices, tag, vendor) in [
-            ("Fsr=performance\r\nDlss=off\r\n", "nv-off", "0x10de"),
-            ("Dlss=off\r\n", "nv-auto-off", "0x10de"),
             ("Fsr=performance\r\nFrameGen=2x\r\n", "nv-fg", "0x10de"),
             ("Fsr=performance\r\n", "amd", "0x1002"),
             ("Fsr=performance\r\n", "intel", "0x8086"),
@@ -732,7 +740,43 @@ mod tests {
         }
         let off = run("Fsr=off\r\n", "nv-upscaling-off", "0x10de", "-PrintArgs").expect("ran");
         assert!(off.contains("-Upscaler off") && !off.contains("HLE_DLSS_PATH"), "{off}");
+        // An NVIDIA card without RTX: no DLSS, nothing offered, FSR as on any other card.
+        let gtx = run("Fsr=performance\r\n", "gtx", "0x10de:gtx", "-PrintArgs").expect("ran");
+        assert!(gtx.contains("-Upscaler fsr") && !gtx.contains("dlss") && !gtx.contains("HLE_DLSS_PATH"), "{gtx}");
+        let gtx = run("Fsr=performance\r\n", "gtx-facts", "0x10de:gtx", "-Facts").expect("ran");
+        assert!(gtx.contains(r#""nvidia":false"#) && gtx.contains(r#""used":false"#), "{gtx}");
+        // Another upscaler named in More wins: DLSS is not used, nor said to be.
+        let named = run("Fsr=performance\r\nMore=HLE_UPSCALER=fsr\r\n", "nv-more-fsr", "0x10de", "-Facts").expect("ran");
+        assert!(named.contains(r#""used":false"#), "{named}");
+        // A DLSS folder named in More is the one found and passed (More's own value).
+        let own = root.join("own-dlss");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("nvngx_dlss.dll"), b"stand-in").unwrap();
+        let more = format!("Fsr=performance\r\nMore=HLE_DLSS_PATH={}\r\n", own.display());
+        let facts = run(&more, "nv-more-path", "0x10de", "-Facts").expect("ran");
+        assert!(facts.contains("HLE_DLSS_PATH in More") && facts.contains(r#""used":true"#), "{facts}");
         let _ = std::fs::remove_dir_all(&root);
+        // No file, frame generation on: DLSS would not be used, so it is not offered.
+        let root2 = std::env::temp_dir().join(format!("hle-launcher-dlss-fg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root2);
+        std::fs::create_dir_all(root2.join("local")).unwrap();
+        let file = root2.join("fg.ini");
+        std::fs::write(&file, "Fsr=performance\r\nFrameGen=2x\r\n").unwrap();
+        let out = powershell()
+            .arg("-File")
+            .arg(&script)
+            .arg("-Settings")
+            .arg(&file)
+            .arg("-Facts")
+            .env("LOCALAPPDATA", root2.join("local"))
+            .env("HLE_LAUNCHER_VENDOR", "0x10de")
+            .env_remove("HLE_LAUNCHER_RTX")
+            .env_remove("HLE_DLSS_PATH")
+            .output()
+            .expect("ran");
+        let fg = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && !fg.contains("NVIDIA DLSS: not installed") && fg.contains(r#""nvidia":true"#), "{fg}");
+        let _ = std::fs::remove_dir_all(&root2);
     }
 
     /// The FSR version chosen in the window reaches the engine as `HLE_FSR_VERSION` (`launcher.ps1

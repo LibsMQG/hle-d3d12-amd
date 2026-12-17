@@ -1134,8 +1134,9 @@ fn pc_values() -> String {
     let opt = |v: Option<String>| v.as_deref().map_or("null".to_string(), json_str);
     let (hdr, nits) = crate::sysinfo::hdr_screen().map_or(("null".to_string(), 0), |(h, n)| (h.to_string(), n));
     let (vendor, card_mb) = crate::sysinfo::card();
+    let rtx = crate::sysinfo::dlss_card(vendor, &crate::sysinfo::card_name());
     format!(
-        r#"{{"cardMB":{card_mb},"vendor":{vendor},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{}}}"#,
+        r#"{{"cardMB":{card_mb},"vendor":{vendor},"rtx":{rtx},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{}}}"#,
         json_str(&crate::sysinfo::ui_language()),
         json_str(&crate::sysinfo::locale()),
         opt(camera),
@@ -1736,6 +1737,9 @@ fn engine(script: &Path) -> Command {
         let (vendor, _) = crate::sysinfo::card();
         if vendor != 0 {
             c.env("HLE_LAUNCHER_VENDOR", format!("0x{vendor:x}"));
+            // Whether it is a card NVIDIA's DLSS runs on (an RTX), from DXGI's name of it.
+            let rtx = crate::sysinfo::dlss_card(vendor, &crate::sysinfo::card_name());
+            c.env("HLE_LAUNCHER_RTX", if rtx { "1" } else { "0" });
         }
     }
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
@@ -1998,6 +2002,9 @@ fn get_ffx() {
 fn get_dlss() {
     if crate::sysinfo::card().0 != crate::nvheap::NVIDIA {
         return send(error("NVIDIA's DLSS runs on NVIDIA cards only: this PC's card is not one."));
+    }
+    if !crate::sysinfo::dlss_card(crate::nvheap::NVIDIA, &crate::sysinfo::card_name()) {
+        return send(error("NVIDIA's DLSS runs on NVIDIA RTX cards only: this PC's card is not one."));
     }
     get_kit("-GetDlss", "dlss", "dlss", |b| &mut b.dlss, "Not while a start runs: hle.exe may hold the DLL open.");
 }

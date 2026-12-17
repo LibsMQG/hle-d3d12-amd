@@ -499,6 +499,16 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_LEGACY_FOLD",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: shorter products by a constant",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. A console multiply by a fixed number no longer tests the other number for zero first, as on AMD cards already: about 2 % fewer instructions in the game's shaders. Only the sign of a zero can differ, as on AMD.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_F16_RNE",
   "values": ["0"],
   "labels": ["Off (as before)"],

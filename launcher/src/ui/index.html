@@ -1025,7 +1025,8 @@ function statusRows() {
   // AMD's FSR files: only when FSR or frame generation can use them.
   const fw = warnOf(/^AMD FSR files/);
   const f = facts && facts.ffx;
-  if (f && (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) && !(dlssUsed() && !f.path)) {
+  // (Also with DLSS in use: AMD's files are what the engine falls back to.)
+  if (f && (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path)) {
     const busy = !!(ffxGet && ffxGet.busy);
     const say = ffxGet && ffxGet.text ? ffxGet.text : '';
     if (f.level === 'ok') add({ id: 'ffx', name: 'AMD FSR files', level: 'ok', state: 'In place', info: say || f.path || '' });
@@ -1035,7 +1036,8 @@ function statusRows() {
   // NVIDIA's DLSS: only on an NVIDIA card, with upscaling and DLSS on.
   const dw = warnOf(/^NVIDIA DLSS/);
   const d = facts && facts.dlss;
-  if (d && d.nvidia && S.Dlss !== 'off' && S.Fsr !== 'off') {
+  // Not installed is told only where DLSS would be used: with frame generation on, FSR upscales anyway.
+  if (d && d.nvidia && S.Dlss !== 'off' && S.Fsr !== 'off' && (d.path || S.FrameGen === 'off')) {
     const busy = !!(dlssGet && dlssGet.busy);
     const say = dlssGet && dlssGet.text ? dlssGet.text : '';
     if (d.path) add({ id: 'dlss', name: 'NVIDIA DLSS', level: 'ok', state: d.used ? 'In use' : 'In place',
@@ -1252,7 +1254,7 @@ function chips() {
   out.push(chip(e.level, e.level === 'ok' ? 'Game found' : e.level === 'warn' ? 'Game: check it' : e.path ? 'Not the game' : 'Game not found', e.path));
   out.push(chip(facts.built ? 'ok' : 'bad', facts.built ? 'Engine built' : 'Engine not built'));
   const f = facts.ffx || {};
-  if ((S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) && !(dlssUsed() && !f.path)) {
+  if (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) {
     out.push(chip(f.level, f.level === 'ok' ? 'AMD FSR files ready' : f.level === 'warn' ? (f.path ? 'AMD FSR files: check them' : 'No AMD FSR files') : 'AMD FSR files refused'));
   }
   // All well: one chip says so, the parts in its tooltip; a part not right shows itself.
@@ -3013,9 +3015,10 @@ function askPlan() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// An NVIDIA card (the first card by the engine's pick, DXGI's vendor id 0x10de), and whether a start
-// with these choices hands the upscaling to NVIDIA's DLSS (launcher.ps1 -Facts, Test-DlssUsed).
-function nvidiaCard() { return !!((init && init.pc && init.pc.vendor === 0x10de) || (facts && facts.dlss && facts.dlss.nvidia)); }
+// A card NVIDIA's DLSS runs on: an NVIDIA RTX (the first card by the engine's pick, DXGI's vendor id
+// 0x10de and an RTX name; launcher.ps1 -Facts, Test-DlssCard), and whether a start with these choices
+// hands the upscaling to NVIDIA's DLSS (Test-DlssUsed).
+function nvidiaCard() { return !!((init && init.pc && init.pc.vendor === 0x10de && init.pc.rtx !== false) || (facts && facts.dlss && facts.dlss.nvidia)); }
 function dlssUsed() { return !!(facts && facts.dlss && facts.dlss.used); }
 
 // Get NVIDIA's DLSS (launcher.ps1 -GetDlss): asked first, unless Start just offered it.
@@ -3534,6 +3537,11 @@ function onMessage(m) {
       let text = lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`;
       if (m.code === 0 && dlssFromStart) text += ' Press Play.';
       dlssGet = { busy: false, text, level: m.code === 0 ? 'ok' : 'bad' };
+      // Got: the page knows it at once, so Play does not offer it again before the new facts come.
+      if (m.code === 0 && facts && facts.dlss && !facts.dlss.path) {
+        facts.dlss.path = facts.dlss.home;
+        facts.dlss.used = S.Dlss !== 'off' && S.Fsr !== 'off' && S.FrameGen === 'off';
+      }
       askFacts();
       render();
       break;
