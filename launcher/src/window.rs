@@ -1134,13 +1134,60 @@ fn pc_values() -> String {
     let opt = |v: Option<String>| v.as_deref().map_or("null".to_string(), json_str);
     let (hdr, nits) = crate::sysinfo::hdr_screen().map_or(("null".to_string(), 0), |(h, n)| (h.to_string(), n));
     let (vendor, card_mb) = crate::sysinfo::card();
-    let rtx = crate::sysinfo::dlss_card(vendor, &crate::sysinfo::card_name());
+    let name = crate::sysinfo::card_name();
+    let rtx = crate::sysinfo::dlss_card(vendor, &name);
     format!(
-        r#"{{"cardMB":{card_mb},"vendor":{vendor},"rtx":{rtx},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{}}}"#,
+        r#"{{"cardMB":{card_mb},"vendor":{vendor},"rtx":{rtx},"hdr":{hdr},"nits":{nits},"ui":{},"locale":{},"camera":{},"keyDriving":{},{}}}"#,
         json_str(&crate::sysinfo::ui_language()),
         json_str(&crate::sysinfo::locale()),
         opt(camera),
-        opt(keys)
+        opt(keys),
+        pc_parts(vendor, card_mb, &name, p.repo.as_deref())
+    )
+}
+
+/// The rest of what the presets read of this PC (`sysinfo`), as fields of the page's `pc`: the card's
+/// name and family, the processor, the RAM, the main screen, the fixed disks (the one the game is on
+/// first), and where each part falls.
+fn pc_parts(vendor: u32, card_mb: u64, name: &str, repo: Option<&Path>) -> String {
+    let (family, rt) = crate::sysinfo::card_family(vendor, name);
+    let cpu = crate::sysinfo::cpu();
+    let ram_mb = crate::sysinfo::ram_mb();
+    let (w, hgt, hz) = crate::sysinfo::main_display();
+    let mut disks = crate::sysinfo::disks();
+    let game_root = repo.and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+    disks.sort_by_key(|d| !d.root.to_ascii_uppercase().starts_with(&game_root) || game_root.is_empty());
+    let game_disk = disks.first().filter(|d| !game_root.is_empty() && d.root.to_ascii_uppercase().starts_with(&game_root)).map_or("", |d| d.kind);
+    let t = crate::sysinfo::tiers(card_mb, rt, &cpu, ram_mb, hz, game_disk);
+    let disks_json = disks
+        .iter()
+        .map(|d| {
+            format!(
+                r#"{{"root":{},"kind":{},"freeGB":{},"totalGB":{},"game":{}}}"#,
+                json_str(&d.root),
+                json_str(d.kind),
+                d.free_gb,
+                d.total_gb,
+                !game_root.is_empty() && d.root.to_ascii_uppercase().starts_with(&game_root)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#""cardName":{},"family":{},"rt":{rt},"cpu":{{"name":{},"cores":{},"threads":{},"l3MB":{},"l3Count":{},"x3d":{}}},"ramMB":{ram_mb},"display":{{"w":{w},"h":{hgt},"hz":{hz}}},"disks":[{disks_json}],"tiers":{{"gpu":{},"cpu":{},"ram":{},"screen":{},"disk":{}}}"#,
+        json_str(name),
+        json_str(family),
+        json_str(&cpu.name),
+        cpu.cores,
+        cpu.threads,
+        cpu.l3_mb,
+        cpu.l3_count,
+        cpu.x3d(),
+        json_str(t.gpu),
+        json_str(t.cpu),
+        json_str(t.ram),
+        json_str(t.screen),
+        json_str(t.disk)
     )
 }
 

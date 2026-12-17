@@ -75,6 +75,8 @@ pub(crate) struct Stretch {
     /// ..."): the player was in the menu, and the picture is often made again (a freeze of 1 to
     /// 10 s in the runs of 2026-12-11). A menu stretch, though the world is drawn behind it.
     pub(crate) menu: bool,
+    /// How busy the card was in it, in percent ("the card about 49% busy"), when the line says it.
+    pub(crate) busy: Option<f64>,
 }
 
 /// What a log says of its start.
@@ -114,11 +116,21 @@ pub(crate) struct Report {
     pub(crate) lab: Vec<String>,
     /// The card has no DirectX ray tracing and the engine went on without it (`HLE_ALLOW_NO_RT`).
     pub(crate) no_rt: bool,
+    /// How busy the card was in each stretch in play that says it, in percent.
+    pub(crate) busy: Vec<f64>,
 }
 
 impl Report {
     pub(crate) fn mean_fps(&self) -> Option<f64> {
         (!self.fps.is_empty()).then(|| self.fps.iter().sum::<f64>() / self.fps.len() as f64)
+    }
+
+    /// The middle of how busy the card was in play: under about 80 % with the frame rate short of
+    /// its cap, the processor is what holds it (the presets' proposals read it so).
+    pub(crate) fn busy_median(&self) -> Option<f64> {
+        let mut b = self.busy.clone();
+        b.sort_by(f64::total_cmp);
+        (!b.is_empty()).then(|| b[b.len() / 2])
     }
 
     pub(crate) fn lowest_fps(&self) -> Option<f64> {
@@ -389,7 +401,8 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
             let menu = std::mem::take(&mut menu_change);
             if at_menu {
                 let draws = number_before(&line, " draws/frame").filter(|d| d.is_finite() && *d >= 0.0);
-                r.stretches.push(Stretch { fps, draws, secs, presents, menu });
+                let busy = line.contains("% busy").then(|| number_before(&line, "% busy")).flatten().filter(|b| b.is_finite() && *b >= 0.0);
+                r.stretches.push(Stretch { fps, draws, secs, presents, menu, busy });
             } else {
                 r.fps_before_menu.push(fps);
             }
@@ -429,6 +442,9 @@ pub(crate) fn from_lines(lines: impl Iterator<Item = String>) -> Report {
         }
         r.fps.push(s.fps);
         r.play_s += s.secs;
+        if let Some(b) = s.busy {
+            r.busy.push(b);
+        }
         if let Some((p99, longest)) = s.presents {
             let (a, b) = stutter.unwrap_or((0.0, 0.0));
             stutter = Some((a.max(p99), b.max(longest)));
@@ -484,7 +500,7 @@ pub(crate) fn markdown(r: &Report, log: &Path, seconds: u64, code: i32) -> Strin
 pub(crate) fn json(r: &Report, file: &Path) -> String {
     let (mean, low) = r.fps_text();
     format!(
-        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{},"noRt":{},"play":{}}}"#,
+        r#"{{"switches":[{}],"lab":[{}],"menu":{},"fps":{},"low":{},"stutter":{},"errors":{},"broke":{},"file":{},"series":[{}],"longest":{},"noRt":{},"play":{},"fpsMean":{},"busy":{},"playS":{:.0}}}"#,
         r.switches.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         r.lab.iter().map(|s| crate::json_str(s)).collect::<Vec<_>>().join(","),
         crate::json_str(&r.menu_text()),
@@ -498,6 +514,9 @@ pub(crate) fn json(r: &Report, file: &Path) -> String {
         r.stutter.map_or("null".to_owned(), |(_, l)| format!("{l:.0}")),
         r.no_rt,
         crate::json_str(&r.play_text()),
+        if r.told_apart { r.mean_fps().map_or("null".to_owned(), |f| format!("{f:.1}")) } else { "null".to_owned() },
+        r.busy_median().map_or("null".to_owned(), |b| format!("{b:.0}")),
+        r.play_s,
     )
 }
 
@@ -678,6 +697,10 @@ mod tests {
         assert!(md.contains("Frame rate in play, average: 32.6 fps"), "{md}");
         assert!(md.contains("longest frame): 25.0 ms / 100.0 ms"), "{md}");
         assert!(json(&r, Path::new("x.md")).contains(r#""longest":100,"#));
+        // How busy the card was: read in play only (every stretch here says 70 %).
+        assert_eq!(r.busy.len(), r.fps.len());
+        assert_eq!(r.busy_median(), Some(70.0));
+        assert!(json(&r, Path::new("x.md")).contains(r#""fpsMean":32.6,"busy":70,"playS":40}"#), "{}", json(&r, Path::new("x.md")));
     }
 
     #[test]

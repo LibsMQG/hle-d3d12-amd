@@ -66,6 +66,15 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .eyebrow .checking{color:var(--mute);letter-spacing:.08em;font-weight:500}
 .hero h1{margin:0;font-size:30px;line-height:32px;font-weight:700}
 .pcline{font-size:12.5px;color:var(--mute2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pcparts{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden;font-size:12px}
+.pcpart{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid #4E4058;border-radius:999px;white-space:nowrap;color:var(--soft)}
+.pcpart .dot{width:7px;height:7px;border-radius:50%}
+.pcpart .tier{color:var(--mute);font-size:11px}
+.pcgrid{display:grid;grid-template-columns:110px 1fr auto;gap:8px 14px;align-items:center;margin-top:8px}
+.pcgrid .k{color:var(--mute)}
+.pcgrid .sub{color:var(--mute)}
+.tierpill{font-size:11.5px;font-weight:700;border-radius:999px;padding:2px 9px;color:var(--pickedtext)}
+.tier-high{background:var(--ok)}.tier-mid{background:var(--mute2)}.tier-low{background:var(--warn)}
 .chips{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden}
 .chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;background:#272031;
   border:1px solid #46394F;font-size:12px;color:var(--soft);white-space:nowrap}
@@ -544,7 +553,7 @@ const TABS = {
       '§PlayStation controller', 'DsTriggers', 'DsHaptics']],
       ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start', ['SkipMovies', 'Mods']]] },
   saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: 'Your saves, other saves on this PC, and backups.' },
-  updates: { title: 'Version', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
+  updates: { title: 'Update', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
   lab: { title: 'Lab', icon: 'lab', desc: 'Change one, play, close. The report says what it did.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
     groups: [['This PC', ['#pc', 'NoRayTracing', '#nvheap']], ['Performance', ['Preset', 'Cores', 'EmptyLists', 'StreamBudget']],
@@ -951,7 +960,7 @@ function renderNav() {
   const item = p => h('button', { class: 'nav' + (page === p ? ' on' : ''), id: 'nav-' + p, 'aria-current': page === p ? 'page' : null,
     title: p === 'updates' && updateAvailable() ? 'Update available' : null,
     onclick: () => go(p) }, icon(TABS[p].icon), TABS[p].nav || TABS[p].title,
-    // Something new to install: a dot on the Version tab's icon (Home has its tile).
+    // Something new to install: a dot on the Update tab's icon (Home has its tile).
     p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null,
     navCount(p) ? h('span', { class: 'navcount', id: 'nav-count-' + p, title: navCount(p) + ' changed from the default' }, String(navCount(p))) : null);
   const basic = Object.keys(TABS).filter(p => !TABS[p].expert);
@@ -1084,12 +1093,12 @@ function statusRows() {
       add({ id: 'update', name: 'Update', level: 'news', state: u.state === 'rebuild' ? 'Rebuild' : 'Available',
         info: blockedBy || (u.state === 'rebuild' ? 'The files are newer than this launcher.' : (u.latestShort ? u.latestShort + ' · ' : '') + tr(`${u.count} change${u.count === 1 ? '' : 's'} since this version.`)),
         acts: [{ label: "What's new", icon: 'log', only: true, id: 'update-home-news', onclick: () => go('updates') },
-          { label: u.state === 'rebuild' ? 'Build now' : 'Update', icon: 'update', go: true, id: 'update-home-now', disabled: !u.canUpdate || !!run, title: u.canUpdate ? null : 'The Version tab says what is missing', onclick: askUpdate }] });
+          { label: u.state === 'rebuild' ? 'Build now' : 'Update', icon: 'update', go: true, id: 'update-home-now', disabled: !u.canUpdate || !!run, title: u.canUpdate ? null : 'The Update tab says what is missing', onclick: askUpdate }] });
     } else if (updChecking) add({ id: 'update', name: 'Update', level: 'wait', state: 'Checking…', info: '' });
     else if (updError) add({ id: 'update', name: 'Update', level: 'note', state: 'Not checked', info: updError, acts: [{ label: 'Check again', icon: 'update', only: true, onclick: checkUpdates }] });
     else if (u && (u.state === 'current' || u.state === 'ahead')) add({ id: 'update', name: 'Update', level: 'ok', state: 'Up to date', info: u.head ? (u.mode === 'release' ? u.head : String(u.head).slice(0, 8)) : '',
       acts: [{ label: 'Check again', icon: 'update', only: true, id: 'update-check-home', onclick: checkUpdates }] });
-    else if (u && u.text) add({ id: 'update', name: 'Update', level: 'note', state: 'See Version', info: u.text, acts: [{ label: 'Version', icon: 'update', only: true, onclick: () => go('updates') }] });
+    else if (u && u.text) add({ id: 'update', name: 'Update', level: 'note', state: 'See the Update tab', info: u.text, acts: [{ label: 'Open', icon: 'update', only: true, onclick: () => go('updates') }] });
   }
   // NVIDIA's shader memory: only on an NVIDIA card.
   if (nvHeap && nvHeap.nvidia && !nvHeap.error) {
@@ -1203,7 +1212,7 @@ function newsCard() {
       h('button', { class: 'ghost small', id: 'news-all', onclick: () => go('updates') }, 'All versions'),
       h('button', { class: 'ghost small', id: 'news-hide', onclick: () => { newsSeenNow(); render(); } }, 'Hide')),
     h('ul', { class: 'selectable' }, items.map(t => h('li', { title: t }, t))),
-    more > 0 ? h('div', { class: 'note' }, more === 1 ? '…and 1 more on the Version tab.' : `…and ${more} more on the Version tab.`) : null);
+    more > 0 ? h('div', { class: 'note' }, more === 1 ? '…and 1 more on the Update tab.' : `…and ${more} more on the Update tab.`) : null);
 }
 
 // A CHANGELOG.md heading, "2026-12-11 Less processor work", as [date, name].
@@ -1243,6 +1252,34 @@ function pcLine() {
   const p = facts.pc || {};
   const preset = facts.preset ? 'preset ' + facts.preset : '';
   return [(p.cards || []).join(' + '), p.threads ? p.threads + ' threads' : '', p.ramGB ? p.ramGB + ' GB' : '', p.screen, preset].filter(Boolean).join(' · ');
+}
+
+// This PC as the presets read it (the exe's `pc`): each part, what it is, and where it falls (low,
+// mid or high end: launcher/src/sysinfo.rs `tiers`).
+const TIER_WORD = { low: 'low end', mid: 'mid range', high: 'high end' };
+const TIER_COLOR = { low: 'var(--warn)', mid: 'var(--mute2)', high: 'var(--ok)' };
+const DISK_WORD = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', '': 'disk' };
+function pcParts() {
+  const p = init && init.pc;
+  if (!p || !p.tiers) return [];
+  const gb = mb => Math.round(mb / 1024);
+  const t = p.tiers, c = p.cpu || {}, out = [];
+  if (p.cardName) out.push({ id: 'gpu', what: 'Card', text: p.cardName.replace(/^(NVIDIA|AMD|Intel\(R\)) /, '') + (p.cardMB ? ` · ${gb(p.cardMB)} GB` : ''),
+    sub: [p.family, p.rt ? 'ray tracing' : 'no ray tracing'], tier: t.gpu });
+  if (c.name) out.push({ id: 'cpu', what: 'Processor', text: c.name.replace(/\s+\d+-Core Processor\s*$/i, '').replace(/^AMD /, ''),
+    sub: [`${c.cores} cores, ${c.threads} threads`, c.x3d ? '3D V-Cache' : ''], tier: t.cpu });
+  if (p.ramMB) out.push({ id: 'ram', what: 'RAM', text: gb(p.ramMB) + ' GB', sub: [], tier: t.ram });
+  if (p.display && p.display.hz) out.push({ id: 'screen', what: 'Screen', text: `${p.display.w}x${p.display.h} · ${p.display.hz} Hz`, sub: [], tier: t.screen });
+  const d = (p.disks || []).find(x => x.game);
+  if (d) out.push({ id: 'disk', what: 'Game disk', text: d.root.replace(/\\$/, ''), sub: [DISK_WORD[d.kind] || 'disk', `${d.freeGB} GB free`], tier: t.disk });
+  return out;
+}
+// One line of the parts for Home: name and value, a dot of the tier's color.
+function pcPartsLine() {
+  const parts = pcParts();
+  if (!parts.length) return null;
+  return h('div', { class: 'pcparts' }, parts.map(x => h('span', { class: 'pcpart', title: [tr(x.what), x.text, ...x.sub.filter(Boolean).map(tr), x.tier ? tr(TIER_WORD[x.tier]) : ''].filter(Boolean).join(' · ') },
+    h('span', { class: 'dot', style: 'background:' + (TIER_COLOR[x.tier] || 'var(--mute)') }), h('b', null, x.text), x.tier ? h('span', { class: 'tier' }, TIER_WORD[x.tier]) : null)));
 }
 
 function chips() {
@@ -1408,7 +1445,7 @@ function renderHome() {
         factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null,
         h('span', { class: 'chips', style: 'margin-left:8px;letter-spacing:0;font-weight:500' }, chips())),
       h('h1', { class: 'disp' }, st.head),
-      h('div', { class: 'pcline', title: pcLine() }, reason)));
+      !run && !fixes.length && pcParts().length ? pcPartsLine() : h('div', { class: 'pcline', title: pcLine() }, reason)));
 
   const pickList = quickEdit ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, QUICK_CAN.map(k => {
     const on = quickKeys.includes(k);
@@ -1561,7 +1598,7 @@ function preloadCard() {
 
 // Why Start waits a moment: what changes what a start reads.
 function busyWhy() {
-  if (updRun) return updRun.engine ? 'The engine is being made: Play when it ends.' : 'An update is running: Play when it ends (Version tab).';
+  if (updRun) return updRun.engine ? 'The engine is being made: Play when it ends.' : 'An update is running: Play when it ends (Update tab).';
   if (planBusy) return 'Counting the shaders in the cache first (a moment).';
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
   if (dlssGet && dlssGet.busy) return "Getting NVIDIA's DLSS: " + (dlssGet.text || '…');
@@ -2191,7 +2228,7 @@ function matches(k, q) {
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
   if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
   if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
-  if (k === '#pc') text = 'this pc cards threads ram screen preset';
+  if (k === '#pc') text = 'this pc card processor cores ram screen hz disk tier low mid high end';
   if (k === '#nvheap') text = 'nvidia shader memory heap cache 512 device removed crash administrator geforce dxcache disk cache';
   if (k.startsWith('#pic:')) {
     const r = picRow(k.slice(5));
@@ -2344,8 +2381,16 @@ function factRow(k) {
       h('div', { class: 'say', id: 'render-size', style: 'margin-top:2px;color:var(--soft)' }, renderSize())));
   }
   if (k === '#pc') {
-    return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'This PC'),
+    const parts = pcParts();
+    if (!parts.length) return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'name' }, 'This PC'),
       h('div', { class: 'fact selectable', style: 'margin-top:4px' }, pcLine())));
+    return h('div', { class: 'row stack' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'This PC'),
+        h('div', { class: 'note' }, 'What the presets go by. Each part is low end, mid range or high end; the card by its memory and ray tracing, the processor by its cores (3D V-Cache counts as high end), the screen by its refresh rate.')),
+      h('div', { class: 'pcgrid' }, parts.map(x => [
+        h('span', { class: 'k' }, x.what),
+        h('span', { class: 'selectable' }, h('b', null, x.text), x.sub.filter(Boolean).length ? h('span', { class: 'sub' }, ' · ', x.sub.filter(Boolean).map(tr).join(' · ')) : null),
+        x.tier ? h('span', { class: 'tierpill tier-' + x.tier }, TIER_WORD[x.tier]) : h('span')])));
   }
   if (k === '#nvheap') {
     if (!nvHeap || !nvHeap.nvidia) return null;
@@ -3397,7 +3442,7 @@ function onMessage(m) {
         // Home's page-file line, and the Memory tab.
         askMemory();
         // Updates: checked at the opening and again when the game closes (no account; nothing
-        // changes until Update now). Something new: a dot on the Version tab's icon, a tile on Home.
+        // changes until Update now). Something new: a dot on the Update tab's icon, a tile on Home.
         if (!m.shot) checkUpdates();
         // An NVIDIA card: what its driver keeps for hle.exe's shaders (read only; a few tenths of a second).
         if (m.pc && m.pc.vendor === 0x10de && !m.shot) post('nvHeap');
