@@ -8,13 +8,16 @@
 #   -Brief   one line, only when there is something to say (play.ps1 uses it)
 #   -InitialMB N -MaximumMB N   these sizes in place of the asked ones (the start window's Memory
 #            tab sets what it recommends for this PC: estimated from its card, measured in its starts)
+#   -Drive X:  that disk and these sizes exactly, as the user picked them in the start window (a size of
+#            their own): set even when the page file is as asked already, and on that disk
 # Asked (docs/requirements.md): with 20 GB of RAM or less, three times the RAM, initial and maximum
 # (49152 MB with 16 GB); with 21-32 GB, 32 GB initial and three times the RAM, at most 88 GB, maximum;
 # with more, nothing. The process commits 35-40 GB while it plays, with bursts of 7 GB in 40 s. A page
 # file left to Windows grows by itself, but only once the commit reaches 90 % of the limit, and only up
 # to three times the RAM and an eighth of its disk: a burst can outrun it.
 param([switch]$Set, [switch]$Yes, [switch]$Brief, [switch]$Elevated,
-    [ValidateRange(0, 1048576)][int]$InitialMB = 0, [ValidateRange(0, 1048576)][int]$MaximumMB = 0)
+    [ValidateRange(0, 1048576)][int]$InitialMB = 0, [ValidateRange(0, 1048576)][int]$MaximumMB = 0,
+    [ValidatePattern('^([A-Za-z]:)?$')][string]$Drive = '')
 
 # What is asked for `$ramMB` of RAM: initial and maximum MB (0, 0: nothing).
 function Get-PageAsk([double]$ramMB) {
@@ -171,9 +174,23 @@ if (-not $Set) {
 }
 
 # -Set
-if ($verdict -eq 'none') { Write-Host "Nothing is asked with $ramGB GB of RAM: nothing changed."; exit 0 }
-if ($verdict -eq 'ok') { Write-Host "The page file is as asked already ($have): nothing changed."; exit 0 }
-$drive = Select-PageDrive $state $ask[0]
+# A size of the user's own on a disk they picked (-Drive with the sizes): set as given.
+$own = $given -and $Drive
+if (-not $own -and $verdict -eq 'none') { Write-Host "Nothing is asked with $ramGB GB of RAM: nothing changed."; exit 0 }
+if (-not $own -and $verdict -eq 'ok') { Write-Host "The page file is as asked already ($have): nothing changed."; exit 0 }
+if ($own) {
+    $drive = $Drive.ToUpper()
+    $disk = @($state.Disks | Where-Object { $_.Drive -ieq $drive }) | Select-Object -First 1
+    $nowThere = (@($files | Where-Object { $_.Drive -ieq $drive }) | Measure-Object NowMB -Sum).Sum
+    if (-not $nowThere) { $nowThere = 0 }
+    if (-not $disk) { Write-Host "$drive is not a fixed disk of this PC: nothing changed." -ForegroundColor Yellow; exit 3 }
+    if ($disk.FreeMB + $nowThere -lt $ask[0] + 2048) {
+        Write-Host "$drive has $([math]::Round(($disk.FreeMB + $nowThere) / 1024)) GB for it, $([math]::Ceiling(($ask[0] + 2048) / 1024)) GB are needed: nothing changed." -ForegroundColor Yellow
+        exit 3
+    }
+} else {
+    $drive = Select-PageDrive $state $ask[0]
+}
 if (-not $drive) {
     Write-Host "No disk has $($ask[0] + 2048) MB free for it: nothing changed. Free some room, then run this again." -ForegroundColor Yellow
     exit 3
@@ -200,6 +217,7 @@ if (-not $admin) {
     $before = $state.LimitMB
     try {
         $more = $(if ($given) { @('-InitialMB', "$($ask[0])", '-MaximumMB', "$($ask[1])") } else { @() })
+        if ($own) { $more += @('-Drive', $drive) }
         $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Set', '-Yes', '-Elevated') + $more)
     } catch {
         Write-Host 'Windows did not give administrator rights: nothing changed.' -ForegroundColor Yellow

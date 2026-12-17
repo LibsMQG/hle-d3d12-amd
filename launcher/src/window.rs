@@ -2186,9 +2186,12 @@ fn get_thing(what: &str) {
 
 /// Set it: `scripts\\pagefile.ps1 -Set -Yes -InitialMB <a> -MaximumMB <b>` (the sizes the Memory tab
 /// recommends; Windows asks for administrator rights itself), its words sent to the page when it ends.
+/// A third line `X:` is a disk the user picked with a size of their own: `-Drive X:`, set as given.
 fn set_pagefile(rest: &str) {
-    let mut sizes = rest.lines().map(|l| l.trim().parse::<u32>().ok());
+    let mut lines = rest.lines().map(str::trim);
+    let mut sizes = lines.by_ref().take(2).map(|l| l.parse::<u32>().ok());
     let (Some(Some(initial)), Some(Some(maximum))) = (sizes.next(), sizes.next()) else { return };
+    let drive = lines.next().filter(|d| d.len() == 2 && d.as_bytes()[0].is_ascii_alphabetic() && d.as_bytes()[1] == b':').map(str::to_ascii_uppercase);
     let Some(repo) = paths().repo.clone() else { return send(no_script()) };
     {
         let mut b = lock(&BUSY);
@@ -2204,8 +2207,9 @@ fn set_pagefile(rest: &str) {
     let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
     let script = repo.join("scripts").join("pagefile.ps1");
     let command = format!(
-        "& {} -Set -Yes -InitialMB {initial} -MaximumMB {maximum} *>&1 | Out-File -Encoding utf8 -FilePath {}; exit $LASTEXITCODE",
+        "& {} -Set -Yes -InitialMB {initial} -MaximumMB {maximum}{} *>&1 | Out-File -Encoding utf8 -FilePath {}; exit $LASTEXITCODE",
         quote(&script),
+        drive.map_or(String::new(), |d| format!(" -Drive {d}")),
         quote(&out)
     );
     let child = crate::powershell()

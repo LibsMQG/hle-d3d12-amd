@@ -82,6 +82,7 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .mid{flex:1;min-height:0;display:flex;gap:10px}
 .col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px}
 .col.right{overflow:auto}
+.col.left{overflow:auto}
 .col.left{flex:1.35}.col.right{flex:1}
 .cardhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .cardhead h2{margin:0;font-size:18px;font-weight:600;letter-spacing:.08em;color:var(--head)}
@@ -181,6 +182,27 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .profiles button span{font-size:11px;color:var(--mute)}
 .profiles button.on{border-color:var(--p-orange);background:linear-gradient(160deg,rgba(243,106,120,.18),rgba(255,155,85,.10))}
 .profiles button:hover{border-color:#5A4A63}
+.profiles.presets{grid-template-columns:repeat(4,minmax(0,1fr))}
+.profiles.presets button{min-width:0}
+.profiles.presets button b,.profiles.presets button span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.newsline{display:flex;align-items:center;gap:8px;padding:8px 10px;flex:none}
+.newsline .newtag{background:var(--accent);color:var(--pickedtext);border-radius:999px;padding:1px 8px;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.newsline .newsname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+.profiles button:disabled{opacity:.6;cursor:default}
+.proppill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 11px;border-radius:999px;border:1px solid var(--cardline);background:transparent;color:var(--mute2);font-size:12px;font-weight:600}
+.proppill svg{width:15px;height:15px}
+.proppill.fresh{border-color:var(--warn);background:rgba(255,180,88,.14);color:var(--text)}
+.proppill.fresh svg{stroke:var(--warn)}
+.proppanel{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--well);border:1px solid var(--wellline)}
+.proprow{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:start}
+.proprow .mono{font-family:var(--mono);font-size:12px;color:var(--warn);margin-top:2px}
+.firstnote{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:10px;background:rgba(255,180,88,.10);border:1px solid #6A4A22;font-size:12px;line-height:16px;color:var(--soft)}
+.firstnote svg{width:15px;height:15px;stroke:var(--warn);flex:none;margin-top:1px}
+.pfown{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--well);border:1px solid var(--wellline)}
+.lockbtn{width:30px;height:28px;flex:none;border-radius:8px;border:1px solid var(--wellline);background:transparent;display:inline-flex;align-items:center;justify-content:center}
+.lockbtn svg{width:14px;height:14px;stroke:var(--mute)}
+.lockbtn[aria-pressed="true"]{border-color:var(--warn);background:rgba(255,180,88,.14)}
+.lockbtn[aria-pressed="true"] svg{stroke:var(--warn)}
 .keys{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--mute)}
 kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;border:1px solid #4E4058;border-bottom-width:2px;border-radius:5px;padding:1px 6px;margin-right:5px}
 .saverow{display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:10px;background:rgba(255,255,255,0.035)}
@@ -378,6 +400,88 @@ const IT = /*LANG_IT*/null;
 const LAB = /*LAB*/null;
 // The Lab's engine tests (launcher/src/lab.rs, ui/engine-tests.json): key, values, labels, label, about, look, cost.
 const ENGINE = /*ENGINE*/null;
+// Where each setting shows (the launcher's reorganisation of 2026-12-17), by id: opt:<choice>,
+// game:<Lab game setting>, eng:<engine test>. First its level: q quality (the presets set it), a
+// advanced (Graphics' Show advanced), u automatic (the launcher picks; shown with the advanced), t for
+// testers (the Lab), f fixed by us, x retired (both shown only while set away from the default); a
+// setting not listed is basic. Then the cards it is for: amd, rdna1, nvidia, rtx, rt (ray tracing),
+// nort (none). After |, the Graphics group a game setting moved to from the Lab.
+const LEVELS = {
+  'opt:Stretch': 'a', 'opt:NoTearing': 'a', 'opt:HdrMaxNits': 'a', 'opt:HdrPaperWhite': 'a', 'opt:Fsr': 'q', 'opt:Dlss': 'u rtx',
+  'opt:FsrVersion': 'a amd', 'opt:Sharpening': 'a', 'opt:AntiLag': 'a amd', 'opt:Console': 'q', 'opt:TextureDetail': 'q', 'opt:pic:crowd_density': 'q',
+  'opt:pic:traffic_density': 'q', 'opt:pic:taa': 'a', 'opt:pic:scaling_mode': 'a', 'opt:pic:sync_interval': 'x', 'opt:Mods': 'a',
+  'opt:NoRayTracing': 'u nort', 'opt:#nvheap': 'u nvidia', 'opt:Preset': 'f', 'opt:Cores': 'u', 'opt:EmptyLists': 'f', 'opt:StreamBudget': 'u',
+  'opt:WarmPreset': 'f', 'opt:PipelineThreads': 'u', 'opt:DriverCache': 'u amd', 'opt:Build': 'a', 'opt:LogFile': 'a', 'opt:FrameTimes': 'a',
+  'opt:Exe': 'a', 'opt:Config': 'a', 'opt:FidelityFX': 'a', 'opt:More': 'a', 'game:desired_fps': 'x', 'game:directional_shadow_quality': 'a|Shadows',
+  'game:global_illumination_quality': 'a|Lighting', 'game:graphics_quality_preset': 'x', 'game:lighting_quality': 'a|Lighting',
+  'game:local_shadow_quality': 'a|Shadows', 'game:mirror_quality': 'a|Lighting', 'game:particle_quality': 'a|Effects',
+  'game:reflection_quality': 'a|Lighting', 'game:subsurface_scatter_quality': 'a|Effects', 'game:tessellation': 'a|Effects', 'game:texture_quality': 'x',
+  'game:volumetrics_quality': 'a|Air and water', 'game:water_quality': 'a|Air and water', 'game:async_compute_enabled': 't',
+  'game:alpha_transmission': 't', 'game:bvh_quality': 't rt', 'game:damage_models_enabled': 'a|Effects', 'game:decal_quality': 'a|Effects',
+  'game:decoration_texture_shift': 't', 'game:deepsurface_quality': 't', 'game:directional_screen_space_shadow_quality': 't',
+  'game:fur_display_quality': 't', 'game:grass_lod': 'q', 'game:hair_gpu_memory_budget': 't', 'game:hair_simulation_quality': 'a|Effects',
+  'game:object_detail_distance': 'q', 'game:texture_distance_all': 't', 'game:texture_distance_high_mat': 't', 'game:texture_distance_medium_mat': 't',
+  'game:texture_distance_low_mat': 't', 'game:texture_distance_buildings': 't', 'game:texture_distance_objects': 't',
+  'game:texture_distance_hd_models': 't', 'game:texture_distance_lone_hd': 't', 'game:texture_distance_distant': 't',
+  'game:texture_distance_far_1': 't', 'game:texture_distance_far_2': 't', 'game:texture_distance_far_3': 't', 'game:texture_distance_far_4': 't',
+  'game:small_cull_threshold': 't', 'game:texture_upgrades_a_frame': 't', 'game:texture_streaming_quality': 'a|Textures',
+  'game:lens_flares_screen_res_div_exponent': 't', 'game:people_texture_limit': 'a|Textures', 'game:people_props_texture_limit': 't',
+  'game:pom_quality': 't', 'game:rt_directional_shadows': 'a rt|Shadows', 'game:rt_local_shadows': 'f rt', 'game:rt_lod_light_shadows': 't rt',
+  'game:rt_dynamic_shadows': 'a rt|Shadows', 'game:shadow_alpha_shadow_quality': 't', 'game:shadow_alpha_tinted_shadows': 't',
+  'game:shadow_grass_shadows': 'a|Shadows', 'game:shadow_long_shadows': 'a|Shadows', 'game:shadow_particle_shadows': 't',
+  'game:shadow_soft_shadows': 'a|Shadows', 'game:sharpen_intensity': 'x', 'game:ssro_sample_count': 't', 'game:transfer_queues_enabled': 't',
+  'game:tree_quality': 'a|World', 'game:tree_tessellation_enabled': 't', 'game:imposter_quality': 't', 'game:vehicle_lod_bias': 't',
+  'game:vehicle_texture_limit': 'a|Textures', 'game:vehicle_hd_count': 'a|World', 'game:volumetrics_lighting_quality': 'a|Air and water',
+  'game:volumetrics_raymarch_resolution_unclamped': 't', 'game:water_lighting_quality': 't', 'game:water_reflection_res_x': 't',
+  'game:water_reflection_res_y': 't', 'game:water_reflection_ssr': 'a|Air and water', 'game:water_simulation_quality': 't',
+  'game:water_surface_wave_sim_quality': 't', 'game:water_tessellation_quality': 't', 'game:weapon_texture_limit': 't',
+  'game:world_height_shadow_quality': 't', 'game:map_msaa': 't', 'game:vrs_enabled': 't', 'game:timecycle_quality': 't',
+  'game:texture_level_bias': 't', 'eng:HLE_LEGACY_MUL': 'x', 'eng:HLE_SOUND_STORE': 't', 'eng:HLE_BIG_CODE': 't', 'eng:HLE_PLAY_AHEAD_OF_OTHERS': 't',
+  'eng:HLE_OPT_RECORD_PRIORITY': 't', 'eng:HLE_SUBRENDER_LPT': 't', 'eng:HLE_LIGHTING_SPLIT': 't', 'eng:HLE_P11_SPLIT': 't',
+  'eng:HLE_SUBRENDER_BOOST': 't', 'eng:HLE_LATE_MOST': 't', 'eng:HLE_SPLIT_SENDS': 't', 'eng:HLE_NIGHT_BALANCE': 't',
+  'eng:HLE_NV_FG_HAND_OFF': 't nvidia', 'eng:HLE_AMD_GLASS_PREPASS': 't amd', 'eng:HLE_STREAM_ASIDE': 't', 'eng:HLE_RETIRED_NULL': 'f',
+  'eng:HLE_STALE_TAKEN_SKIP': 'f', 'eng:HLE_RT_KEEP_WHOLE': 'f', 'eng:HLE_NVIDIA_SHADOW_REPLACE': 'f nvidia', 'eng:HLE_DEVICE_WATCHDOG_FEED': 'f',
+  'eng:HLE_WARM_PLAYER_KEEP': 'f', 'eng:HLE_THICK3D_ADDRLIB': 'f amd', 'eng:HLE_KILLS_GO_ON': 'f', 'eng:HLE_FLOAT_BITCASTS': 'f',
+  'eng:HLE_AMD_HOLD_WIDE': 'f amd', 'eng:HLE_FSR_KEEP': 'f', 'eng:HLE_DEFER_LEARN': 'f', 'eng:HLE_LONG_CHANGE_LOGS': 'f', 'eng:HLE_SUBRENDER_TLS': 'f',
+  'eng:HLE_FILLCLOSE_BATCH': 'f', 'eng:HLE_SHADOW_TILES_COMPACT': 'f', 'eng:HLE_AMD_REPEATED_TESTS': 'f amd', 'eng:HLE_PS_KEEP_WATERFALL': 'f rdna1',
+  'eng:HLE_ROOT_CONSTANTS_FIRST': 'f amd', 'eng:HLE_ROOT_DENY_UNUSED': 'f amd', 'eng:HLE_ROOT_DATA_STATIC': 'f', 'eng:HLE_MIP_IMAGE_UNLOCKED': 'f',
+  'eng:HLE_RT_COUNTS_ON_CARD': 't nvidia', 'eng:HLE_NV_COMPILER_CORES': 'f nvidia', 'eng:HLE_MESH_GROUP': 't nvidia', 'eng:HLE_F16_SHORT': 't nvidia',
+  'eng:HLE_BFE_NATIVE': 't nvidia', 'eng:HLE_DIRECT_CONSTANTS': 't nvidia', 'eng:HLE_SHORT_FORMS': 't nvidia', 'eng:HLE_USER_ZERO': 't nvidia',
+  'eng:HLE_ROUNDED_POINTS': 't nvidia', 'eng:HLE_LANE_FIXES': 't nvidia', 'eng:HLE_LEGACY_FOLD': 't nvidia', 'eng:HLE_F16_RNE': 't nvidia',
+  'eng:HLE_HOST_FLOAT': 't nvidia', 'eng:HLE_NVIDIA_RT': 't nvidia', 'eng:HLE_RT_KEEP_INDICES': 'f', 'eng:HLE_RT_QUICK_READS': 'f',
+  'eng:HLE_RT_TABLE_PARTS': 'f', 'eng:HLE_STREAM_PRIORITY': 'f', 'eng:HLE_LIST_PRIORITY': 'f', 'eng:HLE_PIECES_IN_PLACE': 'f',
+  'eng:HLE_DSP_LONG_BLOCKS': 'f', 'eng:HLE_FED_DIRECT': 'f amd', 'eng:HLE_PAGER_ASIDE': 'f', 'eng:HLE_MIPS_FRESH_READS': 'f', 'eng:HLE_ONE_MAKER': 'f',
+  'eng:HLE_SAFECOPY_SMALL': 'f', 'eng:HLE_NV_SPLIT_SENDS': 't nvidia', 'eng:HLE_NV_QUEUE_TURNS': 't nvidia', 'eng:HLE_NV_FG_EVEN_STEPS': 't nvidia',
+  'eng:HLE_DLSS_PRESET': 'a rtx', 'eng:HLE_PIECES_BY_SIZE': 'f', 'eng:HLE_REAP_SMALL_LISTS': 'f', 'eng:HLE_MIRROR_SLAB': 'f',
+  'eng:HLE_FENCE_WAIT_MS': 'f', 'eng:HLE_HEAP_WATCH_INDEX': 'f', 'eng:HLE_HEAP_SELF_SKIP': 'f', 'eng:HLE_DESCRIPTOR_STRIPES': 'f',
+  'eng:HLE_HEAP_PASS_THREADS': 't', 'eng:HLE_VIEW_CACHE': 't', 'eng:HLE_MIP_BIAS': 't', 'eng:HLE_UPLOADED_PLACED': 'f', 'eng:HLE_HEAP_PASS_SHARE': 'f',
+  'eng:HLE_PROMPTS_ON_SCREEN': 'f', 'eng:HLE_HEAP_PASS_KEPT': 'f', 'eng:HLE_HEAP_CLAIM_EARLY': 'f', 'eng:HLE_CARD_SWEEP_HINTS': 'f',
+  'eng:HLE_LOG_REPORTS': 'a', 'eng:HLE_CPU_REPORT': 'a', 'eng:HLE_CARD_TIMES': 'a', 'eng:HLE_LOG_SUBRENDER': 'a', 'eng:HLE_LOG_PARTS': 'a',
+  'eng:HLE_SUBMIT_STAGES': 'a', 'eng:HLE_D3D12_DRED': 'a'
+};
+function levelOf(id) { const v = LEVELS[id]; return v ? v.split('|')[0].split(' ')[0] : 'b'; }
+function cardOf(id) { const v = LEVELS[id]; return v ? (v.split('|')[0].split(' ')[1] || '') : ''; }
+function groupOf(id) { const v = LEVELS[id]; return v && v.includes('|') ? v.split('|')[1] : ''; }
+// Whether this PC's card is one a setting is for. A card not read shows them all.
+function cardFits(c) {
+  const pc = init && init.pc;
+  if (!c || !pc || !pc.vendor) return true;
+  const amd = pc.vendor === 0x1002, nv = pc.vendor === 0x10de;
+  switch (c) {
+    case 'amd': return amd;
+    case 'rdna1': return amd && pc.family === 'RDNA 1';
+    case 'nvidia': return nv;
+    case 'rtx': return nv && pc.rt !== false;
+    case 'rt': return pc.rt !== false;
+    case 'nort': return pc.rt === false;
+    default: return true;
+  }
+}
+// Graphics' Show advanced (this window's own), and the testers' mode that shows the Lab.
+let showAdvanced = false, testerMode = false;
+try { showAdvanced = localStorage.getItem('hle-advanced') === '1'; testerMode = localStorage.getItem('hle-tester') === '1'; } catch (e) { /* defaults */ }
+function setShowAdvanced(on) { showAdvanced = on; try { localStorage.setItem('hle-advanced', on ? '1' : '0'); } catch (e) { /* this window only */ } render(); }
+function setTesterMode(on) { testerMode = on; try { localStorage.setItem('hle-tester', on ? '1' : '0'); } catch (e) { /* this window only */ } render(); }
 // What some Lab settings did when tried here (launcher/src/lab.rs, ui/lab-tried.json): key → words.
 const TRIED = /*TRIED*/null;
 // The Lab settings the F10 menu's compact style has (its Shadows section, crates/hle-system/src/settings/look/compact.rs);
@@ -543,24 +647,24 @@ let picLast = null;       // the one changed last: how it went is said under it
 const TABS = {
   home: { title: 'Home', icon: 'home' },
   graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'Screen, upscaling, frame rate and picture quality.',
-    groups: [['Display', ['Output', 'Window', 'Stretch', 'NoTearing', 'Hdr', 'HdrMaxNits', 'HdrPaperWhite']],
-      ['Upscaling', ['Fsr', 'Dlss', 'FsrVersion', 'Sharpening', '#render', '#ffx', '#dlss']],
+    groups: [['Display', ['Output', 'Window', 'Hdr', 'HudScale', 'HudPlacement', 'Stretch', 'NoTearing', 'HdrMaxNits', 'HdrPaperWhite']],
       ['Frame rate', ['FrameRate', 'FrameGen', 'AntiLag']],
-      ['Quality', ['Console', 'TextureDetail', 'Exposure', ...PIC_KEYS.map(k => '#pic:' + k)]],
-      ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
+      ['Picture', ['Exposure', '#pic:motion_blur', 'Counter']],
+      ['Quality', ['Fsr', '#render', 'Console', 'TextureDetail', '#pic:crowd_density', '#pic:traffic_density', '#distance']],
+      ['Upscaling', ['Dlss', 'FsrVersion', 'Sharpening', '#ffx', '#dlss', '#pic:taa', '#pic:scaling_mode', '#pic:sync_interval']]] },
   game: { title: 'Game', icon: 'game', reset: true, desc: 'Controls, languages and the start of the game.',
     groups: [['Controls', ['Controls', 'Prompts', '§Mouse', 'MouseSens', 'MouseInvertY', '§Driving', 'VehicleCamera', 'KeyboardDriving',
       '§PlayStation controller', 'DsTriggers', 'DsHaptics']],
-      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start', ['SkipMovies', 'Mods']]] },
+      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start', ['SkipMovies']]] },
   saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: 'Your saves, other saves on this PC, and backups.' },
   updates: { title: 'Update', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
-  lab: { title: 'Lab', icon: 'lab', desc: 'Change one, play, close. The report says what it did.' },
+  lab: { title: 'Lab', icon: 'lab', expert: true, tester: true, desc: 'Tests for testers: change one, play, close. The report says what it did.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
     groups: [['This PC', ['#pc', 'NoRayTracing', '#nvheap']], ['Performance', ['Preset', 'Cores', 'EmptyLists', 'StreamBudget']],
-      ['Shaders and caches', ['WarmPreset', '#plan', 'PipelineThreads', 'DriverCache']], ['Engine copy', ['Build']]] },
+      ['Shaders and caches', ['WarmPreset', '#plan', 'PipelineThreads', 'DriverCache']]] },
   diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "A start's live output, logs, paths and extra settings.",
     groups: [['Logs', ['LogFile', 'FrameTimes', '#logs']], ['Paths', ['Exe', 'Config', 'FidelityFX']],
-      ['The start', ['#play', '#settings', 'More']], ['This launcher', ['#shortcut', '#icon']]] },
+      ['The start', ['#play', '#settings', 'Build', 'Mods', 'More']], ['This launcher', ['#tester', '#shortcut', '#icon']]] },
 };
 // The names the tabs had before (-Shot -Page, an old view file): where each went.
 const OLD_TABS = { display: 'graphics', controls: 'game', language: 'game', loading: 'system', engine: 'system', memory: 'system', files: 'diagnostics', output: 'diagnostics' };
@@ -815,6 +919,9 @@ const ICONS = {
   game: '<path d="M6 8h12a4 4 0 014 4v2a3 3 0 01-5.4 1.8L15 14H9l-1.6 1.8A3 3 0 012 14v-2a4 4 0 014-4z"/><path d="M7.5 10.5v3M6 12h3M16 11h.01M18 13h.01"/>',
   loading: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   engine: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0012 3z"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 017.7-1.5"/>',
   tuning: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   files: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
   memory: '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 7V4.5M11 7V4.5M15 7V4.5M19 7V4.5M7 19.5V17M11 19.5V17M15 19.5V17M19 19.5V17M7 10.5h4v3H7zM14 10.5h3v3h-3z"/>',
@@ -950,9 +1057,9 @@ function render() {
 
 // How many choices of a tab are away from their default (the Lab: its changed settings and tests).
 function navCount(p) {
-  if (p === 'lab') return (lab ? labChanged().length : 0) + engineChanged().length;
+  if (p === 'lab') return (lab ? labChanged().filter(labInLab).length : 0) + engineChanged().length;
   if (!TABS[p] || !TABS[p].groups) return 0;
-  return changedOn(p).length;
+  return changedOn(p).length + (p === 'graphics' && lab ? labChanged().filter(labInGraphics).length : 0);
 }
 
 function renderNav() {
@@ -964,11 +1071,11 @@ function renderNav() {
     p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null,
     navCount(p) ? h('span', { class: 'navcount', id: 'nav-count-' + p, title: navCount(p) + ' changed from the default' }, String(navCount(p))) : null);
   const basic = Object.keys(TABS).filter(p => !TABS[p].expert);
-  const more = Object.keys(TABS).filter(p => TABS[p].expert);
+  const more = Object.keys(TABS).filter(p => TABS[p].expert && (!TABS[p].tester || testerMode || page === p || navCount(p)));
   nav.replaceChildren(
     ...basic.map(item),
     ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'ADVANCED'), ...more.map(item)] : []),
-    h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'Shows the System and Diagnostics tabs (for testing and troubleshooting)',
+    h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'Shows the System and Diagnostics tabs, and the Lab in testers\' mode (for testing and troubleshooting)',
       onclick: () => { setExpert(!expert); render(); } },
       h('span', { class: 'sw' + (expert ? ' on' : '') }, h('i')), 'Advanced'),
     h('div', { class: 'version' }, init && init.version ? 'v' + init.version : ''));
@@ -1070,7 +1177,7 @@ function statusRows() {
     const busy = !!(memSet && memSet.busy);
     const said = memSet && memSet.text ? memSet.text : '';
     if (mem.short) add({ id: 'pagefile', name: 'Page file', level: 'warn', state: 'Too small', info: said || rest(mem.short),
-      acts: [{ label: busy ? 'Setting it…' : 'Set it', icon: 'tuning', go: true, id: 'fix-pagefile', disabled: !mem.canSet || busy, title: 'Windows asks for administrator rights', onclick: askPageSet }] });
+      acts: [{ label: busy ? (memSet.checking ? 'Checking…' : 'Setting it…') : 'Set it', icon: 'tuning', go: true, id: 'fix-pagefile', disabled: !mem.canSet || busy, title: 'Windows asks for administrator rights', onclick: askPageSet }] });
     else add({ id: 'pagefile', name: 'Page file', level: 'ok', state: 'Enough', info: said || [mem.files, mem.limit ? tr('commit limit') + ' ' + mem.limit : ''].filter(Boolean).join(' · ') });
   } else if (memError) add({ id: 'pagefile', name: 'Page file', level: 'note', state: 'Not read', info: memError, acts: [{ label: 'Look again', icon: 'search', only: true, onclick: askMemory }] });
   // The shaders: while a start runs, its card on the right has them.
@@ -1152,16 +1259,27 @@ function statusRow(r) {
   const row = h('div', { class: 'strow', id: 'st-' + r.id },
     h('span', { class: 'dot', style: 'background:' + color }),
     h('span', { class: 'nm' }, r.name),
-    h('span', { class: 'sv', style: 'color:' + color }, r.state),
+    h('span', { class: 'sv', style: 'color:' + color }, r.state, r.fixed ? ' ✓' : null),
     h('span', { class: 'in selectable', id: r.infoId || null, title: r.title || r.info || null, 'data-cut': 'ok' }, r.info || ''),
     h('span', { class: 'acts' }, (r.acts || []).map(statusAct), r.node || null));
   return r.extra ? [row, h('div', { class: 'stextra' }, r.extra)] : row;
 }
 
+// A row that needed something and is fine now stays in sight a while, with a check, rather than
+// going straight into "already fine": what was done is seen done.
+const stSeen = {};        // row id -> its level the last time Home drew it
+const stFixed = {};       // row id -> when it turned fine
 function statusCard(rows) {
+  const now = Date.now();
+  for (const r of rows) {
+    if (r.level === 'ok' && ['bad', 'warn', 'news'].includes(stSeen[r.id])) stFixed[r.id] = now;
+    stSeen[r.id] = r.level;
+  }
+  const recent = r => r.level === 'ok' && stFixed[r.id] && now - stFixed[r.id] < 120000;
+  rows = rows.map(r => (recent(r) ? Object.assign({}, r, { fixed: true }) : r));
   const sorted = rows.slice().sort((a, b) => STATUS_ORDER[a.level] - STATUS_ORDER[b.level]);
-  const ok = sorted.filter(r => r.level === 'ok');
-  const shown = sorted.filter(r => r.level !== 'ok');
+  const ok = sorted.filter(r => r.level === 'ok' && !r.fixed);
+  const shown = sorted.filter(r => r.level !== 'ok' || r.fixed);
   const todo = statusTodo(rows), news = rows.filter(r => r.level === 'news').length;
   const anyBad = rows.some(r => r.level === 'bad');
   // The rows that are fine: one wide button that says how many and what, and Show / Hide in words;
@@ -1204,15 +1322,13 @@ function newsCard() {
   const items = (v.items || []).slice(0, 3);
   const more = (v.items || []).length - items.length;
   const [date, name] = splitHead(v.head);
-  return h('div', { class: 'card news', id: 'news-home' },
-    h('div', { style: 'display:flex;align-items:center;gap:10px' },
-      h('div', { class: 'round', style: 'width:28px;height:28px;background:#3A1A22;color:var(--accent)' }, icon('update', 'width:15px;height:15px')),
-      h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, "What's new in this version"),
-        h('div', { class: 'note', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, name + (date ? ' · ' + date : ''))),
-      h('button', { class: 'ghost small', id: 'news-all', onclick: () => go('updates') }, 'All versions'),
-      h('button', { class: 'ghost small', id: 'news-hide', onclick: () => { newsSeenNow(); render(); } }, 'Hide')),
-    h('ul', { class: 'selectable' }, items.map(t => h('li', { title: t }, t))),
-    more > 0 ? h('div', { class: 'note' }, more === 1 ? '…and 1 more on the Update tab.' : `…and ${more} more on the Update tab.`) : null);
+  // One line at the foot of the column, so that nothing above it moves when it comes or goes; its
+  // changes are on the Update tab (on hover here).
+  return h('div', { class: 'card newsline', id: 'news-home', title: items.join('\n') + (more > 0 ? '\n…' : '') },
+    h('span', { class: 'newtag' }, 'New'),
+    h('span', { class: 'newsname' }, name + (date ? ' · ' + date : '')),
+    h('button', { class: 'ghost small', id: 'news-all', onclick: () => go('updates') }, "What's new"),
+    h('button', { class: 'ghost small', id: 'news-hide', onclick: () => { newsSeenNow(); render(); } }, 'Hide'));
 }
 
 // A CHANGELOG.md heading, "2026-12-11 Less processor work", as [date, name].
@@ -1391,23 +1507,306 @@ function setQuick(keys) {
   try { localStorage.setItem('hle-quick', JSON.stringify(quickKeys)); } catch (e) { /* this window only */ }
   render();
 }
-// One click for a look: upscaling and world detail together. The frame rate stays yours.
-const PROFILES = [
-  ['quality', 'Quality', 'FSR Quality · High detail', { Fsr: 'quality', Console: 'series-x' }],
-  ['balanced', 'Balanced', 'FSR Balanced · detail by card', { Fsr: 'balanced', Console: 'auto' }],
-  ['performance', 'Performance', 'FSR Performance · Lower detail', { Fsr: 'performance', Console: 'series-s' }],
-];
-function profilesRow() {
-  return h('div', { class: 'profiles', role: 'group', 'aria-label': tr('Profiles') }, PROFILES.map(([id, name, sub, set]) => {
-    const on = Object.keys(set).every(k => S[k] === set[k]);
-    return h('button', { class: on ? 'on' : '', id: 'profile-' + id, 'aria-pressed': String(on), title: sub,
-      onclick: () => { let any = false; for (const k of Object.keys(set)) if (S[k] !== set[k]) { S[k] = set[k]; any = true; } if (any) { planWanted = true; changed(); } } },
-      h('b', null, name), h('span', null, sub));
+// ---------------------------------------------------------------------------------------------
+// The presets (PIANO-RIORDINO-LAUNCHER-2026-12-17, section 4d): Performance, Balanced and Quality as
+// they come out on a PC of these tiers (the exe's `pc.tiers`), and Best for this PC: Balanced, then
+// set right one step a game from what the last game measured (the proposals below). They set the
+// launcher's choices and three of the game's own: crowd and traffic ([picture]) and the detail
+// distance (the Lab's object and grass distances, together). A setting with its lock closed is never
+// changed by a preset or a proposal.
+const PRESET_IDS = ['best', 'performance', 'balanced', 'quality'];
+const PRESET_WORDS = {
+  best: ['Best for this PC', 'Learns from play', 'Balanced to start; after each game of two minutes or more the launcher proposes what to change'],
+  performance: ['Performance', 'More fps', 'More fps, less detail'],
+  balanced: ['Balanced', 'The middle', 'Between fps and detail'],
+  quality: ['Quality', 'More detail', 'More detail, fewer fps'],
+};
+const PRESET_KEYS = ['Fsr', 'Console', 'TextureDetail', 'FrameRate', 'FrameGen', 'pic:crowd_density', 'pic:traffic_density', 'distance'];
+const PRESET_NAMES = { Fsr: 'Upscaling', 'pic:crowd_density': 'Crowd', 'pic:traffic_density': 'Traffic', distance: 'Detail distance' };
+const DIST_KEYS = ['object_detail_distance', 'grass_lod'];
+const DIST_STEPS = ['0.5', '0.75', '1'];
+const CROWD_STEPS = ['50%', '75%', '100%'];
+const FSR_STEPS = ['performance', 'balanced', 'quality', 'native'];
+// Sentences with numbers in them, in the window's language.
+const L = (en, it) => (LANG === 'it' ? it : en);
+function presetName(k) { return PRESET_NAMES[k] || nameOf(k); }
+
+let locks = new Set();
+try { locks = new Set(JSON.parse(localStorage.getItem('hle-locks') || '[]')); } catch (e) { locks = new Set(); }
+function setLock(k, on) {
+  if (on) locks.add(k); else locks.delete(k);
+  try { localStorage.setItem('hle-locks', JSON.stringify([...locks])); } catch (e) { /* this window only */ }
+  render();
+}
+let presetPicked = '';
+try { presetPicked = localStorage.getItem('hle-preset') || ''; } catch (e) { presetPicked = ''; }
+
+// What preset `id` sets on this PC.
+function presetValues(id) {
+  const p = (init && init.pc) || {};
+  const t = p.tiers || {};
+  const i = { performance: 0, balanced: 1, quality: 2, best: 1 }[id];
+  const g = t.gpu || 'mid', c = t.cpu || 'mid';
+  // The lower of card and processor: what the frame rate and the distance go by.
+  const both = [g, c].includes('low') ? 'low' : [g, c].includes('mid') ? 'mid' : 'high';
+  const by = (table, tier) => table[tier][i];
+  const mb = Number(p.cardMB) || 0;
+  const crowd = by({ low: ['50%', '75%', '100%'], mid: ['75%', '100%', '100%'], high: ['100%', '100%', '100%'] }, c);
+  return {
+    Fsr: by({ low: ['performance', 'performance', 'balanced'], mid: ['performance', 'balanced', 'quality'], high: ['balanced', 'quality', 'native'] }, g),
+    // World detail High from 14 GB (the engine's own Automatic), on a 12 GB card in Quality only.
+    Console: g === 'high' || (g === 'mid' && i === 2 && mb >= 11.5 * 1024) ? 'series-x' : 'series-s',
+    TextureDetail: !mb || mb >= 9.5 * 1024 ? 'full' : mb >= 7 * 1024 ? '1' : '2',
+    FrameRate: by({ low: ['40', 'title', 'title'], mid: ['60', '40', 'title'], high: ['60', '60', '60'] }, both),
+    // A tester's RTX 3060 made about 20 fps of its own with DLSS and 2x, and it looked right (2026-12-16).
+    FrameGen: i === 0 && both !== 'high' ? '2x' : 'off',
+    'pic:crowd_density': crowd, 'pic:traffic_density': crowd,
+    distance: by({ low: ['0.5', '0.75', '1'], mid: ['0.75', '1', '1'], high: ['1', '1', '1'] }, both),
+  };
+}
+
+// A preset setting as it stands now ('' when the game's file is not read yet).
+function presetNow(k) {
+  if (k.startsWith('pic:')) {
+    if (!pic) return '';
+    const key = k.slice(4), v = pic.values && pic.values[key];
+    return v && v !== 'default' ? v : (pic.own && pic.own[key]) || '100%';
+  }
+  if (k === 'distance') {
+    if (!lab) return '';
+    const v = lab.values && lab.values[DIST_KEYS[0]];
+    const own = lab.own && lab.own[DIST_KEYS[0]];
+    return String(v && v !== 'default' ? v : own != null ? Number(own) : '1');
+  }
+  return S[k];
+}
+function sameValue(a, b) {
+  if (a === b) return true;
+  const x = Number(String(a).replace('%', '')), y = Number(String(b).replace('%', ''));
+  return a !== '' && b !== '' && Number.isFinite(x) && Number.isFinite(y) && x === y && /%/.test(a) === /%/.test(b);
+}
+function presetShown(k, v) {
+  if (has(SPEC.options, k)) { const o = SPEC.options[k].find(x => x[0] === v); return o ? cap(tr(o[1]).replace(/\s*\(.*\)$/, '')) : v; }
+  return v;
+}
+// The settings of preset `id` that differ now (locked ones left out): what choosing it changes.
+function presetDiff(id) {
+  const want = presetValues(id), out = [];
+  for (const k of PRESET_KEYS) {
+    const now = presetNow(k);
+    if (!locks.has(k) && now !== '' && !sameValue(now, want[k])) out.push({ k, from: now, to: want[k] });
+  }
+  return out;
+}
+// The preset chosen: the one picked last, or the one the settings are at.
+function presetOn() {
+  if (presetPicked && has(PRESET_WORDS, presetPicked)) return presetPicked;
+  return ['balanced', 'performance', 'quality'].find(id => !presetDiff(id).length) || '';
+}
+
+// Sets one preset setting: a launcher choice here, the game's own through the exe (game closed).
+function presetSet(k, v) {
+  if (k.startsWith('pic:')) return picSet(k.slice(4), v);
+  if (k === 'distance') { for (const d of DIST_KEYS) labSet(d, v); return; }
+  if (S[k] !== v) { S[k] = v; if (PLAN_KEYS.has(k)) planWanted = true; }
+}
+// Changes asked and not seen in place yet: the button stays busy until they are.
+let presetBusy = null;     // { want: [{k, to}], text } until every value reads back
+let presetSay = null;      // { text, level }
+function presetApply(list, done) {
+  if (!list.length) { if (done) done(); render(); return; }
+  for (const c of list) presetSet(c.k, c.to);
+  presetBusy = { want: list.map(c => ({ k: c.k, to: c.to })), done: done || null };
+  if (!picAsked) { picAsked = true; post('picGet'); }
+  if (!labAsked) { labAsked = true; post('labGet'); }
+  changed();
+}
+// Called on each render: the busy state ends once every value asked reads back.
+function presetCheck() {
+  if (!presetBusy) return;
+  const left = presetBusy.want.filter(c => !sameValue(presetNow(c.k), c.to));
+  if (left.length) return;
+  const done = presetBusy.done;
+  presetBusy = null;
+  if (done) done();
+}
+function pickPreset(id) {
+  presetPicked = id;
+  try { localStorage.setItem('hle-preset', id); } catch (e) { /* this window only */ }
+  const list = presetDiff(id);
+  presetApply(list, () => { presetSay = { level: 'ok', text: list.length ? L(`Done ✓ checked: ${list.length} settings set.`, `Fatto ✓ controllato: ${list.length} impostazioni messe.`) : '' }; });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Proposals: after a game, what the launcher would change, from that game's report (its frame rate
+// in play and how busy the card was). One or two steps at a time, never a locked setting, applied
+// only on a click; "Not now" puts them away until the next game.
+// The proposals' measures, from this PC's own parts (`pc.tiers`, the screen): the frame rate aimed at
+// (the cap, never past the screen's refresh rate), how busy the card must be to be what holds the game,
+// and how idle for the processor to be. They lean toward the weaker part: with a processor weaker than
+// the card, a busy card is less often the limit (it must be busier to count), and the other way round.
+function proposalBands() {
+  const p = (init && init.pc) || {};
+  const t = p.tiers || {};
+  const R = { low: 0, mid: 1, high: 2 };
+  const g = has(R, t.gpu) ? R[t.gpu] : 1, c = has(R, t.cpu) ? R[t.cpu] : 1;
+  const hz = p.display && p.display.hz > 0 ? p.display.hz : 60;
+  const cap = S.FrameRate === 'title' ? 30 : S.FrameRate === 'unlimited' ? 0 : Number(S.FrameRate) || 0;
+  const target = Math.min(cap || hz, hz);
+  const lean = c < g ? 5 : c > g ? -5 : 0;
+  return { target, cardAt: 85 + lean, idleUnder: 70 + lean, shortAt: target * 0.9, roomUnder: 70 + lean };
+}
+function proposals() {
+  const r = last && last.report;
+  if (run || !r) return [];
+  const fps = r.fpsMean == null ? NaN : Number(r.fpsMean), busy = r.busy == null ? NaN : Number(r.busy);
+  if (!Number.isFinite(fps) || !Number.isFinite(busy) || !(Number(r.playS) >= 120)) return [];
+  const band = proposalBands();
+  const target = band.target;
+  const out = [];
+  const step = (k, list, d) => { const i = list.findIndex(x => sameValue(x, presetNow(k))); return i >= 0 && list[i + d] !== undefined ? list[i + d] : null; };
+  const add = (k, to, why) => { if (out.length < 2 && to != null && !locks.has(k) && presetNow(k) !== '' && !sameValue(to, presetNow(k))) out.push({ k, from: presetNow(k), to, why }); };
+  const f = Math.round(fps), b = Math.round(busy);
+  const short = fps < band.shortAt;
+  if (short && busy >= band.cardAt) {
+    // The card holds the frame rate: a smaller render size first, then World detail, then the distance.
+    add('Fsr', step('Fsr', FSR_STEPS, -1), L(`The card was ${b}% busy and the game made ${f} fps against ${target}: a smaller render size gives the frames back.`,
+      `La scheda era occupata al ${b} % e il gioco faceva ${f} fps contro ${target}: una risoluzione interna più bassa restituisce fps.`));
+    if (!out.length && presetNow('Console') === 'series-x') add('Console', 'series-s', L(`The card was ${b}% busy at ${f} fps: Lower world detail is the largest saving.`,
+      `La scheda era occupata al ${b} % a ${f} fps: il dettaglio del mondo ridotto è il risparmio più grande.`));
+    if (!out.length) add('distance', step('distance', DIST_STEPS, -1), L(`The card was ${b}% busy at ${f} fps: detail fades in a little closer.`,
+      `La scheda era occupata al ${b} % a ${f} fps: il dettaglio compare un po' più vicino.`));
+    // Nothing left to lower on a card short of the high end: frame generation doubles what is shown
+    // (a tester's RTX 3060 made about 20 fps of its own with 2x, and it looked right).
+    const tiers = (init && init.pc && init.pc.tiers) || {};
+    if (!out.length && tiers.gpu !== 'high' && S.FrameGen === 'off' && fps >= 20) add('FrameGen', '2x', L(`Nothing more to lower and ${f} fps of the game's own: frame generation 2x shows twice as many, and from 20 fps it looks right.`,
+      `Niente più da abbassare e ${f} fps propri del gioco: la generazione di fotogrammi 2x ne mostra il doppio, e da 20 fps si vede bene.`));
+  } else if (short && busy < band.idleUnder) {
+    // The processor holds it: fewer people and cars are less of its work.
+    add('pic:crowd_density', step('pic:crowd_density', CROWD_STEPS, -1), L(`${f} fps against ${target} with the card only ${b}% busy: the processor is the limit, and fewer people are less of its work.`,
+      `${f} fps contro ${target} con la scheda occupata solo al ${b} %: il limite è il processore, e meno persone sono meno lavoro per lui.`));
+    add('pic:traffic_density', step('pic:traffic_density', CROWD_STEPS, -1), L("Fewer vehicles: the other half of the processor's work in the city.", "Meno veicoli: l'altra metà del lavoro del processore in città."));
+    // Nothing of that to change: the card's spare time goes to a sharper picture.
+    if (!out.length) add('Fsr', step('Fsr', FSR_STEPS, +1), L(`The card was only ${b}% busy: a larger render size costs no fps while the processor is the limit.`,
+      `La scheda era occupata solo al ${b} %: un'immagine più definita non costa fps finché il limite è il processore.`));
+  } else if (!short && busy < band.roomUnder) {
+    add('Fsr', step('Fsr', FSR_STEPS, +1), L(`At the cap (${f} fps) with the card ${b}% busy: there is room for a sharper picture.`,
+      `Al limite (${f} fps) con la scheda occupata al ${b} %: c'è spazio per un'immagine più definita.`));
+    // Room left and memory enough on the card (as the presets: 14 GB, or 12 in Quality): more detail.
+    const mb = init && init.pc ? Number(init.pc.cardMB) || 0 : 0;
+    if (!out.length && presetNow('Console') === 'series-s' && mb >= 11.5 * 1024) add('Console', 'series-x', L(`At the cap with the card ${b}% busy and ${Math.round(mb / 1024)} GB on it: High world detail fits.`,
+      `Al limite con la scheda occupata al ${b} % e ${Math.round(mb / 1024)} GB di memoria: il dettaglio del mondo alto ci sta.`));
+    if (!out.length) add('distance', step('distance', DIST_STEPS, +1), L(`At the cap with the card ${b}% busy: detail can reach further out.`,
+      `Al limite con la scheda occupata al ${b} %: il dettaglio può arrivare più lontano.`));
+  }
+  return out;
+}
+// A game measured on this PC (two minutes or more in play): until there is one, Home says the first
+// start may not run at its best and that the launcher works the settings out when it closes.
+let measuredOnce = false;
+try { measuredOnce = localStorage.getItem('hle-measured') === '1'; } catch (e) { measuredOnce = false; }
+function reportMeasured(r) { return !!(r && r.fpsMean != null && Number(r.playS) >= 120); }
+function markMeasured() {
+  measuredOnce = true;
+  try { localStorage.setItem('hle-measured', '1'); } catch (e) { /* this window only */ }
+}
+// A game just closed: what it measured is worked out at once, and new proposals are opened on Home.
+function afterGame() {
+  if (!last || !reportMeasured(last.report)) return;
+  const first = !measuredOnce;
+  markMeasured();
+  const list = proposals();
+  if (list.length && propSeen !== propKey()) { propOpen = true; presetSay = null; }
+  else if (first) presetSay = { level: 'ok', text: L('First game measured: the settings fit this PC, nothing to change.', 'Prima partita misurata: le impostazioni vanno bene per questo PC, niente da cambiare.') };
+}
+let propOpen = false;
+let propSeen = '';
+try { propSeen = localStorage.getItem('hle-proposals-seen') || ''; } catch (e) { propSeen = ''; }
+let propDone = null;
+try { propDone = JSON.parse(localStorage.getItem('hle-proposals-done') || 'null'); } catch (e) { propDone = null; }
+function propKey() { return last && last.log ? String(last.log) : ''; }
+function propPutAway() {
+  propSeen = propKey(); propOpen = false;
+  try { localStorage.setItem('hle-proposals-seen', propSeen); } catch (e) { /* this window only */ }
+  render();
+}
+function propApply(list) {
+  const r = last && last.report;
+  presetApply(list.map(c => ({ k: c.k, to: c.to })), () => {
+    propDone = { log: propKey(), fps: r ? r.fpsMean : null, changes: list.map(c => ({ k: c.k, from: c.from, to: c.to })) };
+    try { localStorage.setItem('hle-proposals-done', JSON.stringify(propDone)); } catch (e) { /* this window only */ }
+    propSeen = propKey();
+    try { localStorage.setItem('hle-proposals-seen', propSeen); } catch (e) { /* this window only */ }
+    presetSay = { level: 'ok', text: L('Done ✓ checked. The next game says whether it went better; Undo stays here.', 'Fatto ✓ controllato. La prossima partita dice se va meglio; "Annulla" resta qui.') };
+  });
+}
+function propUndo() {
+  if (!propDone) return;
+  const back = propDone.changes.map(c => ({ k: c.k, to: c.from }));
+  presetApply(back, () => { presetSay = { level: 'ok', text: L('Undone ✓: the settings are as before.', 'Annullato ✓: le impostazioni sono come prima.') }; });
+  propDone = null;
+  try { localStorage.removeItem('hle-proposals-done'); } catch (e) { /* this window only */ }
+}
+function propShown(c) {
+  const v = x => (has(SPEC.options, c.k) ? presetShown(c.k, x) : x);
+  return [v(c.from), v(c.to)];
+}
+
+// Home's preset block: the four presets, the proposals' pill, and their panel when open.
+function presetBlock() {
+  if (!picAsked) { picAsked = true; post('picGet'); }
+  if (!labAsked) { labAsked = true; post('labGet'); }
+  presetCheck();
+  const on = presetOn();
+  const list = proposals();
+  const fresh = list.length && propSeen !== propKey();
+  const busy = !!presetBusy;
+  const closed = !!run;
+  const pill = h('button', { class: 'proppill' + (fresh ? ' fresh' : ''), id: 'proposals', 'aria-expanded': String(propOpen),
+    title: list.length ? null : 'After a game the launcher says here what it would change', onclick: () => { propOpen = !propOpen; render(); } },
+    icon('bulb'), list.length ? (list.length === 1 ? '1 proposal' : `${list.length} proposals`) : 'No proposals');
+  const row = h('div', { class: 'profiles presets', role: 'radiogroup', 'aria-label': tr('Presets') }, PRESET_IDS.map(id => {
+    const sel = on === id;
+    const [name, sub, long] = PRESET_WORDS[id];
+    return h('button', { class: sel ? 'on' : '', id: 'preset-' + id, role: 'radio', 'aria-checked': String(sel), disabled: busy || closed,
+      title: closed ? 'Close the game first' : long, onclick: () => pickPreset(id) }, h('b', null, name), h('span', null, sub));
   }));
+  const r = last && last.report;
+  const panel = propOpen ? h('div', { class: 'proppanel' },
+    r && r.fpsMean != null ? h('div', { class: 'note' }, L(`Last game: ${Math.round(r.fpsMean)} fps in play, the card ${r.busy == null ? '?' : r.busy + '%'} busy.`,
+      `Ultima partita: ${Math.round(r.fpsMean)} fps in gioco, scheda occupata al ${r.busy == null ? '?' : r.busy + ' %'}.`)) : h('div', { class: 'note' }, 'Play a game of two minutes or more: then the launcher says what it would change.'),
+    list.map(c => { const [a, b] = propShown(c); return h('div', { class: 'proprow' }, h('div', null, h('b', null, presetName(c.k)), h('div', { class: 'mono' }, a + ' → ' + b)), h('div', { class: 'note' }, c.why)); }),
+    locks.size ? h('div', { class: 'note' }, tr('Locked, not touched') + ': ' + [...locks].map(k => tr(presetName(k))).join(', ')) : null,
+    list.length ? h('div', { style: 'display:flex;gap:8px;align-items:center' },
+      h('button', { class: 'act go', id: 'proposals-apply', disabled: busy || closed, title: closed ? 'Close the game first' : null, onclick: () => propApply(list) }, busy ? 'Applying…' : list.length === 1 ? 'Apply it' : 'Apply both'),
+      h('button', { class: 'ghost', id: 'proposals-later', disabled: busy, onclick: propPutAway }, 'Not now')) : null) : null;
+  // What was changed after a game stays said, with Undo, until the next game; that game's frame rate
+  // is then set beside the one before.
+  let sayText = presetSay && presetSay.text ? presetSay.text : '';
+  if (!sayText && propDone && propDone.log === propKey()) sayText = L('Changed after your last game: ', 'Cambiato dopo l\'ultima partita: ') + propDone.changes.map(c => tr(presetName(c.k)) + ' ' + propShown(c).join(' → ')).join(', ');
+  if (!sayText && propDone && propDone.log !== propKey() && r && r.fpsMean != null && propDone.fps != null)
+    sayText = L(`Since the last change: ${Math.round(r.fpsMean)} fps in play (before: ${Math.round(propDone.fps)}).`, `Dopo l'ultimo cambio: ${Math.round(r.fpsMean)} fps in gioco (prima: ${Math.round(propDone.fps)}).`);
+  const say = sayText ? h('div', { class: 'note', style: 'color:var(--ok);display:flex;gap:10px;align-items:center' }, sayText,
+    propDone && !busy && !run ? h('button', { class: 'more', id: 'proposals-undo', style: 'margin-left:0', onclick: propUndo }, 'Undo') : null) : null;
+  const first = measuredOnce ? null : h('div', { class: 'firstnote', id: 'first-start' }, icon('bulb'),
+    h('span', null, 'First start on this PC: the game prepares its shaders and the launcher has measured nothing yet, so it may not run at its best. When you close the game, the launcher works out the best settings from how it went.'));
+  return [h('div', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: 'lbl', style: 'flex:1' }, 'How do you want to play'), pill), row, first, panel, say];
 }
 
 // Rows that count only with another choice: HDR's with HDR on, the radar's at an ultrawide size.
+// A row's id in LEVELS, and whether it is set away from its default.
+function rowId(k) { return 'opt:' + (k.startsWith('#pic:') ? k.slice(1) : k); }
+function rowChanged(k) {
+  if (k.startsWith('#pic:')) { const v = pic && pic.values ? pic.values[k.slice(5)] : null; return !!v && v !== 'default'; }
+  if (has(SPEC.options, k)) { const o = offered(k)[0]; return !!o && S[k] !== o[0]; }
+  return false;
+}
+// A basic row, or one Show advanced shows (an advanced or automatic one set away from its default
+// shows all the same: nothing that changes the game is out of sight).
+function rowIsAdvanced(k) { const l = levelOf(rowId(k)); return l === 'a' || l === 'u'; }
 function rowShown(k) {
+  if (!cardFits(cardOf(rowId(k)))) return false;
+  if (['f', 'x'].includes(levelOf(rowId(k))) && !rowChanged(k)) return false;
   if (k === 'HdrMaxNits' || k === 'HdrPaperWhite') return S.Hdr === 'on';
   if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
   if (k === '#nvheap') return !!(nvHeap && nvHeap.nvidia);
@@ -1456,16 +1855,18 @@ function renderHome() {
   const quick = h('div', { class: 'card', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:none' },
     h('div', { class: 'cardhead', style: 'display:flex;align-items:center' }, h('h2', { class: 'disp', style: 'font-size:15px;flex:1' }, 'Quick settings'),
       h('button', { class: 'more', id: 'quick-edit', onclick: () => { quickEdit = !quickEdit; render(); } }, quickEdit ? 'Done' : 'Edit')),
-    profilesRow(),
-    pickList,
-    h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(tr(label), k))),
-    otherChoicesLine());
+    presetBlock(),
+    // With the proposals open, they take the quick settings' place.
+    propOpen ? null : pickList,
+    propOpen ? null : h('div', { class: 'summary', style: 'grid-template-columns:repeat(2,minmax(0,1fr))' }, QUICK.map(([label, k]) => homeChoice(tr(label), k))),
+    propOpen ? null : otherChoicesLine());
 
   // Left: the quick settings and the Status list (what can need you, with its action right there).
   const left = [quick, statusCard(statusRows())];
   if (factsError && facts) left.push(h('div', { class: 'note', style: 'color:var(--warn);flex:none' }, tr('Not checked again') + ': ' + factsError));
   // Right: what is new after an update, where you left off, the shaders while a start runs, the last start.
-  const right = [newsCard(), continueCard(), run ? preloadCard() : null, run ? null : lastCard()];
+  // The last game first, where it always is; what to continue under it; what is new at the foot.
+  const right = [run ? preloadCard() : lastCard(), continueCard(), newsCard()];
   return h('div', { class: 'home' }, hero,
     h('div', { class: 'mid' }, h('div', { class: 'col left' }, left),
       h('div', { class: 'col right' }, right)),
@@ -2104,6 +2505,9 @@ function renderTab(p) {
   const q = query.trim().toLowerCase();
   const groups = [], names = [], counts = [];
   const changedHere = changedOn(p);
+  // Graphics: the advanced rows with Show advanced (or found by a search).
+  const simple = p === 'graphics' && !showAdvanced && !q;
+  let hidden = 0;
   for (const [gname, keys] of t.groups) {
     const rows = [];
     let sub = null;
@@ -2112,6 +2516,7 @@ function renderTab(p) {
       // Shader preparation is a choice only when there is more than one way.
       if (k === 'WarmPreset' && Object.keys(SPEC.warmPresets).length < 2) continue;
       if (!rowShown(k)) continue;
+      if (simple && (rowIsAdvanced(k) || k === '#ffx') && !rowChanged(k)) { hidden++; continue; }
       if (q && !matches(k, q)) continue;
       if (sub) { rows.push(h('div', { class: 'sublbl' }, sub)); sub = null; }
       rows.push(row(k, false));
@@ -2122,6 +2527,15 @@ function renderTab(p) {
       names.push(gname); counts.push(n);
     }
   }
+  if (p === 'graphics') {
+    // The game's own picture settings that moved here from the Lab, in their groups.
+    const moved = labAdvancedRows(q, simple);
+    hidden += moved.hidden;
+    for (const [g, node, n] of moved.groups) { groups.push(secBox(p, g, node, n)); names.push(g); counts.push(n); }
+    if (hidden) groups.push(h('div', { class: 'note', id: 'advanced-hidden', style: 'display:flex;gap:10px;align-items:center' },
+      L(`${hidden} advanced settings hidden: the game's own values or the launcher's, fine for most.`, `${hidden} impostazioni avanzate nascoste: i valori del gioco o del launcher, vanno bene quasi sempre.`),
+      h('button', { class: 'more', id: 'show-advanced-foot', style: 'margin-left:0', onclick: () => setShowAdvanced(true) }, 'Show advanced')));
+  }
   if (p === 'system') {
     if (!q || CACHE_WORDS.includes(q)) { groups.push(secBox(p, 'Caches', cachesSection().lastChild, 0)); names.push('Caches'); counts.push(0); }
     if (!q || 'memory page file commit ram'.includes(q)) { groups.push(secBox(p, 'Memory', renderMemory(), 0)); names.push('Memory'); counts.push(0); }
@@ -2130,14 +2544,57 @@ function renderTab(p) {
   if (nav) groups.unshift(nav);
   if (!groups.length) groups.push(h('div', { class: 'note none' }, q ? 'No setting on this tab matches that.' : 'Nothing here.'));
   const scroll = h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups);
-  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !changedOn(p).length, title: 'Every choice of this tab back to its default',
-    onclick: () => ask(`Put every choice of ${t.title} back to its default?`, 'Reset', 'Not now', () => { for (const k of changedOn(p)) S[k] = offered(k)[0][0]; planWanted = true; changed(); }) },
+  // (Graphics: with the game's own settings that moved there from the Lab, with the game closed.)
+  const moved = p === 'graphics' && lab && !lab.running ? labChanged().filter(labInGraphics) : [];
+  const reset = t.reset ? h('button', { class: 'ghost small', id: 'reset-' + p, disabled: !changedOn(p).length && !moved.length, title: 'Every choice of this tab back to its default',
+    onclick: () => ask(`Put every choice of ${t.title} back to its default?`, 'Reset', 'Not now', () => { for (const k of changedOn(p)) S[k] = offered(k)[0][0]; for (const x of moved) labSet(x.key, 'default'); planWanted = true; changed(); }) },
     'Reset to defaults') : null;
   if (p === 'diagnostics') {
     // The settings on top; the start's output in a panel at the bottom, open when you want it.
     return tabFrame(p, reset, h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' }, scroll, renderOutput()), true);
   }
-  return tabFrame(p, reset, scroll, true);
+  const advSwitch = p === 'graphics' ? h('button', { class: 'ghost small' + (showAdvanced ? ' on' : ''), id: 'show-advanced', role: 'switch', 'aria-checked': String(showAdvanced),
+    title: 'Shows the settings most players never need: the game\'s own picture settings, FSR or DLSS details, screen extras',
+    onclick: () => setShowAdvanced(!showAdvanced) }, showAdvanced ? '✓ Show advanced' : 'Show advanced') : null;
+  return tabFrame(p, advSwitch ? h('div', { style: 'display:flex;gap:8px' }, advSwitch, reset) : reset, scroll, true);
+}
+
+// The Lab's game settings that moved to Graphics (LEVELS: advanced, with a group), for this PC's card:
+// each group as a section, with how many are set; while simple, only the ones set (the rest counted).
+function labAdvancedRows(q, simple) {
+  const out = { groups: [], hidden: 0 };
+  const list = (LAB || []).filter(x => levelOf('game:' + x.key) === 'a' && groupOf('game:' + x.key) && cardFits(cardOf('game:' + x.key)));
+  if (!list.length) return out;
+  if (!labAsked) { labAsked = true; post('labGet'); }
+  const by = {};
+  for (const x of list) {
+    if (q && !(x.label + ' ' + x.key + ' ' + x.about + ' ' + groupOf('game:' + x.key)).toLowerCase().includes(q)) continue;
+    if (simple && labValue(x.key) === 'default') { out.hidden++; continue; }
+    (by[groupOf('game:' + x.key)] = by[groupOf('game:' + x.key)] || []).push(x);
+  }
+  for (const g of ['Shadows', 'Lighting', 'Air and water', 'Effects', 'Textures', 'World']) {
+    if (!by[g]) continue;
+    const body = !lab ? h('div', { class: 'card' }, h('div', { class: 'note', style: 'padding:10px 14px' }, 'Reading the game’s settings file…'))
+      : lab.why ? h('div', { class: 'card' }, h('div', { class: 'note', style: 'padding:10px 14px' }, lab.why))
+        : h('div', { class: 'card' }, by[g].map(labRowNode));
+    out.groups.push([g, body, by[g].filter(x => labValue(x.key) !== 'default').length]);
+  }
+  return out;
+}
+
+// One of the game's own settings (the Lab's list): its choice, written into the game's settings file.
+function labRowNode(x) {
+  const now = labValue(x.key);
+  const ctl = h('select', { id: 'lab-' + x.key, 'aria-label': x.label, disabled: !!(lab && lab.running), onchange: e => labSet(x.key, e.target.value) },
+    ownOptions(lab, x.key, x.values, now));
+  const where = !x.live ? 'Applies from the next start.'
+    : F10_KEYS.includes(x.key) ? 'Also in the F10 menu (Shadows), at once; the last change counts.'
+      : 'Also in the classic F10 menu style; the last change counts.';
+  return h('div', { class: 'row' },
+    h('div', { class: 'what' }, h('div', { class: 'name' }, x.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null, adviceTag('game', x.key)),
+      h('div', { class: 'note' }, x.about + ' ' + where),
+      TRIED && TRIED[x.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[x.key]) : null),
+    h('div', { class: 'ctl' }, ctl));
 }
 
 // A tab's head (its name, what it is, a button, the search), what a start under way says, its body.
@@ -2156,8 +2613,11 @@ function tabFrame(p, extra, body, search) {
 
 // Each section of a tab: its icon and what is in it, in a few words.
 const SEC = {
-  Display: ['display', 'Resolution, window and HDR.'], Upscaling: ['graphics', 'AMD FSR: more fps from a smaller picture.'],
-  'Frame rate': ['gauge', 'How fast, and how smooth.'], Quality: ['tuning', "World detail, textures, brightness and the game's picture settings."],
+  Display: ['display', 'Resolution, window, HDR and the radar.'], Upscaling: ['graphics', 'FSR or DLSS details: version, sharpness, the game\'s own anti-aliasing.'],
+  Picture: ['display', 'Brightness, motion blur and the F9 counter.'], Lighting: ['tuning', 'Global illumination, light, reflections and mirrors.'],
+  'Air and water': ['loading', 'Fog, light in the fog and water.'], Effects: ['tuning', 'Particles, tessellation, decals, skin, hair and damage.'],
+  Textures: ['display', 'Texture streaming, people and vehicles.'], World: ['display', 'Trees and high-detail vehicles.'],
+  'Frame rate': ['gauge', 'How fast, and how smooth.'], Quality: ['tuning', 'What the presets set: upscaling, world detail, textures, crowd, traffic, distance.'],
   'Overlay and HUD': ['display', 'The F9 counter and the radar.'], Controls: ['game', 'Controller, mouse, driving and the PlayStation pad.'],
   Language: ['language', 'The game, the F10 menu and this window.'], Start: ['play', 'What happens when the game opens.'],
   'This PC': ['engine', 'What the launcher found.'], Performance: ['tuning', 'Settings measured for speed.'],
@@ -2225,10 +2685,12 @@ function matches(k, q) {
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
   if (k === '#dlss') text = "get nvidia's dlss nvngx_dlss download upscaling geforce rtx";
   if (k === '#shortcut') text = 'desktop shortcut lnk';
+  if (k === '#tester') text = "testers' mode tester lab tests modalita tester";
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
   if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
   if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
   if (k === '#pc') text = 'this pc card processor cores ram screen hz disk tier low mid high end';
+  if (k === '#distance') text = 'detail distance object grass lod far';
   if (k === '#nvheap') text = 'nvidia shader memory heap cache 512 device removed crash administrator geforce dxcache disk cache';
   if (k.startsWith('#pic:')) {
     const r = picRow(k.slice(5));
@@ -2283,6 +2745,15 @@ function rowWarnings(k) {
   return w.length ? h('div', { class: 'say', style: 'margin-top:5px;color:var(--warn)' }, w.join(' ')) : null;
 }
 
+// The lock beside a setting a preset sets: closed, no preset and no proposal changes it.
+function lockButton(k) {
+  if (!PRESET_KEYS.includes(k)) return null;
+  const on = locks.has(k);
+  return h('button', { class: 'lockbtn', id: 'lock-' + k.replace(/[^A-Za-z0-9]/g, '-'), 'aria-pressed': String(on),
+    'aria-label': on ? 'Locked: presets leave it as it is' : 'Unlocked: presets may change it',
+    title: on ? 'Locked: presets and proposals leave it as it is' : 'Lock it: presets and proposals leave it as it is', onclick: () => setLock(k, !on) }, icon(on ? 'lock' : 'unlock'));
+}
+
 function row(k, advanced) {
   if (k === 'WarmPreset') return warmRow(advanced);
   if (SPEC.texts.includes(k)) return textRow(k, advanced);
@@ -2299,7 +2770,7 @@ function row(k, advanced) {
     ctl = h('select', { id: 'sel-' + k, 'aria-label': nameOf(k), onchange: e => setChoice(k, e.target.value) },
       opts.map((o, i) => h('option', { value: o[0], selected: S[k] === o[0] }, labels[i])));
   }
-  return h('div', { class: 'row' }, what(k, advanced, rowWarnings(k)), h('div', { class: 'ctl' }, ctl));
+  return h('div', { class: 'row' }, what(k, advanced, rowWarnings(k)), h('div', { class: 'ctl', style: PRESET_KEYS.includes(k) ? 'display:flex;gap:8px;align-items:center' : null }, ctl, lockButton(k)));
 }
 
 function warmRow(advanced) {
@@ -2369,10 +2840,27 @@ function picFactRow(key) {
         : 'Changed in game (F10), it rebuilds shaders: a pause of a few seconds. Set here, it is ready at Start; the last change counts.'),
       pic.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: change it in the F10 menu; it shows here at once. Here it changes with the game closed.') : null,
       key === picLast && pic.said ? h('div', { class: 'say', style: 'margin-top:5px;color:' + (pic.said.level === 'bad' ? 'var(--bad)' : 'var(--ok)') }, pic.said.text) : null),
-    h('div', { class: 'ctl' }, ctl));
+    h('div', { class: 'ctl', style: 'display:flex;gap:8px;align-items:center' }, ctl, lockButton('pic:' + key)));
+}
+
+// Detail distance: the game's object and grass distances as one (the Lab has them apart).
+function distanceRow() {
+  if (!labAsked) { labAsked = true; post('labGet'); }
+  if (!lab) return h('div', { class: 'row' }, h('div', { class: 'what' }, h('div', { class: 'note' }, 'Reading the game’s settings file…')));
+  const now = presetNow('distance');
+  const vals = ['0.5', '0.75', '1', '1.5', '2'];
+  const ctl = h('select', { id: 'sel-distance', 'aria-label': tr('Detail distance'), disabled: !!lab.running,
+    onchange: e => { for (const d of DIST_KEYS) labSet(d, e.target.value); } },
+    vals.map(v => h('option', { value: v, selected: sameValue(v, now) }, v === '1' ? tr("1 (the game's own)") : v)));
+  return h('div', { class: 'row' },
+    h('div', { class: 'what' }, h('div', { class: 'name' }, 'Detail distance'),
+      h('div', { class: 'note' }, 'How far out objects and grass keep their detail, both together: 0.5 brings it in to half. Less is less work for the card and the processor (players with an RTX 3060: about 2 fps more at 0.5).'),
+      lab.running ? h('div', { class: 'note', style: 'color:var(--warn)' }, 'The game is running: it changes with the game closed.') : null),
+    h('div', { class: 'ctl', style: 'display:flex;gap:8px;align-items:center' }, ctl, lockButton('distance')));
 }
 
 function factRow(k) {
+  if (k === '#distance') return distanceRow();
   if (k.startsWith('#pic:')) return picFactRow(k.slice(5));
   if (k === '#logpack') return logPackRow();
   const say = s => (s && s.text ? h('div', { class: 'say selectable', style: 'margin-top:5px;color:' + (LEVEL[s.level] || 'var(--soft)') }, s.text) : null);
@@ -2455,6 +2943,14 @@ function factRow(k) {
       h('button', { class: 'ghost', id: 'get-dlss', disabled: busy || !!run || !facts, onclick: () => getDlss(false) },
         busy ? (d.kept ? 'Checking it…' : 'Getting it…') : d.kept ? 'Check it again' : "Get NVIDIA's DLSS"));
   }
+  if (k === '#tester') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, "Testers' mode"),
+        h('div', { class: 'note' }, 'Shows the Lab: the tests we ask testers to try, for this PC\'s card. Without it the Lab shows only while something in it is set.')),
+      h('div', { class: 'ctl' }, h('div', { class: 'seg', role: 'radiogroup', 'aria-label': tr("Testers' mode") },
+        [[true, 'On'], [false, 'Off']].map(([v, label]) => h('button', { class: testerMode === v ? 'on' : null, id: 'tester-' + (v ? 'on' : 'off'), role: 'radio', 'aria-checked': String(testerMode === v),
+          onclick: () => setTesterMode(v) }, label)))));
+  }
   if (k === '#shortcut') {
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'Desktop shortcut'),
@@ -2511,6 +3007,83 @@ function askMemory() {
   post('memory');
 }
 
+// A page file of the user's own size, on a disk they pick, with what that size means on this PC: under
+// what the game needs at its peak it is refused, near it a warning, past three times the RAM no use, a
+// disk without the room refused, a hard disk said slow.
+let pfOwn = null;          // { gb, drive } once touched
+function pageNowOn(drive) {
+  const m = mem && mem.files ? new RegExp(drive.slice(0, 1) + ':\\s+(\\d+)', 'i').exec(mem.files) : null;
+  return m ? Math.round(Number(m[1]) / 1024) : 0;
+}
+function pageDisks() {
+  return ((init && init.pc && init.pc.disks) || []).map(d => ({ drive: d.root.replace(/\\$/, '').toUpperCase(), kind: d.kind, free: d.freeGB + pageNowOn(d.root), game: d.game }))
+    .sort((a, b) => a.drive.localeCompare(b.drive));
+}
+// What the page file's warnings go by on this PC: the size it needs at the game's peak (the starts
+// made here, else an estimate from its card and RAM: launcher.ps1 Get-PageNeed), a band over it (a
+// burst of the game, 7 GB in 40 s, while it is only an estimate; less once starts measured it), three
+// times the RAM as the most Windows uses, and whether a slow disk matters (with more than 32 GB of RAM
+// the page file is seldom reached).
+function pageBands() {
+  const need = mem ? Number(mem.pageGB) || 0 : 0;
+  const ramGB = init && init.pc ? Math.round((Number(init.pc.ramMB) || 0) / 1024) : 0;
+  const measured = !!(mem && /^Measured/.test(mem.why || ''));
+  const thin = need > 0 ? need + (measured ? 2 : 7) : 0;
+  return { need, ramGB, measured, thin, rec: need > 0 ? Math.ceil((thin + 2) / 2) * 2 : 8, most: ramGB ? 3 * ramGB : 0, slowMatters: !ramGB || ramGB <= 32 };
+}
+function pageOwnNow() {
+  const disks = pageDisks();
+  if (pfOwn) return pfOwn;
+  const has = disks.find(d => pageNowOn(d.drive) > 0);
+  return { gb: pageBands().rec, drive: (has || disks.find(d => d.game) || disks[0] || { drive: 'C:' }).drive };
+}
+function pageWarnings(gb, d) {
+  const b = pageBands();
+  const need = b.need;
+  const w = [];
+  if (need > 0 && gb < need) w.push(['bad', L(`Under the ${need} GB this PC needs at the game's peak: first it slows down, then textures go missing, at the limit the game closes (0x8007000E).`,
+    `Sotto i ${need} GB che servono a questo PC al picco del gioco: prima rallenta, poi mancano texture, al limite il gioco si chiude (0x8007000E).`)]);
+  else if (need > 0 && gb < b.thin) w.push(['warn', b.measured
+    ? L(`Just over the ${need} GB the games here needed: with a browser or Discord open beside the game the margin is thin.`, `Appena sopra i ${need} GB che le partite qui hanno chiesto: con un browser o Discord aperti accanto al gioco il margine è stretto.`)
+    : L(`Just over the ${need} GB estimated for this PC, with no game measured yet: one burst of the game (7 GB) can go past it.`, `Appena sopra i ${need} GB stimati per questo PC, senza partite misurate: una sola ondata del gioco (7 GB) può superarli.`)]);
+  if (b.most && gb > b.most) w.push(['note', L(`Past three times the RAM (${b.most} GB) it is not used: disk space for nothing.`,
+    `Oltre tre volte la RAM (${b.most} GB) non viene usato: spazio su disco sprecato.`)]);
+  if (d && gb + 2 > d.free * 0.9) w.push(['bad', L(`${d.drive} has ${d.free} GB for it: not enough (the size and a tenth to spare).`, `${d.drive} ha ${d.free} GB per lui: non bastano (la misura più un decimo di margine).`)]);
+  if (d && d.kind === 'hdd') w.push([b.slowMatters ? 'warn' : 'note', b.slowMatters
+    ? L('A hard disk is slow: with this RAM the game reaches the page file, and there it stutters. An SSD is better.', 'Un disco meccanico è lento: con questa RAM il gioco arriva al file di paging, e lì scatta. Meglio un SSD.')
+    : L('A hard disk is slow, but with this much RAM the game seldom reaches the page file.', 'Un disco meccanico è lento, ma con tanta RAM il gioco arriva di rado al file di paging.')]);
+  if (!w.some(x => x[0] === 'bad' || x[0] === 'warn')) w.push(['ok', need > 0 ? L(`Fine: ${gb - need} GB over what this PC needs at the game's peak.`, `Va bene: ${gb - need} GB sopra quello che serve a questo PC al picco del gioco.`)
+    : L('Fine: this PC needs none for the game; a few GB are still good for Windows.', 'Va bene: per il gioco a questo PC non serve; qualche GB fa comunque comodo a Windows.')]);
+  return w;
+}
+function pageOwnBlock(setBusy) {
+  const disks = pageDisks();
+  if (!mem || !disks.length) return null;
+  const now = pageOwnNow();
+  const d = disks.find(x => x.drive === now.drive) || disks[0];
+  const ramGB = init && init.pc ? Math.round((Number(init.pc.ramMB) || 0) / 1024) : 32;
+  const top = Math.max(16, Math.min(128, Math.ceil((3 * ramGB) / 8) * 8));
+  const warns = pageWarnings(now.gb, d);
+  const bad = warns.some(x => x[0] === 'bad');
+  const KIND = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', '': 'disk' };
+  return h('div', { class: 'pfown', id: 'mem-own' },
+    h('div', { class: 'lbl' }, 'A size of your own'),
+    h('div', { class: 'seg', role: 'radiogroup', 'aria-label': tr('Disk') }, disks.map(x => h('button', { class: x.drive === d.drive ? 'on' : null, role: 'radio', 'aria-checked': String(x.drive === d.drive),
+      id: 'mem-disk-' + x.drive[0], onclick: () => { pfOwn = { gb: now.gb, drive: x.drive }; render(); } }, `${x.drive} ${tr(KIND[x.kind] || 'disk')} · ${x.free} GB`))),
+    h('div', { style: 'display:flex;align-items:center;gap:10px' },
+      h('input', { type: 'range', id: 'mem-own-size', min: '2', max: String(top), step: '2', value: String(Math.min(now.gb, top)), 'aria-label': tr('Page file size in GB'), style: 'flex:1;accent-color:var(--accent)',
+        oninput: e => { pfOwn = { gb: Number(e.target.value), drive: d.drive }; render(); const r = document.getElementById('mem-own-size'); if (r) r.focus(); } }),
+      h('b', { class: 'disp', style: 'font-size:20px;width:70px;text-align:right' }, now.gb + ' GB')),
+    warns.map(([level, text]) => h('div', { class: 'say', style: 'color:' + (LEVEL[level] || 'var(--mute2)') }, text)),
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'ghost', id: 'mem-own-rec', disabled: setBusy, onclick: () => { pfOwn = { gb: pageBands().rec, drive: d.drive }; render(); } }, 'Recommended'),
+      h('button', { class: 'primary', id: 'mem-own-set', disabled: setBusy || bad, title: bad ? 'Not with a size that closes the game or a disk without room' : 'Windows asks for administrator rights',
+        onclick: () => ask(L(`Set the page file on ${d.drive} to ${now.gb} GB? Windows asks for administrator rights next. Page files on other disks stay as they are.`,
+          `Impostare il file di paging su ${d.drive} a ${now.gb} GB? Poi Windows chiede i diritti di amministratore. I file di paging sugli altri dischi restano come sono.`),
+          'Set it', 'Not now', () => post(`pagefile\n${now.gb * 1024}\n${now.gb * 1024}\n${d.drive}`)) },
+        setBusy ? (memSet && memSet.checking ? 'Checking…' : 'Setting it…') : L(`Set ${now.gb} GB on ${d.drive}`, `Imposta ${now.gb} GB su ${d.drive}`))));
+}
+
 function renderMemory() {
   const m = mem;
   const fact = (k, v, color) => [h('span', { class: 'k' }, k), h('span', { class: 'v selectable', style: color ? 'color:' + color : null }, v == null || v === '' ? '-' : v)];
@@ -2526,9 +3099,10 @@ function renderMemory() {
       h('div', { class: 'note', style: 'margin-top:4px' }, m.why)) : null,
     m ? h('div', { class: 'say', id: 'mem-now', style: 'color:' + (LEVEL[m.nowLevel] || 'var(--soft)') }, m.now) : null,
     h('div', { class: 'btnrow' },
-      h('button', { class: 'primary', id: 'mem-set', disabled: !m || !m.canSet || setBusy, onclick: askPageSet }, setBusy ? 'Setting it…' : 'Set it'),
+      h('button', { class: 'primary', id: 'mem-set', disabled: !m || !m.canSet || setBusy, onclick: askPageSet }, setBusy ? (memSet.checking ? 'Checking…' : 'Setting it…') : 'Set it'),
       h('button', { class: 'ghost', id: 'mem-look', disabled: memAsked || setBusy, onclick: askMemory }, memAsked ? 'Looking…' : 'Look again')),
     memSet && memSet.text ? h('div', { class: 'say selectable', style: 'color:' + (LEVEL[memSet.level] || 'var(--soft)') }, memSet.text) : null,
+    pageOwnBlock(setBusy),
     h('div', { class: 'note' }, 'Set it runs scripts\\pagefile.ps1 -Set with these sizes: it asks first, then Windows asks for administrator rights. A larger file is '
       + 'taken at once where Windows allows it, else at the next restart. To undo it: System > About > Advanced system settings > Performance > Settings > Advanced > Virtual memory.'));
   const l = m && m.last;
@@ -2648,14 +3222,17 @@ function backupWhen(o, sv) {
 let labAsked = false;
 function labValue(k) { return (lab && lab.values && lab.values[k]) || 'default'; }
 function labChanged() { return (LAB || []).filter(s => labValue(s.key) !== 'default'); }
+// Where a game setting of the Lab's list shows now: the Lab (testers'), or Graphics (moved there).
+function labInLab(s) { const l = levelOf('game:' + s.key); return l !== 'a' && l !== 'q' && cardFits(cardOf('game:' + s.key)); }
+function labInGraphics(s) { return levelOf('game:' + s.key) === 'a' && !!groupOf('game:' + s.key) && cardFits(cardOf('game:' + s.key)); }
 function labSet(k, v) { post('labSet\n' + k + '\n' + v); }
 function labReset() {
-  const games = lab ? labChanged().length : 0;
+  const games = lab ? labChanged().filter(labInLab).length : 0;
   const n = games + engineChanged().length;
   return h('button', { class: 'ghost small', id: 'reset-lab', disabled: !n || !!run || (games && lab && lab.running), title: "Every Lab setting back to the game's own, every engine test back to the release's",
     onclick: () => ask(`Put the ${n} changed Lab settings back to their defaults?`, 'Reset', 'Not now', () => {
       if (S.LabEngine) { S.LabEngine = ''; changed(); }
-      if (lab && !lab.running) for (const s of labChanged()) labSet(s.key, 'default');
+      if (lab && !lab.running) for (const s of labChanged().filter(labInLab)) labSet(s.key, 'default');
     }) },
     'Back to the defaults');
 }
@@ -2689,7 +3266,9 @@ function engineInMore(k) {
   return has(m, k) ? m[k] : null;
 }
 function renderEngineTests(q, onlyChanged) {
-  const list = (ENGINE || []).filter(e => (!q || (e.label + ' ' + e.key + ' ' + e.about).toLowerCase().includes(q)) && (!onlyChanged || engineValue(e.key)));
+  // This card's tests; the ones fixed by us or retired only while set.
+  const list = (ENGINE || []).filter(e => (!q || (e.label + ' ' + e.key + ' ' + e.about).toLowerCase().includes(q)) && (!onlyChanged || engineValue(e.key))
+    && cardFits(cardOf('eng:' + e.key)) && (!['f', 'x'].includes(levelOf('eng:' + e.key)) || engineValue(e.key)));
   if (!list.length) return null;
   const row = e => {
     const now = engineValue(e.key);
@@ -2822,8 +3401,8 @@ function renderLab() {
   const out = [];
   const seg = (id, items, now, set) => h('div', { class: 'seg', role: 'radiogroup', id }, items.map(([v, label]) =>
     h('button', { class: now === v ? 'on' : null, id: id + '-' + (v || 'all'), role: 'radio', 'aria-checked': String(now === v), onclick: () => { set(v); render(); } }, label)));
-  const nEngine = engineChanged().length, nGame = lab ? labChanged().length : 0;
-  const groupsAll = [...new Set((LAB || []).map(s => s.group))];
+  const nEngine = engineChanged().length, nGame = lab ? labChanged().filter(labInLab).length : 0;
+  const groupsAll = [...new Set((LAB || []).filter(s => ['t', 'b'].includes(levelOf('game:' + s.key)) && cardFits(cardOf('game:' + s.key))).map(s => s.group))];
   out.push(adviceBox());
   out.push(h('div', { class: 'labbar' },
     seg('lab-part', [['engine', 'Engine tests' + (nEngine ? ` (${nEngine})` : '')], ['game', 'Game settings' + (nGame ? ` (${nGame})` : '')]], labPart, v => { labPart = v; }),
@@ -2848,25 +3427,17 @@ function renderLab() {
       h('div', { class: 'note selectable', style: 'font-family:var(--mono);font-size:11px' }, lab.file || '')));
     const groups = {};
     for (const s of LAB || []) {
+      const lv = levelOf('game:' + s.key);
+      // Moved to Graphics (advanced, or Detail distance), fixed or retired (unless set): not here.
+      if (lv === 'a' || lv === 'q' || ((lv === 'f' || lv === 'x') && labValue(s.key) === 'default')) continue;
+      if (!cardFits(cardOf('game:' + s.key))) continue;
       if (labGroup && s.group !== labGroup) continue;
       if (labOnlyChanged && labValue(s.key) === 'default') continue;
       if (q && !(s.label + ' ' + s.key + ' ' + s.about).toLowerCase().includes(q)) continue;
       (groups[s.group] = groups[s.group] || []).push(s);
     }
     for (const [g, list] of Object.entries(groups)) {
-      const rows = list.map(s => {
-        const now = labValue(s.key);
-        const ctl = h('select', { id: 'lab-' + s.key, 'aria-label': s.label, disabled: !!lab.running, onchange: e => labSet(s.key, e.target.value) },
-          ownOptions(lab, s.key, s.values, now));
-        const where = !s.live ? 'Applies from the next start.'
-          : F10_KEYS.includes(s.key) ? 'Also in the F10 menu (Shadows), at once; the last change counts.'
-            : 'Also in the classic F10 menu style; the last change counts.';
-        return h('div', { class: 'row' },
-          h('div', { class: 'what' }, h('div', { class: 'name' }, s.label, now !== 'default' ? h('span', { class: 'tag changed' }, 'Changed') : null, adviceTag('game', s.key)),
-            h('div', { class: 'note' }, s.about + ' ' + where),
-            TRIED && TRIED[s.key] ? h('div', { class: 'note' }, h('b', null, 'Tried here:'), ' ', TRIED[s.key]) : null),
-          h('div', { class: 'ctl' }, ctl));
-      });
+      const rows = list.map(labRowNode);
       out.push(secBox('lab', g, h('div', { class: 'card' }, rows), list.filter(x => labValue(x.key) !== 'default').length));
     }
     if (!Object.keys(groups).length) out.push(h('div', { class: 'note none' }, labOnlyChanged ? 'No game setting changed.' : 'No Lab setting matches that.'));
@@ -3434,6 +4005,7 @@ function onMessage(m) {
       }
       if (m.running) run = { preload: false, since: Date.now(), progress: null, cachesDone: true };
       if (m.last) last = m.last;
+      if (last && reportMeasured(last.report)) markMeasured();
       shortcutThere = m.shortcut || null;
       iconThere = m.icon || null;
       render();
@@ -3500,12 +4072,14 @@ function onMessage(m) {
       mem = m.memory || null;
       memError = '';
       memAsked = false;
+      if (memSet && memSet.checking) memSet = { busy: false, text: memSet.text, level: mem && mem.short ? 'warn' : memSet.level };
       render();
       shoot();
       break;
     case 'memoryFailed':
       memError = m.text || 'launcher.ps1 -Memory failed.';
       memAsked = false;
+      if (memSet && memSet.checking) memSet = { busy: false, text: memSet.text, level: 'warn' };
       render();
       shoot();
       break;
@@ -3515,7 +4089,8 @@ function onMessage(m) {
       break;
     case 'pagefileDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
-      memSet = { busy: false, text: lines.length ? lines.slice(-3).join(' ') : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'warn' };
+      // Still busy until the page files are read again: the button stays off until that says how it went.
+      memSet = { busy: true, checking: true, text: lines.length ? lines.slice(-3).join(' ') : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'warn' };
       askMemory();
       render();
       break;
@@ -3720,6 +4295,8 @@ function onMessage(m) {
       if (picAsked) post('picGet');
       stopArmed = false;
       last = { log: m.log, tail: m.tail || [], code: m.code, seconds: m.seconds, preload: !!m.preload, report: m.report || null, stoppedIn: m.stoppedIn || null };
+      // The launcher works out the best settings from the game just closed.
+      if (!m.preload) afterGame();
       // Home's What's new goes once a game was played with this version.
       if (!m.preload && !m.stoppedIn) newsSeenNow();
       out.idle = false;
