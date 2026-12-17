@@ -199,6 +199,16 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .firstnote{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:10px;background:rgba(255,180,88,.10);border:1px solid #6A4A22;font-size:12px;line-height:16px;color:var(--soft)}
 .firstnote svg{width:15px;height:15px;stroke:var(--warn);flex:none;margin-top:1px}
 .pfown{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--well);border:1px solid var(--wellline)}
+/* Its disks as small pills that wrap: as many as the PC has, one line each, how full under it. */
+.pfdisks{display:flex;flex-wrap:wrap;gap:6px}
+.pfdisk{position:relative;display:flex;align-items:baseline;gap:6px;height:30px;padding:0 10px 2px;border-radius:8px;background:var(--card);border:1px solid var(--cardline);color:var(--soft);font-size:12px;white-space:nowrap;overflow:hidden}
+.pfdisk:hover{border-color:#6E5B78;color:var(--text)}
+.pfdisk.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;color:var(--text)}
+.pfdisk b{font-size:13px;align-self:center}
+.pfdisk>span{align-self:center}
+.pfdisk .fill{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--wellline)}
+.pfdisk .fill i{display:block;height:100%;background:var(--mute2)}
+.pfdisk .tag2{font-size:10.5px;color:var(--mute2);padding:1px 5px;border-radius:5px;background:var(--well)}
 .lockbtn{width:30px;height:28px;flex:none;border-radius:8px;border:1px solid var(--wellline);background:transparent;display:inline-flex;align-items:center;justify-content:center}
 .lockbtn svg{width:14px;height:14px;stroke:var(--mute)}
 .lockbtn[aria-pressed="true"]{border-color:var(--warn);background:rgba(255,180,88,.14)}
@@ -3169,7 +3179,7 @@ function pageNowOn(drive) {
   return m ? Math.round(Number(m[1]) / 1024) : 0;
 }
 function pageDisks() {
-  return ((init && init.pc && init.pc.disks) || []).map(d => ({ drive: d.root.replace(/\\$/, '').toUpperCase(), kind: d.kind, free: d.freeGB + pageNowOn(d.root), game: d.game }))
+  return ((init && init.pc && init.pc.disks) || []).map(d => ({ drive: d.root.replace(/\\$/, '').toUpperCase(), kind: d.kind, free: d.freeGB + pageNowOn(d.root), size: Number(d.totalGB) || 0, game: d.game }))
     .sort((a, b) => a.drive.localeCompare(b.drive));
 }
 // What the page file's warnings go by on this PC: the size it needs at the game's peak (the starts
@@ -3209,6 +3219,34 @@ function pageWarnings(gb, d) {
     : L('Fine: this PC needs none for the game; a few GB are still good for Windows.', 'Va bene: per il gioco a questo PC non serve; qualche GB fa comunque comodo a Windows.')]);
   return w;
 }
+// Under the slider, the same span (2 GB to `top`) in colours: red under what this PC needs at the
+// game's peak, amber while the margin is thin, green fine, grey past three times the RAM (no use); its
+// numbers under it, the recommended size marked.
+function pageScale(top, d) {
+  const b = pageBands();
+  const at = gb => Math.max(0, Math.min(100, (gb - 2) * 100 / (top - 2)));
+  const need = b.need > 0 ? at(b.need) : 0, thin = b.need > 0 ? at(b.thin) : 0, most = b.most ? at(b.most) : 100;
+  const bar = `linear-gradient(90deg,var(--bad) 0%,var(--bad) ${need}%,var(--warn) ${need}%,var(--warn) ${thin}%,var(--ok) ${thin}%,var(--ok) ${most}%,#6E5C7A ${most}%,#6E5C7A 100%)`;
+  // The disk picked: past the size it has room for (a tenth to spare, as pageWarnings), red stripes over the colours.
+  const room = d ? Math.floor((d.free * 0.9 - 2) / 2) * 2 : top;
+  const full = room < top ? at(Math.max(2, room)) : 100;
+  const marks = [[2, '2'], ...(b.need > 0 ? [[b.need, L(`${b.need} needed`, `${b.need} minimo`)]] : []), [b.rec, L(`${b.rec} recommended`, `${b.rec} consigliato`)],
+    ...(b.most && b.most < top ? [[b.most, L(`${b.most} no use past`, `${b.most} inutile oltre`)]] : []), [top, String(top)]];
+  // The recommended one always; another only where it has room beside it and beside the recommended.
+  const shown = [];
+  for (const m of marks) {
+    const room = x => Math.abs(at(m[0]) - at(x)) >= 14;
+    if (m[0] === b.rec || (room(b.rec) && (!shown.length || room(shown[shown.length - 1][0])))) shown.push(m);
+  }
+  return h('div', { id: 'mem-own-scale', style: 'margin-right:80px;display:flex;flex-direction:column;gap:3px', 'aria-hidden': 'true' },
+    h('div', { style: 'position:relative' },
+      h('div', { style: 'position:relative;height:8px;border-radius:99px;overflow:hidden;background:' + bar },
+      full < 100 ? h('i', { title: L(`More than ${d.drive} has room for`, `Più di quanto ci sta su ${d.drive}`),
+        style: `position:absolute;top:0;bottom:0;right:0;left:${full}%;background:repeating-linear-gradient(135deg,var(--bad) 0 4px,#3A1A22 4px 8px)` }) : null),
+      h('i', { style: `position:absolute;top:-3px;bottom:-3px;width:2px;border-radius:1px;background:var(--text);left:calc(${at(b.rec)}% - 1px)` })),
+    h('div', { style: 'position:relative;height:14px;font-size:11px;color:var(--mute2)' }, shown.map(([gb, t], i) =>
+      h('span', { style: `position:absolute;white-space:nowrap;left:${at(gb)}%;transform:translateX(${i === 0 ? '0' : i === shown.length - 1 ? '-100%' : '-50%'})` + (gb === b.rec ? ';color:var(--text)' : '') }, t))));
+}
 function pageOwnBlock(setBusy) {
   const disks = pageDisks();
   if (!mem || !disks.length) return null;
@@ -3219,14 +3257,27 @@ function pageOwnBlock(setBusy) {
   const warns = pageWarnings(now.gb, d);
   const bad = warns.some(x => x[0] === 'bad');
   const KIND = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', '': 'disk' };
+  const KIND_SHORT = { nvme: 'NVMe', ssd: 'SSD', hdd: 'HDD', '': 'disk' };
   return h('div', { class: 'pfown', id: 'mem-own' },
     h('div', { class: 'lbl' }, 'A size of your own'),
-    h('div', { class: 'seg', role: 'radiogroup', 'aria-label': tr('Disk') }, disks.map(x => h('button', { class: x.drive === d.drive ? 'on' : null, role: 'radio', 'aria-checked': String(x.drive === d.drive),
-      id: 'mem-disk-' + x.drive[0], onclick: () => { pfOwn = { gb: now.gb, drive: x.drive }; render(); } }, `${x.drive} ${tr(KIND[x.kind] || 'disk')} · ${x.free} GB`))),
+    h('div', { class: 'pfdisks', role: 'radiogroup', 'aria-label': tr('Disk') }, disks.map(x => {
+      const pageHere = pageNowOn(x.drive);
+      const used = x.size > 0 ? Math.max(0, Math.min(100, 100 - x.free * 100 / x.size)) : -1;
+      const slow = x.kind === 'hdd' && pageBands().slowMatters;
+      return h('button', { class: 'pfdisk' + (x.drive === d.drive ? ' on' : ''), role: 'radio', 'aria-checked': String(x.drive === d.drive), id: 'mem-disk-' + x.drive[0],
+        title: `${x.drive} ${tr(KIND[x.kind] || 'disk')}: ` + L(`${x.free} GB for it`, `${x.free} GB disponibili`) + (used >= 0 ? ' · ' + L(`${Math.round(used)}% full`, `pieno al ${Math.round(used)} %`) : ''),
+        onclick: () => { pfOwn = { gb: now.gb, drive: x.drive }; render(); } },
+        h('b', null, x.drive), h('span', null, tr(KIND_SHORT[x.kind] || 'disk')), h('span', { style: 'color:var(--mute2)' }, x.free + ' GB'),
+        x.game ? h('span', { class: 'tag2' }, L('game', 'gioco')) : null,
+        pageHere ? h('span', { class: 'tag2' }, L(`paging ${pageHere} GB`, `paging ${pageHere} GB`)) : null,
+        slow ? h('span', { class: 'tag2', style: 'color:var(--warn)' }, L('slow', 'lento')) : null,
+        used >= 0 ? h('span', { class: 'fill' }, h('i', { style: 'width:' + used + '%' })) : null);
+    })),
     h('div', { style: 'display:flex;align-items:center;gap:10px' },
       h('input', { type: 'range', id: 'mem-own-size', min: '2', max: String(top), step: '2', value: String(Math.min(now.gb, top)), 'aria-label': tr('Page file size in GB'), style: 'flex:1;accent-color:var(--accent)',
         oninput: e => { pfOwn = { gb: Number(e.target.value), drive: d.drive }; render(); const r = document.getElementById('mem-own-size'); if (r) r.focus(); } }),
       h('b', { class: 'disp', style: 'font-size:20px;width:70px;text-align:right' }, now.gb + ' GB')),
+    pageScale(top, d),
     warns.map(([level, text]) => h('div', { class: 'say', style: 'color:' + (LEVEL[level] || 'var(--mute2)') }, text)),
     h('div', { class: 'btnrow' },
       h('button', { class: 'ghost', id: 'mem-own-rec', disabled: setBusy, onclick: () => { pfOwn = { gb: pageBands().rec, drive: d.drive }; render(); } }, 'Recommended'),
