@@ -7,6 +7,10 @@
 //! asks it: the reading with no window and no question, the writing through Windows' own
 //! administrator question (the `runas` verb), answered by the user. Nothing is asked of a PC whose
 //! first card is not NVIDIA's.
+//!
+//! The same click gives hle.exe's profile a shader disk cache of its own (`%LOCALAPPDATA%\hle\nv-dxcache`,
+//! [`CACHE_MB`] at most), so other programs' shaders do not push the game's out of the driver's shared
+//! one. `HLE_NV_DXCACHE=0` (More, or Windows) leaves the cache as the driver has it.
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +20,65 @@ pub(crate) const NVIDIA: u32 = 0x10de;
 pub(crate) const ENOUGH_MB: u32 = 1024;
 /// Exit code of [`change`] when the administrator question was answered No.
 const ERROR_CANCELLED: u32 = 1223;
+/// The cap of hle.exe's own shader disk cache, MiB: the game's tens of thousands of pipelines fit,
+/// and the driver drops nothing of them. A cap, not space taken.
+pub(crate) const CACHE_MB: u32 = 16384;
+
+/// The folder of hle.exe's own shader disk cache, under `local` (`%LOCALAPPDATA%`): kept across the
+/// launcher's updates, outside every copy of the repository.
+pub(crate) fn cache_dir(local: &Path) -> PathBuf {
+    local.join("hle").join("nv-dxcache")
+}
+
+/// Whether Set it gives hle.exe its own shader disk cache: yes, unless `HLE_NV_DXCACHE` is `0`
+/// (`more`, the Extra settings, before `env`, the variable set in Windows).
+pub(crate) fn cache_on(more: &str, env: Option<&str>) -> bool {
+    let named = more
+        .split(';')
+        .filter_map(|p| p.split_once('='))
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("HLE_NV_DXCACHE"))
+        .map(|(_, v)| v.trim())
+        .next_back()
+        .or(env.map(str::trim));
+    !matches!(named.map(str::to_ascii_lowercase).as_deref(), Some("0" | "off" | "false" | "no"))
+}
+
+/// What `hle.exe nv-profile` is given to set the heap of `mb` and, with `cache`, that folder and
+/// [`CACHE_MB`] as its own shader disk cache.
+pub(crate) fn set_args(mb: u32, cache: Option<&Path>) -> String {
+    match cache {
+        Some(dir) => format!("--mb {mb} --dxcache-dir \"{}\" --dxcache-mb {CACHE_MB}", dir.display()),
+        None => format!("--mb {mb}"),
+    }
+}
+
+/// What the driver has for hle.exe: the shader heap (`None`: its own 512 MiB), the shader disk
+/// cache's folder (`None`: the shared one) and cap (`None`: the global one), MiB.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub(crate) mb: Option<u32>,
+    pub(crate) cache_dir: Option<String>,
+    pub(crate) cache_mb: Option<u32>,
+}
+
+/// The shader disk cache on `hle.exe nv-profile`'s line for hle.exe: its folder and its cap.
+pub(crate) fn read_cache(out: &str) -> (Option<String>, Option<u32>) {
+    let Some(line) = out.lines().find(|l| l.trim_start().to_ascii_lowercase().starts_with("hle.exe:")) else {
+        return (None, None);
+    };
+    let dir = line
+        .split_once("dxcache dir \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(dir, _)| dir.to_owned());
+    let cap = line.split_once("dxcache cap ").and_then(|(_, rest)| {
+        if rest.starts_with("unlimited") {
+            Some(u32::MAX)
+        } else {
+            rest.split_whitespace().next()?.parse().ok()
+        }
+    });
+    (dir, cap)
+}
 
 /// The size to set on a card with `card_mb` MiB of its own: 1024 up to 8 GB cards, 2048 above
 /// (`docs/troubleshooting-and-crashes.md`, 2A); 2048 when the card's memory is not known.
@@ -40,9 +103,10 @@ pub(crate) fn read_status(out: &str) -> Option<Option<u32>> {
     rest.split_whitespace().next()?.parse().ok().map(Some)
 }
 
-/// The shader heap the driver has for hle.exe now, MiB (`None`: its own 512), or why it is not known.
+/// The shader heap and shader disk cache the driver has for hle.exe now ([`Read`]), or why they are
+/// not known.
 #[cfg(windows)]
-pub(crate) fn status(exe: &Path) -> Result<Option<u32>, String> {
+pub(crate) fn status(exe: &Path) -> Result<Read, String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -54,7 +118,8 @@ pub(crate) fn status(exe: &Path) -> Result<Option<u32>, String> {
         .map_err(|e| format!("hle.exe did not start: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     if let Some(mb) = read_status(&text) {
-        return Ok(mb);
+        let (cache_dir, cache_mb) = read_cache(&text);
+        return Ok(Read { mb, cache_dir, cache_mb });
     }
     let said = String::from_utf8_lossy(&out.stderr);
     let said = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it said nothing");
@@ -150,6 +215,40 @@ mod tests {
         assert_eq!(read_status(""), None);
         assert_eq!(read_status("Error: nvapi64.dll is not on this PC: no NVIDIA driver, nothing to do"), None);
         assert_eq!(read_status("hle.exe: profile \"x\", shader heap many MiB"), None);
+    }
+
+    #[test]
+    fn the_engine_s_cache_words_are_read() {
+        let ours = "hle.exe: profile \"Hle (shader heap)\", shader heap 2048 MiB (0x80000000), dxcache dir \"D:\\Users\\me\\AppData\\Local\\hle\\nv-dxcache\", dxcache cap 16384 MiB\r\nglobal: dxcache cap not set (the driver's default)\r\n";
+        assert_eq!(read_status(ours), Some(Some(2048)));
+        assert_eq!(read_cache(ours), (Some(r"D:\Users\me\AppData\Local\hle\nv-dxcache".to_owned()), Some(16384)));
+        let shared = "hle.exe: in no profile, shader heap not set (the driver's 512 MiB), dxcache dir not set (the driver's shared folder), dxcache cap not set (the global one)\n";
+        assert_eq!(read_status(shared), Some(None));
+        assert_eq!(read_cache(shared), (None, None));
+        let unlimited = "hle.exe: profile \"x\", shader heap 1024 MiB (0x40000000), dxcache dir \"D:\\c\", dxcache cap unlimited\n";
+        assert_eq!(read_cache(unlimited), (Some(r"D:\c".to_owned()), Some(u32::MAX)));
+        // An engine from before: the heap as ever, no cache words.
+        let old = "hle.exe: profile \"Hle (shader heap)\", shader heap 2048 MiB (0x80000000)\n";
+        assert_eq!(read_status(old), Some(Some(2048)));
+        assert_eq!(read_cache(old), (None, None));
+    }
+
+    #[test]
+    fn set_it_names_the_cache_unless_turned_off() {
+        let local = Path::new(r"D:\Users\Some One\AppData\Local");
+        let dir = cache_dir(local);
+        assert_eq!(dir, Path::new(r"D:\Users\Some One\AppData\Local\hle\nv-dxcache"));
+        assert_eq!(
+            set_args(2048, Some(&dir)),
+            r#"--mb 2048 --dxcache-dir "D:\Users\Some One\AppData\Local\hle\nv-dxcache" --dxcache-mb 16384"#
+        );
+        assert_eq!(set_args(1024, None), "--mb 1024");
+        assert!(cache_on("", None));
+        assert!(cache_on("HLE_X=1", Some("1")));
+        assert!(!cache_on("", Some("0")));
+        assert!(!cache_on("HLE_NV_DXCACHE=off;HLE_X=1", None));
+        assert!(cache_on("HLE_NV_DXCACHE=1", Some("0")), "More wins over Windows");
+        assert!(!cache_on("hle_nv_dxcache = 0", Some("1")));
     }
 
     #[test]

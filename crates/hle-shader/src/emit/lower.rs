@@ -77,6 +77,10 @@ pub(crate) struct Lowered {
     // NVIDIA-ONLY BEGIN
     /// See [`super::HostShader::direct_constants`].
     pub direct_constants: Vec<super::DirectConstant>,
+    /// For tests: each user-data `cbufferLoadLegacy` of the lowered IR, before clean-up, as
+    /// (constant row, the value added to it if any; see `bitcode::Module::cbuffer_rows`).
+    #[cfg(test)]
+    pub(super) user_rows: Vec<(i64, Option<V>)>,
     // NVIDIA-ONLY END
     /// See [`super::HostShader::lds_meetings`].
     pub lds_meetings: [u32; 2],
@@ -1039,6 +1043,12 @@ struct Lower<'a> {
     /// The queries of the sites with a candidate body, by site ordinal
     /// ([`rayquery::OpenQuery`]).
     ray_queries: HashMap<u32, rayquery::OpenQuery>,
+    // NVIDIA-ONLY BEGIN
+    /// The [`super::shader::USER_ZERO`] dword once loaded, and whether it is being loaded
+    /// ([`Self::user_at`]).
+    user_zero: Option<V>,
+    user_zero_loading: bool,
+    // NVIDIA-ONLY END
 }
 
 /// Whether MODE.IEEE is known at compilation, defined by the running program,
@@ -2877,6 +2887,15 @@ thread_local! {
     pub(super) static TEST_DIRECT_CONSTANTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_SHORT_FORMS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_MESH_GROUP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether user-data rows add the host's zero ([`user_zero_wanted`]), whatever the host
+    /// and the stage.
+    pub(super) static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`rounded_points_wanted`], whatever the host.
+    pub(super) static TEST_ROUNDED_POINTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`lane_fixes`], whatever the host.
+    pub(super) static TEST_LANE_FIXES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`f16_rne`], whatever the host.
+    pub(super) static TEST_F16_RNE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// [`host_nvidia`], for the forms only that host takes.
@@ -2903,6 +2922,23 @@ fn f16_short() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     nvidia_forms() && unless_zero(&ON, "HLE_F16_SHORT")
 }
+
+/// Whether f16 narrowings to nearest even take the form without a bit path
+/// ([`Lower::f16_bits_rne`]): on an NVIDIA host, unless `HLE_F16_RNE=0`. Bit for bit the same
+/// result as the long form.
+fn f16_rne() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_F16_RNE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_F16_RNE")
+}
+
+/// [`Lower::f16_bits_rne`]: `n * STEP + bits(s)` is `bits(s) - n * 2^23 + n * 2^10`.
+const F16_RNE_STEP: u32 = 1024u32.wrapping_sub(1 << 23);
+/// [`Lower::f16_bits_rne`]: `bits(C) - (n - 113) * 2^10 - n * (2^23 - 2^10)`.
+const F16_RNE_K: u32 = (13 << 23) + (113 << 10);
 
 /// Whether bit fields are taken by DXIL's own `Ubfe`/`Ibfe` ([`Lower::bfe_native`]), and the
 /// number of a page without a copy is placed only where one is missing: on an NVIDIA host,
@@ -2995,6 +3031,48 @@ fn mesh_group_of(parts: &Parts) -> Option<MeshGroup> {
         return None;
     }
     Some(MeshGroup { n, passes: ms.threads / n })
+}
+
+/// Whether a program of `stage` adds the host's zero to its user-data rows: on an NVIDIA host,
+/// in the stages of a graphics pipeline (`super::shader::USER_ZERO` says why), unless
+/// `HLE_USER_ZERO=0`; compute programs and other hosts read their rows as before.
+fn user_zero_wanted(stage: HwStage) -> bool {
+    #[cfg(test)]
+    if let Some(wanted) = TEST_USER_ZERO.get() {
+        return wanted;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    user_zero_for(nvidia_forms() && unless_zero(&ON, "HLE_USER_ZERO"), stage)
+}
+
+/// Whether the point samples of the programs `by_hash::ROUNDED_POINT_SAMPLES` names move toward
+/// the texel the console rounds to (`point_rounds`): on an NVIDIA host (the list itself is taken
+/// on that host alone, `by_hash::lowering_of`), unless `HLE_ROUNDED_POINTS=0`.
+fn rounded_points_wanted() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_ROUNDED_POINTS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_ROUNDED_POINTS")
+}
+
+/// Two lane fixes (community work): `v_permlane16` / `v_permlanex16` ask for the console's
+/// wave size and lane order as the other cross-lane instructions do, and a lane-pair form
+/// refused for a descriptor read only as data (`ONLY_DATA`) reaches the retry with measured
+/// descriptors (`super::emit_forms`). On an NVIDIA host, unless `HLE_LANE_FIXES=0`.
+pub(super) fn lane_fixes() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LANE_FIXES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_LANE_FIXES")
+}
+
+/// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`, the switch on) or not.
+fn user_zero_for(nvidia: bool, stage: HwStage) -> bool {
+    nvidia && stage != HwStage::Cs
 }
 
 // NVIDIA-ONLY END
@@ -3658,6 +3736,10 @@ impl<'a> Lower<'a> {
                 implicit_derivatives(n)
                     || n.starts_with("ds_swizzle")
                     || n.contains("permute")
+                    // NVIDIA-ONLY BEGIN
+                    // (`v_permlane16` / `v_permlanex16` read other lanes of their 32-lane half)
+                    || lane_fixes() && n.starts_with("v_permlane")
+                    // NVIDIA-ONLY END
                     || n.starts_with("v_mbcnt")
                     || matches!(n, "v_readlane_b32" | "v_writelane_b32")
                     || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
@@ -4006,6 +4088,10 @@ impl<'a> Lower<'a> {
             float_mode: FloatMode::INITIAL,
             ieee,
             ray_queries: HashMap::new(),
+            // NVIDIA-ONLY BEGIN
+            user_zero: None,
+            user_zero_loading: false,
+            // NVIDIA-ONLY END
         }
     }
 
@@ -4854,6 +4940,10 @@ impl<'a> Lower<'a> {
         let typed_buffer_accesses = self.s.m.typed_buffer_accesses()
             .map(|(name, props, mask)| (name.to_owned(), props, mask))
             .collect();
+        // NVIDIA-ONLY BEGIN
+        #[cfg(test)]
+        let user_rows = self.user_data.map_or_else(Vec::new, |h| self.s.m.cbuffer_rows(h));
+        // NVIDIA-ONLY END
         let dxil = {
             let _zone = hle_tracy::zone!("shader: write DXIL");
             self.s.finish()
@@ -4861,6 +4951,10 @@ impl<'a> Lower<'a> {
         Ok(Lowered {
             #[cfg(all(test, windows))]
             typed_buffer_accesses,
+            // NVIDIA-ONLY BEGIN
+            #[cfg(test)]
+            user_rows,
+            // NVIDIA-ONLY END
             wave_size,
             cmp_samplers,
             root_cbvs,
@@ -5310,6 +5404,24 @@ impl<'a> Lower<'a> {
         };
         let entry = self.s.entry;
         let row = self.s.m.i32(index / 4);
+        // NVIDIA-ONLY BEGIN
+        // The row plus a dword the host sets to 0 (`USER_ZERO`, which says why).
+        let row = if self.user_zero_loading || !user_zero_wanted(self.x.native.stage) {
+            row
+        } else {
+            let zero = match self.user_zero {
+                Some(z) => z,
+                None => {
+                    self.user_zero_loading = true;
+                    let z = self.host_word(RootType::Other(super::shader::USER_ZERO), 0, 0);
+                    self.user_zero_loading = false;
+                    self.user_zero = Some(z);
+                    z
+                }
+            };
+            self.s.m.bin(entry, Bin::Add, row, zero)
+        };
+        // NVIDIA-ONLY END
         let r = self.s.op(
             entry,
             "cbufferLoadLegacy.i32",
@@ -6254,6 +6366,9 @@ impl<'a> Lower<'a> {
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         // NVIDIA-ONLY BEGIN
+        if !rtz && f16_rne() {
+            return self.f16_bits_rne(f);
+        }
         if f16_short() {
             return self.f16_bits_short(f, rtz);
         }
@@ -6330,6 +6445,63 @@ impl<'a> Lower<'a> {
     }
 
     // NVIDIA-ONLY BEGIN
+    /// [`Self::f16_bits`] to nearest even with no conversion instruction, in 17 DXIL operations
+    /// (community work). `s = |f| + C` with `C = 2^(max(e, -14) + 13)` stays in C's binade, where
+    /// one f32 ULP is one f16 ULP at f's exponent (2^-24 in the f16 denormal range) and C is an
+    /// even multiple of it, so the `fadd` rounds |f| to the f16 grid, ties to even. Inside one
+    /// binade the bits are affine in the value, and so are the f16 bits: with `n` the biased
+    /// exponent, at least 113, `half = bits(s) - bits(C) + (n - 113) * 2^10`. f16 denormals
+    /// (`n = 113`) are `bits(s) - bits(C)`; the carry out of the binade is the next exponent,
+    /// and |f| clamped to 65520 carries to infinity (the clamp also takes infinity and NaN
+    /// there). An f32 denormal that the `fadd` flushes reads as zero, which is its f16 result
+    /// too. It needs only a correctly rounded `fadd`. The same bits as the long form
+    /// ([`f16_bits_rne_model`], held to [`f16_bits_model`]); on an NVIDIA host, unless
+    /// `HLE_F16_RNE=0`.
+    fn f16_bits_rne(&mut self, f: V) -> V {
+        let c = self.cur;
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let i32t = self.s.t.i32;
+        let x = self.as_int(f);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let top = k(self, 0x477F_F000);
+        let ac = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[a, top]); // UMin
+        let k23 = k(self, 23);
+        let n = self.s.m.bin(c, Bin::LShr, ac, k23);
+        let lo = k(self, 113);
+        let n = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[n, lo]); // UMax
+        let cb = self.s.m.bin(c, Bin::Shl, n, k23);
+        let k13 = k(self, 13 << 23);
+        let cb = self.s.m.bin(c, Bin::Add, cb, k13);
+        let (af, cf) = (self.as_float(ac), self.as_float(cb));
+        // This add must stay a plain, flagless fadd: fast-math flags or a (a + C) - C fold
+        // would break the exact rounding below.
+        let s = self.s.m.bin(c, Bin::Add, af, cf);
+        let s = self.as_int(s);
+        let step = k(self, F16_RNE_STEP);
+        let h = self.s.m.bin(c, Bin::Mul, n, step);
+        let h = self.s.m.bin(c, Bin::Add, h, s);
+        // A NaN keeps the top of its payload, quieted: ((a >> 13) | 0x200) - 0x38000 is
+        // 0x7E00 | a[22:13]. Both arms carry +K, taken off with the sign below.
+        let infinity = k(self, 0x7F80_0000);
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let k13 = k(self, 13);
+        let p = self.s.m.bin(c, Bin::LShr, a, k13);
+        let quiet = k(self, 0x200);
+        let p = self.s.m.bin(c, Bin::Or, p, quiet);
+        let nk = k(self, F16_RNE_K.wrapping_sub(0x38000));
+        let nan = self.s.m.bin(c, Bin::Add, p, nk);
+        let h = self.s.m.select(c, is_nan, nan, h);
+        // The half is below 0x8000, so its sign is added.
+        let k16 = k(self, 16);
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let sm = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, sm);
+        let mk = k(self, F16_RNE_K.wrapping_neg());
+        let sign = self.s.m.bin(c, Bin::Add, sign, mk);
+        self.s.m.bin(c, Bin::Add, h, sign)
+    }
+
     /// [`Self::f16_bits`] in about 22 operations, bit for bit the same for every f32 and both
     /// roundings ([`f16_bits_model`], tested against the integer-shift form for all 2^32 inputs).
     /// Normal halves round on the bits (the exponent rebased, the dropped 13 bits rounded
@@ -15256,6 +15428,78 @@ impl<'a> Lower<'a> {
                     }
                 }
             }
+            // NVIDIA-ONLY BEGIN
+            // A point sampler of the console with its truncation bit clear (word 0, bit 27) rounds
+            // the scaled coordinate to nearest-even on a grid of a texel, then drops the fraction;
+            // the host's (D3D's) truncates. PC RDNA2 point samples read back a grid of 1/256 of a
+            // texel, D3D's 8 subtexel bits. On NVIDIA, u = n * (1 / w) a few ULPs above an edge
+            // reads the texel before it, where the console rounds to the one after.
+            //
+            // For the programs `by_hash::ROUNDED_POINT_SAMPLES` names, on an NVIDIA host (each
+            // entry says which of its samples read at edges and what the texel before breaks), the
+            // coordinates move up by 1/512 of a texel of the level the host reads, half that grid
+            // step. That moves only coordinates within 1/512 of a texel below an edge, which a
+            // rounding grid of 1/256 or coarser sends to the texel after it; a coordinate further
+            // below reads what it read before. Unnormalised coordinates, implicit levels, gathers,
+            // and samplers from the heap or chosen by control flow are left alone. (Community
+            // finding.)
+            if op == 62
+                && super::by_hash::current_lowering().rounded_points
+                && rounded_points_wanted()
+                && !*unorm
+                && kind != 5
+                && shs.len() == 1
+                && let Source::Constant(w) = ss
+                && let [w0, w1, w2, w3, ..] = w[..]
+                && point_rounds(w0, w2)
+            {
+                let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+                let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+                let zero = self.s.m.i32(0);
+                let sampler = super::StaticSampler::from_words([w0, w1, w2, w3]);
+                // The level the host's sampler reads: the named one (0 for `_lz`) plus the
+                // sampler's bias, within the sampler's levels, rounded half up (D3D's point mip
+                // filter), within the view's. It is level 0, with nothing to compute, when the
+                // sampler's levels are 0 to 0 (as without a mip filter) or for `_lz` with no
+                // bias up and no least level above 0.
+                let named_level = name == "image_sample_l";
+                let mip = if sampler.max_lod == 0.0 && sampler.min_lod == 0.0
+                    || !named_level && sampler.mip_lod_bias <= 0.0 && sampler.min_lod == 0.0
+                {
+                    zero
+                } else {
+                    let bias = self.s.m.f32(sampler.mip_lod_bias.to_bits());
+                    let biased = if named_level {
+                        let lod = addr_packed(self, coord_base, coords)?;
+                        let lod = to_float(self, lod);
+                        self.s.m.bin(c, Bin::Add, lod, bias)
+                    } else {
+                        bias
+                    };
+                    let hi = self.s.m.f32(sampler.max_lod.to_bits());
+                    let lo = self.s.m.f32(sampler.min_lod.to_bits());
+                    let lod = self.binary(36, biased, hi); // min
+                    let lod = self.binary(35, lod, lo); // max
+                    let half = self.s.m.f32(0.5f32.to_bits());
+                    let lod = self.s.m.bin(c, Bin::Add, lod, half);
+                    // The sampler's bounds are nonnegative, so conversion floors the level.
+                    let mip = self.s.m.cast(c, Cast::FpToUi, lod, i32t);
+                    let base = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero]);
+                    let levels = self.s.m.extract(c, base, 3);
+                    let one = self.s.m.i32(1);
+                    let last = self.s.m.bin(c, Bin::Sub, levels, one);
+                    self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[mip, last]) // UMin
+                };
+                let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
+                let step = self.s.m.f32((1.0f32 / 512.0).to_bits());
+                for (k, slot) in cs.iter_mut().enumerate().take(spatial) {
+                    let n = self.s.m.extract(c, d, k as u32);
+                    let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
+                    let by = self.s.m.bin(c, Bin::SDiv, step, n);
+                    *slot = self.s.m.bin(c, Bin::Add, *slot, by);
+                }
+            }
+            // NVIDIA-ONLY END
             let mut args = vec![h, sh];
             args.extend(&cs);
             let clamp = if has_cl {
@@ -17546,6 +17790,17 @@ const RCP_CARRIERS: &[&str] = &[
     "v_max_f32",
 ];
 
+// NVIDIA-ONLY BEGIN
+/// Whether the console's immediate sampler with words 0 and 2 (`SQ_IMG_SAMP_WORD0-3`) takes a
+/// point sample by rounding its scaled coordinate, from one level: its truncation bit (word 0,
+/// bit 27) clear, point magnification and minification (word 2, bits 20-23), and a point mip
+/// filter or none (word 2, bits 26-27): a linear one blends two levels, and the move is sized
+/// for one.
+fn point_rounds(word0: u32, word2: u32) -> bool {
+    word0 & (1 << 27) == 0 && word2 >> 20 & 0xF == 0 && word2 >> 26 & 3 <= 1
+}
+
+// NVIDIA-ONLY END
 /// [`Lower::rcp_rounded`] on bits: `r` (near `1 / a`) moved to the rounded reciprocal.
 #[cfg(test)]
 fn rcp_rounded_bits(a: u32, r: u32) -> u32 {
@@ -17721,6 +17976,17 @@ mod int_image_load_tests {
     }
 
     fn emit_image_load_cs_with(load: [u32; 2], body: &[u32]) -> Vec<u8> {
+        // NVIDIA-ONLY BEGIN
+        lower_image_load_cs_with(load, body).dxil
+    }
+
+    fn lower_image_load_cs_with(load: [u32; 2], body: &[u32]) -> super::Lowered {
+        lower_image_cs_with(&[], load, body)
+    }
+
+    /// [`lower_image_load_cs_with`] with `prelude` before the image instruction.
+    fn lower_image_cs_with(prelude: &[u32], load: [u32; 2], body: &[u32]) -> super::Lowered {
+        // NVIDIA-ONLY END
         // s0..s3: root constants -> v1..v4 (v1,v2 = 2D coords, v3 = mip/aux, v4 = aux2)
         // s4: UAV output table -> s[8:11]
         // s6: SRV image table  -> s[16:23]
@@ -17730,6 +17996,9 @@ mod int_image_load_tests {
         for i in 0..4u8 {
             words.push(vop1(0x001, i + 1, i as u16));
         }
+        // NVIDIA-ONLY BEGIN
+        words.extend_from_slice(prelude);
+        // NVIDIA-ONLY END
         words.extend_from_slice(&load);
         words.extend_from_slice(body);
         words.extend_from_slice(&buffer_store_dword(0, 8, 0));
@@ -17798,7 +18067,10 @@ mod int_image_load_tests {
         let res = resource::track(&p, &native.layout, native.stage, Some(&st))
             .expect("resource::track");
         let stage_io = io::raise(&p, &native).expect("io::raise");
-        let lowered = super::lower(&super::Parts {
+        // NVIDIA-ONLY BEGIN
+        super::lower(&super::Parts {
+        // NVIDIA-ONLY WAS|        let lowered = super::lower(&super::Parts {
+        // NVIDIA-ONLY END
             native: &native,
             p: &p,
             st: &st,
@@ -17809,8 +18081,229 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
         })
-        .expect("lower");
-        lowered.dxil
+        // NVIDIA-ONLY BEGIN
+        .expect("lower")
+    }
+
+    /// The program's user data and DXIL, lowered with user-data rows adding the host's zero
+    /// (`wanted`) or not.
+    fn lower_with_user_zero(wanted: bool) -> (Vec<super::UserData>, Vec<u8>) {
+        super::TEST_USER_ZERO.set(Some(wanted));
+        let lowered = lower_image_load_cs_with(image_load_2d(5, 1, 16, 1), &[vop1(0x006, 0, 256 + 5)]);
+        super::TEST_USER_ZERO.set(None);
+        (lowered.user_data, lowered.dxil)
+    }
+
+    #[test]
+    fn user_data_rows_add_the_host_zero() {
+        // When wanted, every user-data read adds the host's zero dword to its row (`USER_ZERO`):
+        // the program reads several user-data dwords and asks for the zero once.
+        let zero = RootType::Other(crate::emit::USER_ZERO);
+        let (user_data, _) = lower_with_user_zero(true);
+        assert_eq!(user_data.iter().filter(|u| u.root == zero).count(), 1, "{user_data:?}");
+        assert!(user_data.iter().any(|u| u.root != zero), "{user_data:?}");
+        // Otherwise the translation is the one without it: no zero dword, the same DXIL as
+        // with the host's own choice for a compute program (never wanted).
+        let (user_data, dxil) = lower_with_user_zero(false);
+        assert!(user_data.iter().all(|u| u.root != zero), "{user_data:?}");
+        assert_eq!(dxil, emit_image_load_cs_with(image_load_2d(5, 1, 16, 1), &[vop1(0x006, 0, 256 + 5)]));
+    }
+
+    /// A pixel program that reads its four root constants (user data 0 to 3, `s0..s3`) and
+    /// writes them to its target, lowered on a host that is NVIDIA's (`nvidia`) or not: the
+    /// stage and vendor go through [`super::user_zero_wanted`] as on a real host.
+    fn lower_user_data_ps(nvidia: bool) -> super::Lowered {
+        // v_mov_b32 v4..v7, s0..s3; exp mrt0 v4, v5, v6, v7 done vm
+        let mut words: Vec<u32> = (0..4u8).map(|i| vop1(0x001, 4 + i, i as u16)).collect();
+        words.extend_from_slice(&[0xF800_180F, 0x0706_0504, S_ENDPGM]);
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![RootParam {
+                root: RootType::Constants,
+                table_offset_dwords: 0,
+                sgprs: 4,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: Vec::new(),
+            io: StageIo::Ps {
+                inputs: Vec::new(),
+                input_addr: 0,
+                db_shader_control: 0,
+                patches: Vec::new(),
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let target = super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        let was = super::TEST_HOST_NVIDIA.replace(Some(nvidia));
+        let lowered = super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: vec![target],
+            prims: Vec::new(),
+            mesh_stride: 0,
+        });
+        super::TEST_HOST_NVIDIA.set(was);
+        lowered.expect("lower")
+    }
+
+    /// The user-data reads of `l` (its loads but the zero's own), as (row, whether the row is
+    /// `row + USER_ZERO`), checking that every added value is the same one (the zero, loaded
+    /// once, at a constant row).
+    fn user_reads(l: &super::Lowered) -> Vec<(i64, bool)> {
+        let added: std::collections::BTreeSet<_> = l.user_rows.iter().filter_map(|&(_, z)| z).collect();
+        assert!(added.len() <= 1, "one zero, added to each row: {:?}", l.user_rows);
+        let zero_loads = l.user_rows.iter().filter(|&&(_, z)| z.is_none()).count();
+        let mut reads: Vec<_> = l.user_rows.iter().map(|&(row, z)| (row, z.is_some())).collect();
+        if !added.is_empty() {
+            // The zero's own load is the one at a constant row (and only that one).
+            assert_eq!(zero_loads, 1, "a read left at its constant row: {:?}", l.user_rows);
+            reads.retain(|&(_, adds)| adds);
+        }
+        reads
+    }
+
+    #[test]
+    fn each_user_data_row_adds_the_host_zero() {
+        // The rows themselves, not only the zero dword being asked for: with the zero wanted,
+        // every user-data read of the lowered IR loads at `row + USER_ZERO`, and none does
+        // without it. (The IR is checked before its clean-up, which folds `0 + zero` and
+        // merges equal loads, so the emitted DXIL no longer shows one `add` per read.)
+        let load = |wanted| {
+            super::TEST_USER_ZERO.set(Some(wanted));
+            let lowered = lower_image_load_cs_with(image_load_2d(5, 1, 16, 1), &[vop1(0x006, 0, 256 + 5)]);
+            super::TEST_USER_ZERO.set(None);
+            lowered
+        };
+        let (on, off) = (load(true), load(false));
+        let (on, off) = (user_reads(&on), user_reads(&off));
+        let rows = |r: &[(i64, bool)]| r.iter().map(|&(row, _)| row).collect::<Vec<_>>();
+        assert!(rows(&on).iter().collect::<std::collections::BTreeSet<_>>().len() >= 2, "reads on more than one row: {on:?}");
+        assert!(on.iter().all(|&(_, adds)| adds), "{on:?}");
+        assert_eq!(rows(&on), rows(&off));
+        assert!(off.iter().all(|&(_, adds)| !adds), "{off:?}");
+    }
+
+    #[test]
+    fn an_nvidia_pixel_program_adds_the_host_zero_to_each_row() {
+        // A graphics stage through the real predicate: on an NVIDIA host the pixel program
+        // asks for the zero once and loads each of its four root constants at `row + zero`;
+        // on another host it is translated as before, with no zero and no `add`.
+        let zero = RootType::Other(crate::emit::USER_ZERO);
+        let (nv, other) = (lower_user_data_ps(true), lower_user_data_ps(false));
+        assert_eq!(nv.user_data.iter().filter(|u| u.root == zero).count(), 1, "{:?}", nv.user_data);
+        assert_eq!(user_reads(&nv), [(0, true); 4], "{:?}", nv.user_rows);
+        assert!(other.user_data.iter().all(|u| u.root != zero), "{:?}", other.user_data);
+        assert_eq!(user_reads(&other), [(0, false); 4], "{:?}", other.user_rows);
+        // The vendor alone does not turn it on for compute: the same NVIDIA predicate leaves
+        // a compute program as it was.
+        let was = super::TEST_HOST_NVIDIA.replace(Some(true));
+        let cs = lower_image_load_cs_with(image_load_2d(5, 1, 16, 1), &[vop1(0x006, 0, 256 + 5)]);
+        super::TEST_HOST_NVIDIA.set(was);
+        assert!(cs.user_data.iter().all(|u| u.root != zero), "{:?}", cs.user_data);
+        assert!(cs.user_rows.iter().all(|&(_, z)| z.is_none()), "{:?}", cs.user_rows);
+    }
+
+    /// An `image_sample_lz` (2D) through an immediate sampler is lowered with one division per
+    /// spatial coordinate (the move toward the texel after an edge) only in a program
+    /// `by_hash::ROUNDED_POINT_SAMPLES` names, only on an NVIDIA host, and only when the sampler
+    /// rounds its point samples, so on any host, without a GPU.
+    #[test]
+    fn only_rounding_point_samplers_move_both_coordinates() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+
+        let divisions = |listed: bool, wanted: bool, word0, word2| {
+            let _lowering = enter_lowering(Lowering { rounded_points: listed, ..Lowering::default() });
+            let was = super::TEST_ROUNDED_POINTS.replace(Some(wanted));
+            let mut sampler = Vec::new();
+            for (reg, word) in [(24, word0), (25, 0), (26, word2), (27, 0)] {
+                sampler.extend([s_mov_b32(reg, 0xFF), word]);
+            }
+            // image_sample_lz v5, v[1:2], s[16:23], s[24:27] dmask:0x1
+            let sample = [0x3C << 26 | 0x27 << 18 | 1 << 8 | 1 << 3, 6 << 21 | 4 << 16 | 5 << 8 | 1];
+            let lowered = lower_image_cs_with(&sampler, sample, &[vop1(0x001, 0, 256 + 5)]);
+            super::TEST_ROUNDED_POINTS.set(was);
+            let mut count = 0;
+            dxil_records(&lowered.dxil, |block, code, operands| {
+                // LLVM function block, BINOP record, fdiv of a spatial coordinate.
+                if block == Some(12) && code == 2 && operands.get(2) == Some(&4) {
+                    count += 1;
+                }
+            });
+            count
+        };
+        let clamp = 2 | 2 << 3 | 2 << 6;
+        assert_eq!(divisions(true, true, clamp, 0), 2);
+        assert_eq!(divisions(false, true, clamp, 0), 0, "program not listed");
+        assert_eq!(divisions(true, false, clamp, 0), 0, "not an NVIDIA host, or HLE_ROUNDED_POINTS=0");
+        assert_eq!(divisions(true, true, clamp | 1 << 27, 0), 0, "truncating sampler");
+        assert_eq!(divisions(true, true, clamp, 1 << 20), 0, "linear magnification");
+        assert_eq!(divisions(true, true, clamp, 1 << 22), 0, "linear minification");
+        assert_eq!(divisions(true, true, clamp, 2 << 26), 0, "linear mip filter");
+        // The same bytes as before when the move is not taken.
+        assert_eq!(
+            {
+                let _lowering = enter_lowering(Lowering { rounded_points: true, ..Lowering::default() });
+                let was = super::TEST_ROUNDED_POINTS.replace(Some(false));
+                let mut sampler = Vec::new();
+                for (reg, word) in [(24, clamp), (25, 0), (26, 0), (27, 0)] {
+                    sampler.extend([s_mov_b32(reg, 0xFF), word]);
+                }
+                let sample = [0x3C << 26 | 0x27 << 18 | 1 << 8 | 1 << 3, 6 << 21 | 4 << 16 | 5 << 8 | 1];
+                let dxil = lower_image_cs_with(&sampler, sample, &[vop1(0x001, 0, 256 + 5)]).dxil;
+                super::TEST_ROUNDED_POINTS.set(was);
+                dxil
+            },
+            {
+                let mut sampler = Vec::new();
+                for (reg, word) in [(24, clamp), (25, 0), (26, 0), (27, 0)] {
+                    sampler.extend([s_mov_b32(reg, 0xFF), word]);
+                }
+                let sample = [0x3C << 26 | 0x27 << 18 | 1 << 8 | 1 << 3, 6 << 21 | 4 << 16 | 5 << 8 | 1];
+                lower_image_cs_with(&sampler, sample, &[vop1(0x001, 0, 256 + 5)]).dxil
+            }
+        );
+    }
+
+    #[test]
+    fn user_zero_is_for_nvidia_graphics_stages_only() {
+        for (nvidia, stage, wanted) in [
+            (true, HwStage::Ps, true),
+            (true, HwStage::Ms, true),
+            (true, HwStage::Vs, true),
+            (true, HwStage::Cs, false),
+            (false, HwStage::Ps, false),
+            (false, HwStage::Ms, false),
+            (false, HwStage::Cs, false),
+        ] {
+            assert_eq!(super::user_zero_for(nvidia, stage), wanted, "nvidia {nvidia}, {stage:?}");
+        }
+        // NVIDIA-ONLY WAS|        .expect("lower");
+        // NVIDIA-ONLY WAS|        lowered.dxil
+        // NVIDIA-ONLY END
     }
 
     #[test]
@@ -19250,6 +19743,60 @@ mod f16_bits_tests {
     fn narrowing_matches_for_every_f32() {
         for x in 0..=u32::MAX {
             check(x);
+        }
+    }
+}
+
+/// [`Lower::f16_bits_rne`] on the CPU, op for op; `ftz` flushes the `fadd`'s denormals.
+#[cfg(test)]
+pub(crate) fn f16_bits_rne_model(x: u32, ftz: bool) -> u32 {
+    let flush = |v: u32| if ftz && v & 0x7F80_0000 == 0 { v & 0x8000_0000 } else { v };
+    let a = x & 0x7FFF_FFFF;
+    let ac = a.min(0x477F_F000);
+    let n = (ac >> 23).max(113);
+    let cb = (n << 23).wrapping_add(13 << 23);
+    let s = flush((f32::from_bits(flush(ac)) + f32::from_bits(cb)).to_bits());
+    let h = n.wrapping_mul(F16_RNE_STEP).wrapping_add(s);
+    let nan = ((a >> 13) | 0x200).wrapping_add(F16_RNE_K.wrapping_sub(0x38000));
+    let h = if a > 0x7F80_0000 { nan } else { h };
+    h.wrapping_add(((x >> 16) & 0x8000).wrapping_add(F16_RNE_K.wrapping_neg()))
+}
+
+#[cfg(test)]
+mod f16_rne_tests {
+    use super::{f16_bits_model, f16_bits_rne_model};
+
+    /// Every sign, exponent and top 7 mantissa bits, with the low 16 bits at each multiple of
+    /// 0x1000 and its neighbours: every f16 tie and its two sides in the normal range, all ties
+    /// of the denormal range, the overflow edge 0x477FF000, infinity and NaN payloads, with and
+    /// without a flushing adder: the bits of the long form to nearest even.
+    #[test]
+    fn rounding_in_the_binade_of_c_gives_the_long_forms_halves() {
+        let mut checked = 0u64;
+        for hi in 0u32..1 << 16 {
+            for m in 0u32..16 {
+                for d in [-1i32, 0, 1] {
+                    let x = (hi << 16).wrapping_add((m << 12).wrapping_add_signed(d) & 0xFFFF);
+                    let want = u32::from(f16_bits_model(x, false));
+                    for ftz in [false, true] {
+                        let got = f16_bits_rne_model(x, ftz);
+                        assert_eq!(got, want, "{x:#010x} (ftz {ftz}): {got:#06x}, want {want:#06x}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 3 << 20);
+    }
+
+    /// All 2^32 inputs (run once with `--release -- --ignored`).
+    #[test]
+    #[ignore]
+    fn rounding_matches_for_every_f32() {
+        for x in 0..=u32::MAX {
+            let want = u32::from(f16_bits_model(x, false));
+            assert_eq!(f16_bits_rne_model(x, false), want, "{x:#010x}");
+            assert_eq!(f16_bits_rne_model(x, true), want, "{x:#010x} ftz");
         }
     }
 }

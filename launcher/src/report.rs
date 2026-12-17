@@ -23,7 +23,7 @@ const WORLD_DRAWS: f64 = 1000.0;
 /// The engine settings the page passes from its own choices (`Get-PlayArgs` in `scripts/launcher.ps1`),
 /// at their defaults too: they are in every start's `-More`, so they are not switches of this one.
 const PAGE_CHOICES: &[&str] = &[
-    "HLE_ALLOW_NO_RT", "HLE_ANTILAG2", "HLE_CONTROLS", "HLE_DATA_DIR", "HLE_DS_HAPTICS", "HLE_DS_TRIGGERS",
+    "HLE_ALLOW_NO_RT", "HLE_ANTILAG2", "HLE_CONTROLS", "HLE_DATA_DIR", "HLE_DLSS_PATH", "HLE_DS_HAPTICS", "HLE_DS_TRIGGERS",
     "HLE_EXPOSURE", "HLE_FRAMETIMES", "HLE_FRAME_GENERATION", "HLE_FRAME_RATE", "HLE_FSR_VERSION",
     "HLE_GAME_LANGUAGE", "HLE_HDR", "HLE_HDR_MAX_NITS", "HLE_HDR_PAPER_WHITE", "HLE_HUD_PLACEMENT", "HLE_HUD_SCALE",
     "HLE_KEYBOARD_DRIVING", "HLE_LANGUAGE", "HLE_MOUSE_INVERT_Y", "HLE_MOUSE_SENS", "HLE_NO_MODS", "HLE_NO_TEARING",

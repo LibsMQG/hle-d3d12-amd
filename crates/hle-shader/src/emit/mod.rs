@@ -135,6 +135,7 @@ pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
     // NVIDIA-ONLY BEGIN
     SLOT_STRIDES_COUNT, SLOT_TABLES, SLOT_DIRECT_BASE, MAX_DIRECT_SLOTS, is_direct_constant_slot, DirectPlan, DirectSource, direct_plan, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK,
+    USER_ZERO,
     // NVIDIA-ONLY WAS|    SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK,
     // NVIDIA-ONLY END
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
@@ -1049,6 +1050,12 @@ fn emit_forms(
     // (a mask with lanes elsewhere is only helped by the exact forms: not by each half-wave
     // on its own)
     let exact_only = matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
+    // NVIDIA-ONLY BEGIN
+    // A lane-pair refusal that names a descriptor only measured (`lower::ONLY_DATA`): [`emit`]
+    // retries on that refusal alone, so it must reach the program's final result rather than be
+    // dropped when the later forms do not take the program ([`settled`]).
+    let mut paired_err: Option<(usize, &'static str)> = None;
+    // NVIDIA-ONLY END
     if stuck && native.stage == HwStage::Cs && native.wave64 && host_uses_wave32() {
         let done = |r: &Result<(HostShader, Option<u32>), ShaderError>| matches!(r, Ok((_, wave)) if *wave != Some(64));
         // A program named in [`by_hash`]: as the console runs it, two console lanes to a
@@ -1058,6 +1065,11 @@ fn emit_forms(
             if done(&paired) {
                 return paired.map(|(shader, _)| shader);
             }
+            // NVIDIA-ONLY BEGIN
+            if lower::lane_fixes() {
+                paired_err = lane_pair_data_refusal(&paired);
+            }
+            // NVIDIA-ONLY END
         }
         // Each host wave as a wave of its own (`lower::with_local_waves`),
         // for programs still stopped where not every lane runs. Where the
@@ -1251,6 +1263,9 @@ fn emit_forms(
         other => other,
     };
     let original = original.map(|(shader, _)| shader);
+    // NVIDIA-ONLY BEGIN
+    let r = (|| -> Result<HostShader, ShaderError> {
+    // NVIDIA-ONLY END
     // Retry unsupported programs only. Threading can separate an unknown
     // register value from its apparent use on a mutually exclusive path.
     if !matches!(original, Err(ShaderError::Unsupported { .. })) {
@@ -1273,7 +1288,35 @@ fn emit_forms(
         r => r,
     }
     .map(|(shader, _)| shader)
+    // NVIDIA-ONLY BEGIN
+    })();
+    settled(r, paired_err)
+    // NVIDIA-ONLY END
 }
+// NVIDIA-ONLY BEGIN
+
+/// The refusal [`lane_pairs`] gives when it is the one [`emit`] retries: a descriptor read only
+/// as data ([`lower::ONLY_DATA`]), with the place it was refused at. Every other refusal names
+/// nothing the retry acts on, and a success refuses nothing, so both give none and the later
+/// forms keep their own refusals. (Community fix.)
+fn lane_pair_data_refusal(paired: &Result<(HostShader, Option<u32>), ShaderError>) -> Option<(usize, &'static str)> {
+    match paired {
+        Err(ShaderError::Unsupported { offset, what }) if *what == lower::ONLY_DATA => Some((*offset, *what)),
+        _ => None,
+    }
+}
+
+/// The program's final result with a lane-pair [`lower::ONLY_DATA`] refusal preferred over any
+/// other refusal, at the place that refusal was given: [`emit`] retries that refusal alone with
+/// [`lower::with_measured_descriptors`], so dropping it here would leave the retry never taken.
+/// A success and a refusal with no such lane-pair refusal pass through as they are.
+fn settled(r: Result<HostShader, ShaderError>, paired_err: Option<(usize, &'static str)>) -> Result<HostShader, ShaderError> {
+    match (r, paired_err) {
+        (Err(ShaderError::Unsupported { .. }), Some((offset, what))) => Err(ShaderError::Unsupported { offset, what }),
+        (r, _) => r,
+    }
+}
+// NVIDIA-ONLY END
 
 #[cfg(test)]
 thread_local! {
@@ -2529,3 +2572,132 @@ mod no_live_quads_tests {
         }
     }
 }
+// NVIDIA-ONLY BEGIN
+
+/// `lower::lane_fixes` (`HLE_LANE_FIXES`): `v_permlane` asks for the console's lanes, and a
+/// lane-pair `ONLY_DATA` refusal reaches the retry with measured descriptors.
+#[cfg(test)]
+mod lane_fix_tests {
+    use super::{HostShader, lane_pair_data_refusal, lower, settled};
+    use crate::dxbc::{Container, FourCC};
+    use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
+    use crate::{ShaderError, io, ir, resource, structure};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+
+    const fn s_mov_b32(sdst: u32, src0: u32) -> u32 {
+        0xBE80_0000 | sdst << 16 | 0x03 << 8 | src0
+    }
+
+    const fn s_load_dwordx4(dst: u32, base: u32) -> [u32; 2] {
+        [0x3D << 26 | 0x02 << 18 | dst << 6 | base >> 1, 125 << 25]
+    }
+
+    const fn vop1(op: u32, vdst: u32, src0: u32) -> u32 {
+        0x7E00_0000 | vdst << 17 | op << 9 | src0
+    }
+
+    const fn vop3(op: u32, vdst: u32, src0: u32, src1: u32, src2: u32) -> [u32; 2] {
+        [0xD400_0000 | op << 16 | vdst, src0 | src1 << 9 | src2 << 18]
+    }
+
+    const fn buffer_store_dword(vdata: u32, srsrc: u32) -> [u32; 2] {
+        [0x38 << 26 | 0x1C << 18, 0x80 << 24 | (srsrc >> 2 & 0x1F) << 16 | vdata << 8]
+    }
+
+    /// A console wave64 compute program in a group of 64 threads (root constants in `s0..s3`,
+    /// the table of a raw buffer in `s4`), then `body`, then `v1` stored: through
+    /// [`super::emit`] on a host of 32-lane waves (`host_wave32`) or 64, the lane fixes on.
+    fn translated_on(body: &[u32], host_wave32: bool) -> Result<HostShader, ShaderError> {
+        let mut words = vec![s_mov_b32(5, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(body);
+        words.extend_from_slice(&buffer_store_dword(1, 8));
+        words.push(S_ENDPGM);
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 16,
+            layout: vec![
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
+                RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
+            ],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [64, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let was = lower::TEST_HOST_WAVE32.replace(Some(host_wave32));
+        let fixes = lower::TEST_LANE_FIXES.replace(Some(true));
+        let r = (|| {
+            let p = ir::build(&native.code, native.wave64, native.vgprs)?;
+            let st = structure::structure(&p)?;
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
+            let io = io::raise(&p, &native)?;
+            let c = Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
+            super::emit(&c, &native, &p, &st, &io, &res)
+        })();
+        lower::TEST_LANE_FIXES.set(fixes);
+        lower::TEST_HOST_WAVE32.set(was);
+        r
+    }
+
+    /// The wave size range `PSV0` declares (its info block): the wave size the shader requires
+    /// of the host's waves, or 0 and the maximum where it requires none.
+    fn wave_size_range(dxil: &[u8]) -> (u32, u32) {
+        let psv = Container::parse(dxil).expect("a container").part(FourCC::PSV0).expect("PSV0").data;
+        (
+            u32::from_le_bytes(psv[20..24].try_into().expect("the minimum")),
+            u32::from_le_bytes(psv[24..28].try_into().expect("the maximum")),
+        )
+    }
+
+    /// A move, the two permlane instructions, the move of the result: nothing else reads lanes.
+    fn permlane_only() -> Vec<u32> {
+        let mut body = vec![vop1(0x01, 6, 256)]; // v_mov_b32 v6, v0
+        body.extend_from_slice(&vop3(0x377, 7, 256 + 6, 128, 128)); // v_permlane16_b32 v7, v6, 0, 0
+        body.extend_from_slice(&vop3(0x378, 8, 256 + 7, 128, 128)); // v_permlanex16_b32 v8, v7, 0, 0
+        body.push(vop1(0x01, 1, 256 + 8)); // v_mov_b32 v1, v8
+        body
+    }
+
+    /// The two permlane instructions alone decide the wave size: on a host of 32-lane waves the
+    /// wave64 program runs as waves of 32, each one half of a console wave; on a host of 64 it
+    /// declares 64.
+    #[test]
+    fn a_permlane_only_wave64_program_takes_the_console_lanes() {
+        let shader = translated_on(&permlane_only(), true).expect("on 32 lanes");
+        assert_eq!(wave_size_range(&shader.dxil), (32, 32), "32-lane host");
+        let shader = translated_on(&permlane_only(), false).expect("on 64 lanes");
+        assert_eq!(wave_size_range(&shader.dxil), (64, 64), "64-lane host");
+    }
+
+    /// The lane-pair capture keeps only a refusal naming a descriptor read only as data, at
+    /// its place; [`settled`] prefers it over any other `Unsupported` refusal, and leaves a
+    /// success and other errors as they are.
+    #[test]
+    fn a_lane_pair_data_refusal_reaches_the_retry() {
+        let data = Err(ShaderError::Unsupported { offset: 0x2F, what: lower::ONLY_DATA });
+        assert_eq!(lane_pair_data_refusal(&data), Some((0x2F, lower::ONLY_DATA)));
+        let other = Err(ShaderError::Unsupported { offset: 0x18, what: lower::MASK_ELSEWHERE });
+        assert_eq!(lane_pair_data_refusal(&other), None);
+        let shader = translated_on(&permlane_only(), true).expect("a translation");
+        assert_eq!(lane_pair_data_refusal(&Ok((shader.clone(), Some(32)))), None);
+        let paired = Some((0x2F, lower::ONLY_DATA));
+        let own = || Err(ShaderError::Unsupported { offset: 0x18, what: lower::MASK_ELSEWHERE });
+        assert_eq!(settled(own(), paired), Err(ShaderError::Unsupported { offset: 0x2F, what: lower::ONLY_DATA }));
+        assert_eq!(settled(own(), None), own());
+        assert_eq!(settled(Ok(shader.clone()), paired), Ok(shader));
+        let isa = || Err(ShaderError::Isa { offset: 4, reason: "bad isa" });
+        assert_eq!(settled(isa(), paired), isa());
+    }
+}
+// NVIDIA-ONLY END

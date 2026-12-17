@@ -449,13 +449,17 @@ mod gpu {
     /// `stride` there. An unordered view of the buffer from byte 64 (for
     /// stores; the translation reads a view the program picks from the heap
     /// and does not write as a shader resource), or with `read` a shader
-    /// resource view of other memory whose first two dwords are those.
+    /// resource view of other memory whose first two dwords are those. With
+    /// `texture` (width, levels) instead, a shader resource view of a one-row
+    /// texture of `format` that wide at level 0, with that many levels, whose
+    /// texel x holds x at every level (so a sample tells which texel it read).
     #[derive(Clone, Copy)]
     struct Typed {
         slot: u32,
         format: DXGI_FORMAT,
         stride: u32,
         read: Option<[u32; 2]>,
+        texture: Option<(u32, u16)>,
     }
 
     /// Runs `shader` once per case (the case in its root constants) on
@@ -557,11 +561,62 @@ mod gpu {
             let mut p = std::ptr::null_mut();
             strides.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
             std::ptr::write_bytes(p.cast::<u8>(), 0, 1 << 16);
-            let mut _source = None;
+            let mut _source = Vec::new();
             if let Some(t) = typed {
                 p.cast::<u32>().add(t.slot as usize).write(t.stride);
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + t.slot as usize * step };
                 match t.read {
+                    _ if t.texture.is_some() => {
+                        let (width, levels) = t.texture.unwrap_or((1, 1));
+                        let desc = D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                            Width: u64::from(width),
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: levels,
+                            Format: t.format,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            ..Default::default()
+                        };
+                        let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+                        let mut tex: Option<ID3D12Resource> = None;
+                        device
+                            .CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut tex)
+                            .map_err(|e| e.to_string())?;
+                        let tex = tex.ok_or("a texture")?;
+                        for mip in 0..levels {
+                            let width = (width >> mip).max(1);
+                            let pitch = (4 * width).next_multiple_of(256);
+                            let up = buffer(device, u64::from(pitch), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                            let mut q = std::ptr::null_mut();
+                            up.Map(0, None, Some(&mut q)).map_err(|e| e.to_string())?;
+                            for x in 0..width {
+                                q.cast::<f32>().add(x as usize).write(x as f32);
+                            }
+                            up.Unmap(0, None);
+                            let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                                Offset: 0,
+                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: t.format, Width: width, Height: 1, Depth: 1, RowPitch: pitch },
+                            };
+                            let src = D3D12_TEXTURE_COPY_LOCATION {
+                                // SAFETY: borrowed pointers the copy never releases.
+                                pResource: std::mem::transmute_copy(&up),
+                                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                            };
+                            let dst = D3D12_TEXTURE_COPY_LOCATION {
+                                // SAFETY: as above.
+                                pResource: std::mem::transmute_copy(&tex),
+                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: mip.into() },
+                            };
+                            list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                            _source.push(up);
+                        }
+                        list.ResourceBarrier(&[transition(&tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                        device.CreateShaderResourceView(&tex, None, at);
+                        _source.push(tex);
+                    }
                     None => {
                         let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                             Format: t.format,
@@ -588,7 +643,7 @@ mod gpu {
                             },
                         };
                         device.CreateShaderResourceView(&b, Some(&view), at);
-                        _source = Some(b);
+                        _source.push(b);
                     }
                 }
             }
@@ -642,6 +697,7 @@ mod gpu {
                     ud[u.index as usize] = match (u.root, u.slot) {
                         (RootType::Constants, 0) => case[u.dword as usize],
                         (RootType::Table, 1) | (RootType::ResourceHeap, 2) => 0,
+                        (RootType::Other(crate::emit::USER_ZERO), 0) => 0,
                         other => return Err(format!("unexpected user data {other:?}")),
                     };
                 }
@@ -969,6 +1025,119 @@ mod gpu {
         }
     }
 
+    /// A point sample at a named level, of an immediate sampler whose truncation bit is clear,
+    /// in a program `by_hash::ROUNDED_POINT_SAMPLES` names on an NVIDIA host, reads the texel the
+    /// console's rounding sampler does: at u = n * (1 / w) (a texel's left edge but for the
+    /// float error) texel n, and 1/1024 and 1/256 of a texel below each edge texel n and n - 1.
+    /// Each at the level the host reads: named, with the sampler's bias, within the sampler's
+    /// levels, and within a view of fewer levels. (A truncating host, WARP too, reads n - 1 at
+    /// the first without the move.)
+    #[test]
+    fn point_samples_on_a_texel_edge_read_the_texel_after_it() {
+        use super::super::by_hash::{Lowering, set_test_lowering};
+
+        // A 1D row in a 2D texture. Its mips have widths 80, 40 and 20.
+        let typed = Typed { slot: 1, format: DXGI_FORMAT_R32_FLOAT, stride: 0, read: None, texture: Some((80, 3)) };
+        let mut wrong = Vec::new();
+        // (named LOD, bias in 1/256 units, minimum mip, maximum mip, expected mip).
+        for (lod, bias, min_mip, max_mip, mip) in [
+            (0.0f32, 0, 0, 2, 0),
+            (2.0, 0, 0, 2, 2),
+            (0.5, 0, 0, 2, 1),
+            (0.0, 512, 0, 2, 2),
+            (0.0, 0, 2, 2, 2),
+            (2.0, 0, 0, 1, 1),
+            (8.0, 0, 0, 12, 2),
+        ] {
+            // Load the image from the heap, then sample at (v1, v2), level v3, through an
+            // immediate clamp sampler with point filters.
+            let mut body = vec![s_mov_b32(7, 0x80)];
+            body.extend([0x3D << 26 | 0x03 << 18 | 12 << 6 | 6 >> 1, 3 << 25]);
+            for (reg, word) in [(20u8, 0x92u32), (21, min_mip << 8 | max_mip << 20), (22, 1 << 26 | bias)] {
+                body.extend([s_mov_b32(reg, 0xFF), word]);
+            }
+            body.push(s_mov_b32(23, 0x80));
+            body.extend([0xF090_0108, 1 | 3 << 16 | 5 << 21]);
+            let shader = {
+                // (lowered as a program `by_hash::ROUNDED_POINT_SAMPLES` names, on an NVIDIA host)
+                let listed = set_test_lowering(Some(Lowering { rounded_points: true, ..Lowering::default() }));
+                let was = lower::TEST_ROUNDED_POINTS.replace(Some(true));
+                let shader = build_cs_full(&body, true, [1, 1, 1], false, true, None, |_| {});
+                lower::TEST_ROUNDED_POINTS.set(was);
+                set_test_lowering(listed);
+                shader
+            };
+            let width = (80 >> mip) as u32;
+            let w = width as f32;
+            let case = |u: f32| [u.to_bits(), 0.5f32.to_bits(), lod.to_bits(), 32];
+            let cases: Vec<_> = (0..width)
+                .map(|n| case(n as f32 * (1.0 / w)))
+                .chain((1..width).flat_map(|n| [case((n as f32 - 1.0 / 1024.0) / w), case((n as f32 - 1.0 / 256.0) / w)]))
+                .collect();
+            run_cases_with(&shader, &cases, Some(typed), |backend, [u, ..], got| {
+                let u = f32::from_bits(u);
+                let scaled = f64::from(u) * f64::from(width);
+                let texel = ((scaled * 256.0).round_ties_even() / 256.0).floor() as f32;
+                if got != texel.to_bits() {
+                    wrong.push(format!(
+                        "{backend}: lod={lod} bias={bias}/256 range={min_mip}..{max_mip} mip={mip} u={u}: read {}, expected {texel}",
+                        f32::from_bits(got)
+                    ));
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
+    /// `HLE_F16_RNE`: the narrowing to nearest even without a bit path (an NVIDIA host's) gives
+    /// the bits of the long form and the console's ([`ref_f16_bits`], NaN payloads included) on
+    /// the hardware and WARP, for every class of f32, and its CPU model's.
+    #[test]
+    fn f16_rne_form_matches_the_long_form() {
+        let mut xs = f16_cases();
+        for h in (0u32..0x7C00).step_by(37).chain([0x3FF, 0x400, 0x7BFF]) {
+            // The f32 value of half h and the tie above it, with their f32 neighbours.
+            let v = if h < 0x400 {
+                (h as f32 * 2f32.powi(-24)).to_bits()
+            } else {
+                (h & 0x3FF | 0x400) << 13 & 0x7F_FFFF | ((h >> 10) + 112) << 23
+            };
+            let tie = ((f32::from_bits(v) as f64 + 2f64.powi(((h >> 10).max(1) as i32) - 26)) as f32).to_bits();
+            for b in [v, tie] {
+                for x in [b.wrapping_sub(1), b, b + 1] {
+                    xs.extend([x, x | 0x8000_0000]);
+                }
+            }
+        }
+        let cases: Vec<[u32; 4]> = xs.iter().map(|&x| [x, 0, 0, 0]).collect();
+        let body = vop1(0x0A, 0, vgpr(1)); // v_cvt_f16_f32 v0, v1
+        let was = (lower::TEST_F16_SHORT.replace(Some(false)), lower::TEST_F16_RNE.replace(Some(false)));
+        let long = build_valu_cs(&[body]);
+        lower::TEST_F16_RNE.set(Some(true));
+        let rne = build_valu_cs(&[body]);
+        lower::TEST_F16_SHORT.set(was.0);
+        lower::TEST_F16_RNE.set(was.1);
+        assert_ne!(long.dxil, rne.dxil, "the switch changes nothing");
+        validate_dxil(&rne.dxil, "to nearest even, no bit path");
+        let mut want = std::collections::HashMap::new();
+        run_cases(&long, &cases, |backend, case, got| {
+            want.insert((backend.to_owned(), case), got);
+        });
+        let (mut bad, mut mismatches) = (Vec::new(), 0usize);
+        run_cases(&rne, &cases, |backend, case, got| {
+            let w = want[&(backend.to_owned(), case)];
+            let c = ref_f16_bits(case[0], false);
+            let m = crate::emit::lower::f16_bits_rne_model(case[0], false);
+            if got != w || got != c || got & 0xFFFF != m {
+                mismatches += 1;
+                if bad.len() < 40 {
+                    bad.push(format!("{backend}: {:#010x}: rne {got:#010x}, long {w:#010x}, console {c:#010x}, model {m:#06x}", case[0]));
+                }
+            }
+        });
+        assert_eq!(mismatches, 0, "{mismatches} mismatches:\n{}", bad.join("\n"));
+    }
+
     /// `HLE_BFE_NATIVE`: DXIL's own bit fields give what the console's `v_bfe` and `s_bfe` do,
     /// as the shifts and masks they stand for, on the hardware and WARP: offsets and widths past
     /// 31, fields past bit 31, width 0, and `s_bfe` with its operand known or not.
@@ -1052,10 +1221,13 @@ mod gpu {
         assert_ne!(other.0, nvidia.0);
         assert_ne!(other.1, nvidia.1);
         let was = (lower::TEST_F16_SHORT.replace(Some(false)), lower::TEST_BFE_NATIVE.replace(Some(false)), lower::TEST_MESH_GROUP.replace(Some(false)));
+        let more = (lower::TEST_F16_RNE.replace(Some(false)), lower::TEST_USER_ZERO.replace(Some(false)));
         let off = build(true);
         lower::TEST_F16_SHORT.set(was.0);
         lower::TEST_BFE_NATIVE.set(was.1);
         lower::TEST_MESH_GROUP.set(was.2);
+        lower::TEST_F16_RNE.set(more.0);
+        lower::TEST_USER_ZERO.set(more.1);
         assert_eq!(off, other);
     }
 
@@ -1207,7 +1379,7 @@ mod gpu {
                     ("stored", 1u32, store, stores[k], None),
                     ("loaded", 2, load, loads[k], Some(data)),
                 ] {
-                    let typed = Typed { slot, format, stride, read };
+                    let typed = Typed { slot, format, stride, read, texture: None };
                     let case = [data[0], data[1], 0, 32 * slot];
                     run_cases_with(&program(access, out), &[case], Some(typed), |backend, _, got| {
                         let want = data[k];
@@ -2635,6 +2807,7 @@ mod gpu {
             for u in &shader.user_data {
                 ud[u.index as usize] = match (u.root, u.slot) {
                     (RootType::Constants, 0) | (RootType::Table, 1) => 0,
+                    (RootType::Other(crate::emit::USER_ZERO), 0) => 0,
                     other => return Err(format!("unexpected user data {other:?}")),
                 };
             }

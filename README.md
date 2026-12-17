@@ -62,7 +62,7 @@ This project's own changes were made with [Claude Code](https://claude.com/claud
    the desktop shortcut and opens the start window.
 4. In the start window, point it at the folder of your copy of the title if it does not find it by itself.
    Anything else a start needs comes with one click: **Get it** for the Agility SDK and the Visual C++ runtime,
-   **Get them** for AMD's FSR files.
+   **Get them** for AMD's FSR files, **Get NVIDIA's DLSS** on an NVIDIA card.
 5. Press **Start**. Later updates show up in the start window: one click, checked the same way.
 
 Windows may say that the publisher is unknown ("Windows protected your PC": More info, Run anyway): the program
@@ -89,7 +89,8 @@ is not signed with a paid certificate. The checks below are how you can tell it 
   against `hle-release.json` (a zip that differs is thrown away, and nothing is installed). The Agility SDK: its
   package from nuget.org, checked by size, SHA-512 and the maker's digital signature. The Visual C++ runtime: the
   maker's installer from aka.ms, checked by its digital signature (Windows asks before it installs). AMD's FSR
-  files: AMD's FidelityFX SDK on GitHub (GPUOpen), checked by SHA-256 and AMD's digital signature.
+  files: AMD's FidelityFX SDK on GitHub (GPUOpen), checked by SHA-256 and AMD's digital signature. NVIDIA's DLSS
+  (NVIDIA cards only): NVIDIA's own DLSS SDK on GitHub, checked by SHA-256 and NVIDIA's digital signature.
 - **What it changes.** Its own folder (by default `%LOCALAPPDATA%\Programs\hle-d3d12-amd`), its settings, caches,
   logs and save backups (`%LOCALAPPDATA%\hle`), the desktop shortcut, and its entry in Windows' installed apps
   (per user, `HKEY_CURRENT_USER`). No administrator rights, no service, nothing that starts with Windows. To

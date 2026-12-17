@@ -206,6 +206,24 @@ pub fn ask_scale(scale: f64) {
 /// its request is the byte at `request`.
 pub fn reset_hooked(request: usize) {
     RESET_REQUEST.store(request, Relaxed);
+    // The title makes its first samplers before its first dispatch: the part
+    // asked for stands in for the texture bias (`HLE_MIP_BIAS`) until the
+    // render size is known.
+    if NOT_USED.get().is_none()
+        && let Some(scale) = mip_scale(asked_for(), None)
+    {
+        crate::mip_bias::set_scale(Some(scale));
+    }
+}
+
+/// The render width over the output width for the texture bias
+/// (`HLE_MIP_BIAS`, [`crate::mip_bias`]) while DLSS or FSR answers as
+/// `selected` says: `measured` where the sizes are known, else the scale
+/// asked; none while the title's own upscaler runs.
+fn mip_scale(selected: u64, measured: Option<f32>) -> Option<f32> {
+    (wanted() && upscaler_of(selected) != OWN)
+        .then(|| measured.unwrap_or_else(|| f32::from_bits(selected as u32)))
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
 }
 
 /// The begin of the render thread's frames is hooked
@@ -308,6 +326,7 @@ pub(crate) fn on() -> bool {
 pub fn resetting() {
     crate::slotfree::frame_reset();
     let asked = asked_for();
+    crate::mip_bias::set_scale(if NOT_USED.get().is_none() { mip_scale(asked, None) } else { None });
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
         tracing::info!(
@@ -328,12 +347,22 @@ pub fn answers() -> bool {
 /// `height`: each side the scale taken of the output's, to the nearest
 /// line of the title's grid ([`GRID`]) that is not past the output's.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    let selected = taken();
+    let scale = f64::from(f32::from_bits(selected as u32));
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
     };
-    (side(width), side(height))
+    let render = (side(width), side(height));
+    // The size the title's render targets get, to the grid: the texture
+    // bias's part from here on (`HLE_MIP_BIAS`).
+    if width > 0
+        && NOT_USED.get().is_none()
+        && let Some(scale) = mip_scale(selected, Some(render.0 as f32 / width as f32))
+    {
+        crate::mip_bias::set_scale(Some(scale));
+    }
+    render
 }
 
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).
@@ -362,7 +391,13 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the preset requested by default.
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the first transformer model, asked
+/// by default on NVIDIA's RTX 20 and 30 series, whose tensor cores have no
+/// FP8 math: there K runs faster than M.
+const PRESET_K: u32 = 11;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the second transformer model, asked
+/// by default from RTX 40 on (FP8 tensor math starts there) and on any
+/// adapter not placed.
 const PRESET_M: u32 = 13;
 
 /// `NVSDK_NGX_SUCCEED`.
@@ -838,7 +873,9 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
 }
 
 /// The model folder (`HLE_DLSS_PATH`), or `dlss\` beside `hle.exe` if present:
-/// NGX looks for its models there after the program's own folder.
+/// NGX looks for its models there after the program's own folder. The
+/// launcher names the folder its Get NVIDIA's DLSS fills
+/// (`%LOCALAPPDATA%\hle\dlss`) on an NVIDIA card where DLSS is on.
 pub(crate) fn model_folder() -> Option<String> {
     folder_of(std::env::var("HLE_DLSS_PATH").ok()).or_else(|| {
         std::env::current_exe()
@@ -904,25 +941,53 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`HLE_DLSS_PRESET`: a letter or the number), else M.
-/// Read once, at NGX's start: a value it does not know is said once.
-fn preset() -> u32 {
+/// The preset NGX is asked when `HLE_DLSS_PRESET` names none: K on an
+/// NVIDIA RTX 20 or 30 series card (the adapter's vendor 0x10de and its
+/// name, [`crate::mfg::arch`]), M from RTX 40 on and on any other adapter.
+fn default_preset(arch: crate::mfg::Arch) -> u32 {
+    use crate::mfg::Arch;
+    match arch {
+        Arch::AmpereTuring => PRESET_K,
+        Arch::Ada | Arch::Blackwell | Arch::Other => PRESET_M,
+    }
+}
+
+/// The preset asked (`HLE_DLSS_PRESET`: a letter or the number), else
+/// `default`, and whether `HLE_DLSS_PRESET` named it. Read once, at NGX's
+/// start: a value it does not know is said once.
+fn preset(default: u32) -> (u32, bool) {
     let value = std::env::var("HLE_DLSS_PRESET").ok();
-    parse_preset(value.as_deref()).unwrap_or_else(|v| {
-        tracing::warn!(
-            "HLE_DLSS_PRESET=\"{v}\" is no preset NGX has (A to O, or 0 to 15): preset M is asked"
-        );
-        PRESET_M
-    })
+    let named = value.as_deref().is_some_and(|v| !v.trim().is_empty());
+    match parse_preset(value.as_deref(), default) {
+        Ok(preset) => (preset, named),
+        Err(v) => {
+            tracing::warn!(
+                "HLE_DLSS_PRESET=\"{v}\" is no preset NGX has (A to O, or 0 to 15): preset {} is asked",
+                preset_name(default)
+            );
+            (default, false)
+        }
+    }
+}
+
+/// Why the preset asked is the one it is, for the start line.
+fn preset_source(named: bool, arch: crate::mfg::Arch) -> &'static str {
+    match (named, arch) {
+        (true, _) => "HLE_DLSS_PRESET",
+        (false, crate::mfg::Arch::AmpereTuring) => {
+            "default for RTX 20/30: no FP8 tensor math, K is lighter there than M; HLE_DLSS_PRESET=M asks M"
+        }
+        (false, _) => "default",
+    }
 }
 
 /// `HLE_DLSS_PRESET`'s value as NGX's preset number: `A`..`O` are 1..15,
 /// and a number is taken as it is if NGX has it (0, its default, to 15).
-/// Unset or blank is M; anything else is the trimmed value, refused.
-fn parse_preset(value: Option<&str>) -> Result<u32, &str> {
+/// Unset or blank is `default`; anything else is the trimmed value, refused.
+fn parse_preset(value: Option<&str>, default: u32) -> Result<u32, &str> {
     let v = value.unwrap_or("").trim();
     if v.is_empty() {
-        return Ok(PRESET_M);
+        return Ok(default);
     }
     match v.parse::<u32>() {
         Ok(n @ 0..=15) => Ok(n),
@@ -1041,7 +1106,9 @@ pub fn prepare() -> Result<String, String> {
             model.as_deref().unwrap_or("none: HLE_DLSS_PATH unset")
         ));
     }
-    let preset = preset();
+    let arch = crate::mfg::arch();
+    let (preset, named) = preset(default_preset(arch));
+    let source = preset_source(named, arch);
     let negate_jitter = parse_negate_jitter(std::env::var("HLE_DLSS_JITTER").ok().as_deref());
     let _ = NGX.set(Ngx {
         capability: get_capability,
@@ -1055,7 +1122,7 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
     });
     Ok(format!(
-        "NGX core {core}, model folder {}, preset {}, parameter maps with {}{}",
+        "NGX core {core}, model folder {}, preset {} ({source}), parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset),
         layout.name,
@@ -1619,6 +1686,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
     }
+    // DLSS and FSR alike: the sizes of this dispatch set the texture bias's
+    // part (`HLE_MIP_BIAS`; only kept when that is off).
+    if upscale[0] > 0 && render[0] > 0 {
+        crate::mip_bias::set_scale(Some(render[0] as f32 / upscale[0] as f32));
+    }
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
         let j = j.get_or_insert([f32::MAX, f32::MIN, f32::MAX, f32::MIN]);
@@ -1815,7 +1887,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
 #[cfg(test)]
 mod tests {
-    use super::{History, parse_negate_jitter, parse_preset};
+    use super::{History, default_preset, parse_negate_jitter, parse_preset, preset_source};
+    use crate::mfg::Arch;
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
@@ -1876,23 +1949,48 @@ mod tests {
 
     #[test]
     fn the_dlss_preset_is_a_letter_or_a_number_ngx_knows_else_refused() {
-        // Unset or blank: M, nothing to say.
-        for value in [None, Some(""), Some("  "), Some("\t")] {
-            assert_eq!(parse_preset(value), Ok(13), "{value:?}");
+        // Unset or blank: the default passed (K = 11, M = 13), nothing to say.
+        for default in [11, 13] {
+            for value in [None, Some(""), Some("  "), Some("\t")] {
+                assert_eq!(parse_preset(value, default), Ok(default), "{value:?}");
+            }
         }
-        assert_eq!(parse_preset(Some("L")), Ok(12));
-        assert_eq!(parse_preset(Some(" k ")), Ok(11));
-        assert_eq!(parse_preset(Some("13")), Ok(13));
-        assert_eq!(parse_preset(Some("0")), Ok(0));
-        assert_eq!(parse_preset(Some("15")), Ok(15));
-        // Refused, with the trimmed value for the warning: the caller asks M.
-        assert_eq!(parse_preset(Some("Z")), Err("Z"));
-        assert_eq!(parse_preset(Some(" z ")), Err("z"));
-        assert_eq!(parse_preset(Some("KL")), Err("KL"));
-        assert_eq!(parse_preset(Some("16")), Err("16"));
-        assert_eq!(parse_preset(Some("99")), Err("99"));
-        assert_eq!(parse_preset(Some("-1")), Err("-1"));
-        assert_eq!(parse_preset(Some("1.5")), Err("1.5"));
+        assert_eq!(parse_preset(Some("L"), 13), Ok(12));
+        assert_eq!(parse_preset(Some(" k "), 13), Ok(11));
+        assert_eq!(parse_preset(Some("13"), 13), Ok(13));
+        assert_eq!(parse_preset(Some("0"), 13), Ok(0));
+        assert_eq!(parse_preset(Some("15"), 13), Ok(15));
+        // Refused, with the trimmed value for the warning: the caller asks the default.
+        for default in [11, 13] {
+            for value in ["Z", " z ", "KL", "16", "99", "-1", "1.5"] {
+                assert_eq!(parse_preset(Some(value), default), Err(value.trim()), "{value:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_preset_is_k_on_rtx_20_and_30_and_m_elsewhere() {
+        // NGX's render-preset hint numbers: K is 11, M is 13.
+        assert_eq!(default_preset(Arch::AmpereTuring), 11);
+        assert_eq!(default_preset(Arch::Ada), 13);
+        assert_eq!(default_preset(Arch::Blackwell), 13);
+        // Every adapter that is not NVIDIA's is Other: M, as before.
+        assert_eq!(default_preset(Arch::Other), 13);
+        assert_eq!(default_preset(crate::mfg::classify_adapter_description("NVIDIA GeForce RTX 3060")), 11);
+        assert_eq!(default_preset(crate::mfg::classify_adapter_description("NVIDIA GeForce RTX 3060 Laptop GPU")), 11);
+        assert_eq!(default_preset(crate::mfg::classify_adapter_description("NVIDIA GeForce RTX 2070 SUPER")), 11);
+        assert_eq!(default_preset(crate::mfg::classify_adapter_description("NVIDIA GeForce RTX 4070")), 13);
+    }
+
+    #[test]
+    fn an_asked_preset_wins_over_the_card_s_default_and_the_log_says_which() {
+        let k = default_preset(Arch::AmpereTuring);
+        assert_eq!(parse_preset(Some("M"), k), Ok(13));
+        assert_eq!(parse_preset(Some("0"), k), Ok(0));
+        assert_eq!(parse_preset(Some("K"), default_preset(Arch::Ada)), Ok(11));
+        assert_eq!(preset_source(true, Arch::AmpereTuring), "HLE_DLSS_PRESET");
+        assert!(preset_source(false, Arch::AmpereTuring).starts_with("default for RTX 20/30"));
+        assert_eq!(preset_source(false, Arch::Other), "default");
     }
 }
 

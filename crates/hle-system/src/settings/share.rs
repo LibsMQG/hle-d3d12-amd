@@ -783,6 +783,18 @@ mod tests {
         assert_eq!(plan.count(), 2 + 3 + 1 + 5 + 3);
     }
 
+    /// The NVIDIA mid-range profile (`docs/profiles/nvidia-mid-range.ini`):
+    /// every line is an option the menu has, with a value it takes.
+    #[test]
+    fn the_nvidia_mid_range_profile_imports_whole() {
+        let text = include_str!("../../../../docs/profiles/nvidia-mid-range.ini");
+        let plan = plan(&parse(text).expect("the profile parses"));
+        assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+        assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+        assert_eq!(plan.settings.len(), 12);
+        assert!(plan.settings.iter().all(|&(_, pick)| pick.is_some()), "no line is left at default");
+    }
+
     #[test]
     fn a_choice_of_every_option_round_trips() {
         // Each option's every value, as the export would write it.

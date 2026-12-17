@@ -3,6 +3,17 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 NVIDIA DLSS in one click, model K on RTX 20/30, the game's own driver shader cache
+
+- Launcher, NVIDIA cards only: when NVIDIA's DLSS is not installed, Status says so and Get NVIDIA's DLSS gets NVIDIA's own `nvngx_dlss.dll` (310.9.16, about 56 MB) from NVIDIA's DLSS repository, checks its size, its SHA-256 and NVIDIA's signature, and keeps it with NVIDIA's license in `%LOCALAPPDATA%\hle\dlss`, across updates. With it in place DLSS does the upscaling in place of AMD FSR at the same size; Upscaling, NVIDIA DLSS, Off (AMD FSR) goes back. Nothing changes on other cards.
+- Engine, NVIDIA RTX 20 and 30 cards: DLSS asks model K by default (lighter there than M, which needs FP8 tensor math those cards lack); the log says which model and why. Lab: "NVIDIA RTX 20/30: DLSS model K" asks M again (HLE_DLSS_PRESET=M). Community work.
+- Launcher, NVIDIA cards only: Set it of the NVIDIA shader memory also gives the game its own driver shader cache (`%LOCALAPPDATA%\hle\nv-dxcache`, at most 16 GB), so other programs' shaders do not push the game's out. Windows asks for an administrator, as before; the first start after it compiles the shaders once again. HLE_NV_DXCACHE=0 in More leaves the shared one. Community work.
+- Engine, NVIDIA cards only, four shader changes: objects that turned black or gray or flashed (HLE_USER_ZERO), sunlit ground given shadow in squares (HLE_ROUNDED_POINTS), two rules for programs written for 64 lanes (HLE_LANE_FIXES), and a shorter conversion to 16-bit numbers with the same result (HLE_F16_RNE). Each can be turned off in the Lab, "Turn a fix off". The first start after this update makes every shader again on NVIDIA cards, about ten minutes; on other cards none is made again. Community work.
+- Engine, NVIDIA cards only: two more fixed samplers are known from the start, so fewer pipelines are made again at each start. Community work.
+- Lab, "Try something new", off by default, every card: sharper textures with the upscaler (HLE_MIP_BIAS). Community work.
+- A settings profile for mid-range NVIDIA cards, docs/profiles/nvidia-mid-range.ini, to import from F10: light ray-traced shadows, grass 0.5, distance 0.75, crowd and traffic 75 %; textures, lighting and water as they are.
+- Not tried on an NVIDIA card by us: the engine's and the launcher's own tests, every shader of the game translated and checked, and a real download of DLSS.
+
 ## 2026-12-15 Smoother straight card writes, and a fix
 
 - Engine, AMD cards with resizable BAR: a long straight write into the card's memory now holds at most 64 KiB at a time, so another thread that needs the same place waits microseconds, not for the whole write. In the city the waits fell from about 3,700 a frame to about 200, some 0.1 ms a frame in all.

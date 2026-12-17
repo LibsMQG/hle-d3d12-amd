@@ -161,8 +161,12 @@ pub const SWITCHES: &[&str] = &[
 pub const NVIDIA_SWITCHES: &[&str] = &[
     "HLE_BFE_NATIVE",
     "HLE_DIRECT_CONSTANTS",
+    "HLE_F16_RNE",
     "HLE_F16_SHORT",
+    "HLE_LANE_FIXES",
     "HLE_MESH_GROUP",
+    "HLE_ROUNDED_POINTS",
     "HLE_SHORT_FORMS",
+    "HLE_USER_ZERO",
 ];
 // NVIDIA-ONLY END

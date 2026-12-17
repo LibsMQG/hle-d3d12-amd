@@ -495,6 +495,9 @@ let planProg = null;      // how far the count is while it runs: { files, bytes,
 let planWanted = true;    // counted with the next facts: at the opening, after a start, after a change of what is made
 let ffxGet = null;        // Get AMD's DLLs: { busy, text, level }
 let ffxFromStart = false;
+let dlssGet = null;       // Get NVIDIA's DLSS (an NVIDIA card only): { busy, text, level }
+let dlssFromStart = false;
+let dlssOffered = false;  // Play has offered NVIDIA's DLSS once in this window
 let shortcutSay = null;   // { text, level }
 let nvHeap = null;        // the last `nvHeap`: NVIDIA's shader memory for hle.exe { nvidia, mb, want, enough, error }
 let nvHeapBusy = false;   // a change runs: Windows' administrator question is up
@@ -532,7 +535,7 @@ const TABS = {
   home: { title: 'Home', icon: 'home' },
   graphics: { title: 'Graphics', icon: 'graphics', reset: true, desc: 'Screen, upscaling, frame rate and picture quality.',
     groups: [['Display', ['Output', 'Window', 'Stretch', 'NoTearing', 'Hdr', 'HdrMaxNits', 'HdrPaperWhite']],
-      ['Upscaling', ['Fsr', 'FsrVersion', 'Sharpening', '#render', '#ffx']],
+      ['Upscaling', ['Fsr', 'Dlss', 'FsrVersion', 'Sharpening', '#render', '#ffx', '#dlss']],
       ['Frame rate', ['FrameRate', 'FrameGen', 'AntiLag']],
       ['Quality', ['Console', 'TextureDetail', 'Exposure', ...PIC_KEYS.map(k => '#pic:' + k)]],
       ['Overlay and HUD', ['Counter', 'HudScale', 'HudPlacement']]] },
@@ -560,7 +563,7 @@ function tabOf(p) {
 
 const NAMES = {
   Console: 'World detail', Output: 'Resolution', Window: 'Display mode', FrameRate: 'Max frame rate', Hdr: 'HDR',
-  Counter: 'Performance overlay', Fsr: 'Upscaling (AMD FSR)', FrameGen: 'Frame generation', AntiLag: 'AMD Anti-Lag 2',
+  Counter: 'Performance overlay', Fsr: 'Upscaling (AMD FSR)', Dlss: 'NVIDIA DLSS', FrameGen: 'Frame generation', AntiLag: 'AMD Anti-Lag 2',
   SkipMovies: 'Intro videos', Controls: 'Controls', Prompts: 'Button icons', Language: 'F10 menu language', GameLanguage: 'Game language',
   Mods: 'Mods', WarmPreset: 'Shader preparation', PipelineThreads: 'Preparation threads', StreamBudget: 'Streaming memory',
   Build: 'Engine build', Preset: 'Auto-tune for this PC', Cores: 'Processor cores', EmptyLists: 'Skip empty GPU work', FrameTimes: 'Frame time log',
@@ -669,7 +672,7 @@ function twinOf(k) {
   switch (k) {
     case 'Window': return f && f.autoWindow ? (f.autoWindow === 'window' ? 'window' : 'borderless') : '';
     case 'Build': return f && f.autoBuild ? (f.autoBuild === 'diag' ? 'diag' : 'release') : '';
-    case 'Fsr': return f && f.ffx ? (f.ffx.path ? 'performance' : 'off') : '';
+    case 'Fsr': return f && f.ffx ? (f.ffx.path || dlssUsed() ? 'performance' : 'off') : '';
     case 'Console': {
       if (S.Preset === 'off') return 'series-x';
       return pc && pc.cardMB > 0 ? (pc.cardMB < 14 * 1024 ? 'series-s' : 'series-x') : '';
@@ -734,7 +737,7 @@ function liveValue(k) {
   const pc = init && init.pc;
   const f = facts;
   switch (k) {
-    case 'Fsr': return f && f.ffx ? (f.ffx.path ? 'FSR Performance, 50 %' : 'off: AMD files missing') : '';
+    case 'Fsr': return f && f.ffx ? (dlssUsed() ? 'DLSS Performance, 50 %' : f.ffx.path ? 'FSR Performance, 50 %' : 'off: AMD files missing') : '';
     case 'Window': return f && f.autoWindow ? (f.autoWindow === 'window' ? 'windowed' : 'borderless') : '';
     case 'Build': return f && f.autoBuild ? (f.autoBuild === 'diag' ? 'Diagnostic' : 'Release') : '';
     case 'Console':
@@ -974,7 +977,7 @@ function homeWarnings() {
 
 // What changes whether the game starts, or what it does: to fix. The rest is good to know.
 function isFix(w) {
-  return isBlocking(w) || /^(Game:|Settings file|Not built|Agility SDK|Runtime:|AMD FSR files|Page file|Resolution:)/.test(w)
+  return isBlocking(w) || /^(Game:|Settings file|Not built|Agility SDK|Runtime:|AMD FSR files|NVIDIA DLSS|Page file|Resolution:)/.test(w)
     || /^Frame generation needs/.test(w);
 }
 function homeFixes() { return homeWarnings().filter(isFix); }
@@ -1022,13 +1025,25 @@ function statusRows() {
   // AMD's FSR files: only when FSR or frame generation can use them.
   const fw = warnOf(/^AMD FSR files/);
   const f = facts && facts.ffx;
-  if (f && (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path)) {
+  if (f && (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) && !(dlssUsed() && !f.path)) {
     const busy = !!(ffxGet && ffxGet.busy);
     const say = ffxGet && ffxGet.text ? ffxGet.text : '';
     if (f.level === 'ok') add({ id: 'ffx', name: 'AMD FSR files', level: 'ok', state: 'In place', info: say || f.path || '' });
     else add({ id: 'ffx', name: 'AMD FSR files', level: f.level === 'bad' ? 'bad' : 'warn', state: f.path ? 'Check them' : 'Missing', info: busy || say ? say : rest(fw || "Without them the game uses its own upscaler."),
       acts: f.path ? [] : [{ label: busy ? 'Getting them…' : 'Get them', icon: 'update', go: true, id: 'fix-ffx', disabled: busy, onclick: () => getFfx(true) }] });
   }
+  // NVIDIA's DLSS: only on an NVIDIA card, with upscaling and DLSS on.
+  const dw = warnOf(/^NVIDIA DLSS/);
+  const d = facts && facts.dlss;
+  if (d && d.nvidia && S.Dlss !== 'off' && S.Fsr !== 'off') {
+    const busy = !!(dlssGet && dlssGet.busy);
+    const say = dlssGet && dlssGet.text ? dlssGet.text : '';
+    if (d.path) add({ id: 'dlss', name: 'NVIDIA DLSS', level: 'ok', state: d.used ? 'In use' : 'In place',
+      info: say || (d.used ? 'It does the upscaling in place of AMD FSR.' : 'With frame generation on, AMD FSR does the upscaling.') });
+    else add({ id: 'dlss', name: 'NVIDIA DLSS', level: 'warn', state: 'Not installed',
+      info: busy || say ? say : "A sharper picture than AMD FSR at the same size: the game can draw at a lower resolution for more fps. One click gets NVIDIA's own file (" + d.mb + ' MB).',
+      acts: [{ label: busy ? 'Getting it…' : "Get NVIDIA's DLSS", icon: 'update', go: true, id: 'fix-dlss', disabled: busy || !!run, onclick: () => getDlss(true) }] });
+  } else if (dw) used.add(dw);
   // What a start needs from the system's runtimes: missing only when launcher.ps1 says so.
   for (const [id, name, re, what] of [['agility', 'Agility SDK', /^Agility SDK/, 'agility'], ['vcruntime', 'Visual C++ runtime', /^Runtime:/, 'vcruntime']]) {
     if (!facts) continue;
@@ -1080,7 +1095,9 @@ function statusRows() {
     const said = nvHeapSay ? nvHeapSay.text : '';
     if (low) add({ id: 'nvheap', name: 'NVIDIA shader memory', level: 'warn', state: "Driver's 512 MB", info: said || 'The game can close as it enters the world. Windows asks for an administrator.',
       acts: [{ label: nvHeapBusy ? 'Waiting for Windows…' : `Set it to ${nvHeap.want} MB`, icon: 'engine', go: true, id: 'nvheap-set-home', disabled: nvHeapBusy || !!run, title: 'Windows asks for an administrator: answer Yes', onclick: () => nvHeapChange('nvHeapSet') }] });
-    else add({ id: 'nvheap', name: 'NVIDIA shader memory', level: 'ok', state: nvHeap.mb != null ? nvHeap.mb + ' MB' : 'Set', info: said });
+    else if (nvCacheMissing()) add({ id: 'nvheap', name: 'NVIDIA shader cache', level: 'news', state: 'Shared', info: said || "Other programs' shaders can push the game's out of the driver's shared cache, and it compiles them again. One click gives the game its own. Windows asks for an administrator.",
+      acts: [{ label: nvHeapBusy ? 'Waiting for Windows…' : 'Give it its own', icon: 'engine', go: true, id: 'nvheap-cache-home', disabled: nvHeapBusy || !!run, title: 'Windows asks for an administrator: answer Yes', onclick: () => nvHeapChange('nvHeapSet') }] });
+    else add({ id: 'nvheap', name: 'NVIDIA shader memory', level: 'ok', state: nvHeap.mb != null ? nvHeap.mb + ' MB' : 'Set', info: said || (nvHeap.cacheWant ? 'The game has its own shader cache.' : '') });
   }
   // A card without DirectX ray tracing: only after a start found it.
   if (last && last.code === 78) add({ id: 'nort', name: 'Ray tracing', level: 'bad', state: 'Card has none', info: 'The engine did not start the game. It can start with ray tracing off (not tested).',
@@ -1235,7 +1252,7 @@ function chips() {
   out.push(chip(e.level, e.level === 'ok' ? 'Game found' : e.level === 'warn' ? 'Game: check it' : e.path ? 'Not the game' : 'Game not found', e.path));
   out.push(chip(facts.built ? 'ok' : 'bad', facts.built ? 'Engine built' : 'Engine not built'));
   const f = facts.ffx || {};
-  if (S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) {
+  if ((S.Fsr !== 'off' || S.FrameGen !== 'off' || f.path) && !(dlssUsed() && !f.path)) {
     out.push(chip(f.level, f.level === 'ok' ? 'AMD FSR files ready' : f.level === 'warn' ? (f.path ? 'AMD FSR files: check them' : 'No AMD FSR files') : 'AMD FSR files refused'));
   }
   // All well: one chip says so, the parts in its tooltip; a part not right shows itself.
@@ -1284,6 +1301,10 @@ function homeChoice(label, k) {
 // What Home offers for a warning, right there: Browse for the game, AMD's files got, the folder opened.
 function warnAction(w, i) {
   if (/^Game:/.test(w)) return h('button', { class: 'ghost small', id: 'fix-' + i, onclick: () => post('pick\nExe\n' + (S.Exe || '')) }, 'Browse…');
+  if (/^NVIDIA DLSS/.test(w)) {
+    return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(dlssGet && dlssGet.busy) || !!run, onclick: () => getDlss(true) },
+      dlssGet && dlssGet.busy ? 'Getting it…' : "Get NVIDIA's DLSS");
+  }
   if (/^AMD FSR files/.test(w) && !(facts.ffx && facts.ffx.path)) {
     return h('button', { class: 'ghost small', id: 'fix-' + i, disabled: !!(ffxGet && ffxGet.busy), onclick: () => getFfx(true) },
       ffxGet && ffxGet.busy ? 'Getting them…' : 'Get them');
@@ -1351,6 +1372,7 @@ function rowShown(k) {
   if (k === 'HdrMaxNits' || k === 'HdrPaperWhite') return S.Hdr === 'on';
   if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
   if (k === '#nvheap') return !!(nvHeap && nvHeap.nvidia);
+  if (k === 'Dlss' || k === '#dlss') return nvidiaCard();
   return true;
 }
 
@@ -1540,6 +1562,7 @@ function busyWhy() {
   if (updRun) return updRun.engine ? 'The engine is being made: Play when it ends.' : 'An update is running: Play when it ends (Version tab).';
   if (planBusy) return 'Counting the shaders in the cache first (a moment).';
   if (ffxGet && ffxGet.busy) return "Getting AMD's DLLs: " + (ffxGet.text || '…');
+  if (dlssGet && dlssGet.busy) return "Getting NVIDIA's DLSS: " + (dlssGet.text || '…');
   if (anyGetting()) return 'Getting: ' + (Object.values(got).find(g => g && g.busy).text || '…');
   if (emptying) return 'Emptying the caches…';
   return '';
@@ -1557,12 +1580,18 @@ function shortcutButton(id) {
 // NVIDIA's shader memory for hle.exe (the exe's `nvHeap`): still too small while it is the driver's
 // own 512 MB. Home shows a card with the button then; Advanced > System > This PC has it always.
 function nvHeapLow() { return !!(nvHeap && nvHeap.nvidia && !nvHeap.error && (nvHeap.mb == null || nvHeap.mb < nvHeap.enough)); }
+// hle.exe's own shader disk cache (nvHeap.cacheWant; none with HLE_NV_DXCACHE=0) is not the driver's yet.
+function nvCacheMissing() {
+  const norm = d => String(d || '').replace(/[\\/]+$/, '').toLowerCase();
+  return !!(nvHeap && nvHeap.nvidia && !nvHeap.error && nvHeap.cacheWant && norm(nvHeap.cacheDir) !== norm(nvHeap.cacheWant));
+}
 function nvHeapChange(what) { nvHeapBusy = true; nvHeapSay = null; render(); post(what); }
 function nvHeapButton(id) {
-  const done = nvHeap.mb != null && nvHeap.mb >= nvHeap.want;
+  const heapDone = nvHeap.mb != null && nvHeap.mb >= nvHeap.want;
+  const done = heapDone && !nvCacheMissing();
   return h('button', { class: 'ghost' + (done ? ' small' : ''), id, disabled: done || nvHeapBusy || !!run,
     title: 'Windows asks for an administrator: answer Yes', onclick: () => nvHeapChange('nvHeapSet') },
-    done ? '✓ Set' : nvHeapBusy ? 'Waiting for Windows…' : `Set it to ${nvHeap.want} MB`);
+    done ? '✓ Set' : nvHeapBusy ? 'Waiting for Windows…' : heapDone ? 'Give it its own shader cache' : `Set it to ${nvHeap.want} MB`);
 }
 
 function lastCard() {
@@ -1736,7 +1765,7 @@ function bottom() {
     const waiting = !facts && !factsError;
     const busy = busyWhy();
     // AMD's DLLs got after Start offered them: how it went, until the next start.
-    const got = !busy && ffxFromStart && ffxGet && ffxGet.text ? ffxGet : null;
+    const got = !busy && dlssFromStart && dlssGet && dlssGet.text ? dlssGet : !busy && ffxFromStart && ffxGet && ffxGet.text ? ffxGet : null;
     hint = noRepo ? 'Play needs the repository folder: run hle-launcher.exe from target\\<build>\\ there.'
       : blocked ? `Play waits for ${blocked}.`
       : busy ? (planBusy && !updRun && planProg ? planCountView(planProg) : busy)
@@ -1761,8 +1790,17 @@ function bottom() {
 // upscaler without them).
 function startClick() {
   keepNow();
+  const d = facts && facts.dlss;
+  // An NVIDIA card without NVIDIA's DLSS: offered once in this window, before AMD's files.
+  if (d && d.nvidia && !d.path && S.Dlss !== 'off' && S.Fsr !== 'off' && S.FrameGen === 'off' && !dlssOffered) {
+    dlssOffered = true;
+    ask(`NVIDIA's DLSS is not installed. On this NVIDIA card it gives a sharper picture than AMD FSR at the same size, so the game can draw at a lower resolution for more fps. `
+      + `Get it now from NVIDIA's own DLSS SDK on GitHub (v${d.version}, about ${d.mb} MB)? It is checked against the bytes NVIDIA published and NVIDIA's signature; NVIDIA's license comes with it. Not now: the game starts as it is.`,
+    "Get NVIDIA's DLSS", 'Not now', () => getDlss(true), startClick);
+    return;
+  }
   const f = facts && facts.ffx;
-  if (facts && ((S.Fsr !== 'off' && S.Fsr !== 'auto') || S.FrameGen !== 'off') && !(f && f.path)) {
+  if (facts && ((S.Fsr !== 'off' && S.Fsr !== 'auto') || S.FrameGen !== 'off') && !(f && f.path) && !dlssUsed()) {
     ask(`FSR needs AMD's FidelityFX DLLs for PC, and none were found on this PC. Get them now from AMD's own FidelityFX SDK repository on GitHub (v2.4.0, about ${facts.ffxMB} MB)? `
       + "Each file is checked against the bytes AMD published and AMD's signature; AMD's license comes with them. Not now: the title starts with its own upscaler.",
     'Get them', 'Not now', () => getFfx(true), beginStart);
@@ -2146,12 +2184,13 @@ function matches(k, q) {
   if (k === '#play') text = 'start line play.ps1 command all settings list';
   if (k === '#plan') text = 'pipelines in the cache count plan library made at the menu';
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
+  if (k === '#dlss') text = "get nvidia's dlss nvngx_dlss download upscaling geforce rtx";
   if (k === '#shortcut') text = 'desktop shortcut lnk';
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
   if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
   if (k === '#render') text = 'resolution draws shows fsr upscaling what you get';
   if (k === '#pc') text = 'this pc cards threads ram screen preset';
-  if (k === '#nvheap') text = 'nvidia shader memory heap cache 512 device removed crash administrator geforce';
+  if (k === '#nvheap') text = 'nvidia shader memory heap cache 512 device removed crash administrator geforce dxcache disk cache';
   if (k.startsWith('#pic:')) {
     const r = picRow(k.slice(5));
     text = k.slice(5).replace('_', ' ') + ' ' + (r ? r.label + ' ' + r.about : '') + ' rebuilds shaders anti-aliasing taa motion blur render scale sync';
@@ -2308,12 +2347,15 @@ function factRow(k) {
   }
   if (k === '#nvheap') {
     if (!nvHeap || !nvHeap.nvidia) return null;
+    const cacheNow = nvHeap.error || !nvHeap.cacheWant ? ''
+      : nvCacheMissing() ? " Shader cache: the driver's shared one." : ` Shader cache: its own, ${nvHeap.cacheDir}` + (nvHeap.cacheMb === 4294967295 ? ', no cap.' : nvHeap.cacheMb ? `, at most ${nvHeap.cacheMb} MB.` : '.');
     const now = nvHeap.error ? { level: 'warn', text: `Not read: ${nvHeap.error}` }
-      : nvHeap.mb == null ? { level: 'warn', text: "Now: the driver's 512 MB (not set)." }
-      : { level: nvHeapLow() ? 'warn' : 'ok', text: `Now: ${nvHeap.mb} MB.` };
+      : nvHeap.mb == null ? { level: 'warn', text: "Now: the driver's 512 MB (not set)." + cacheNow }
+      : { level: nvHeapLow() ? 'warn' : nvCacheMissing() ? 'note' : 'ok', text: `Now: ${nvHeap.mb} MB.` + cacheNow };
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'NVIDIA shader memory'),
-        h('div', { class: 'note' }, "NVIDIA's driver keeps 512 MB for the shaders it compiled for a program. This game needs more: with it full the driver stops the game as it enters the world (device removed, 0x887A0005). Set it makes a driver profile for hle.exe only, of the size for this card; Windows asks for an administrator. It applies from the next start."),
+        h('div', { class: 'note' }, "NVIDIA's driver keeps 512 MB for the shaders it compiled for a program. This game needs more: with it full the driver stops the game as it enters the world (device removed, 0x887A0005). Set it makes a driver profile for hle.exe only, of the size for this card; Windows asks for an administrator. It applies from the next start."
+          + (nvHeap.cacheWant ? ` The same profile gives the game a shader cache of its own (${nvHeap.cacheWant}, at most ${nvHeap.cacheCap} MB), so other programs' shaders do not push the game's out of the driver's shared one; the first start after compiles them once again. HLE_NV_DXCACHE=0 in More leaves the shared one.` : '')),
         say(now), say(nvHeapSay)),
       h('div', { style: 'display:flex;gap:8px;flex:none;align-items:center' },
         nvHeap.mb != null && !nvHeap.error ? h('button', { class: 'ghost small', id: 'nvheap-remove', disabled: nvHeapBusy || !!run,
@@ -2355,6 +2397,17 @@ function factRow(k) {
       h('button', { class: 'ghost', id: 'get-ffx', disabled: busy || !!run || !facts, onclick: () => getFfx(false) },
         busy ? (kept ? 'Checking them…' : 'Getting them…') : kept ? 'Check them' : "Get AMD's DLLs"));
   }
+  if (k === '#dlss') {
+    const busy = !!(dlssGet && dlssGet.busy);
+    const d = (facts && facts.dlss) || {};
+    const have = !dlssGet && d.path ? { text: `Already on this PC: ${d.path}` + (d.used ? '' : ' (not used with these choices: DLSS off, upscaling off or frame generation on)'), level: 'ok' } : null;
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, "Get NVIDIA's DLSS"),
+        h('div', { class: 'note' }, `NVIDIA cards only. From NVIDIA's own DLSS SDK on GitHub (v${d.version || '?'}, about ${d.mb || '?'} MB), into ${d.home || 'this PC'}: checked against the bytes NVIDIA published and NVIDIA's signature, kept only if right; NVIDIA's license comes with it. It asks first.`),
+        say(dlssGet || have)),
+      h('button', { class: 'ghost', id: 'get-dlss', disabled: busy || !!run || !facts, onclick: () => getDlss(false) },
+        busy ? (d.kept ? 'Checking it…' : 'Getting it…') : d.kept ? 'Check it again' : "Get NVIDIA's DLSS"));
+  }
   if (k === '#shortcut') {
     return h('div', { class: 'row' },
       h('div', { class: 'what' }, h('div', { class: 'name' }, 'Desktop shortcut'),
@@ -2392,11 +2445,13 @@ function renderSize() {
   } else if (!out) out = S.Output;
   const m = /^(\d+)x(\d+)$/.exec(out);
   const ffx = !!(facts && facts.ffx && facts.ffx.path);
-  const mode = S.Fsr === 'auto' ? (ffx ? 'performance' : 'off') : S.Fsr;
+  const dlss = dlssUsed();
+  const mode = S.Fsr === 'auto' ? (ffx || dlss ? 'performance' : 'off') : S.Fsr;
   if (!m) return 'Shown at the resolution picked above.';
   if (mode === 'off') return `Shown at ${out}; the game's own upscaler draws it` + (S.Fsr === 'auto' ? " (AMD's DLLs not found, so FSR stays off)." : '.');
   const f = FSR_SCALE[mode] || 1;
   const w = Math.round(m[1] * f), hh = Math.round(m[2] * f);
+  if (dlss) return f === 1 ? `Drawn and shown at ${out}: NVIDIA DLSS only smooths the edges.` : `The game draws at ${w}x${hh} and NVIDIA DLSS shows it at ${out}.`;
   return f === 1 ? `Drawn and shown at ${out}: FSR only smooths the edges.` : `The game draws at ${w}x${hh} and AMD FSR shows it at ${out}.`
     + (ffx ? '' : " It needs AMD's DLLs: Get AMD's DLLs below.");
 }
@@ -2958,6 +3013,27 @@ function askPlan() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// An NVIDIA card (the first card by the engine's pick, DXGI's vendor id 0x10de), and whether a start
+// with these choices hands the upscaling to NVIDIA's DLSS (launcher.ps1 -Facts, Test-DlssUsed).
+function nvidiaCard() { return !!((init && init.pc && init.pc.vendor === 0x10de) || (facts && facts.dlss && facts.dlss.nvidia)); }
+function dlssUsed() { return !!(facts && facts.dlss && facts.dlss.used); }
+
+// Get NVIDIA's DLSS (launcher.ps1 -GetDlss): asked first, unless Start just offered it.
+function getDlss(fromStart) {
+  if (dlssGet && dlssGet.busy) return;
+  const d = (facts && facts.dlss) || {};
+  const begin = () => { dlssFromStart = fromStart; post('dlss'); };
+  if (fromStart) return begin();
+  if (d.kept) {
+    ask(`NVIDIA's DLSS is already in ${d.home}. Check it again against the bytes NVIDIA published and NVIDIA's signature? `
+      + `Nothing is downloaded while it is right; only if it is not is it got again from NVIDIA (about ${d.mb} MB).`, 'Check it again', 'Not now', begin);
+    return;
+  }
+  ask(`Get NVIDIA's DLSS (nvngx_dlss.dll) from NVIDIA's own DLSS SDK repository on GitHub (v${d.version || '?'}), with NVIDIA's license, `
+    + `about ${d.mb || '?'} MB, into ${d.home || 'this PC'}? It is checked against the bytes NVIDIA published and NVIDIA's signature, and kept only `
+    + "if right. NVIDIA's license applies to it: for NVIDIA cards only.", "Get NVIDIA's DLSS", 'Not now', begin);
+}
+
 // Get AMD's DLLs (launcher.ps1 -GetFidelityFX): asked first, unless Start just offered it.
 function getFfx(fromStart) {
   if (ffxGet && ffxGet.busy) return;
@@ -3442,6 +3518,22 @@ function onMessage(m) {
     case 'getDone': {
       const lines = Array.isArray(m.lines) ? m.lines : [];
       got[m.what] = { busy: false, text: lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`, level: m.code === 0 ? 'ok' : 'bad' };
+      askFacts();
+      render();
+      break;
+    }
+    case 'dlssStarted':
+      dlssGet = { busy: true, text: facts && facts.dlss && facts.dlss.kept ? 'Checking the one already here…' : `Getting it from NVIDIA (${facts && facts.dlss ? facts.dlss.mb : '?'} MB)…`, level: '' };
+      render();
+      break;
+    case 'dlssStep':
+      if (dlssGet && dlssGet.busy) { dlssGet.text = m.text || dlssGet.text; render(); }
+      break;
+    case 'dlssDone': {
+      const lines = Array.isArray(m.lines) ? m.lines : [];
+      let text = lines.length ? lines[lines.length - 1] : `Ended (exit code ${m.code}).`;
+      if (m.code === 0 && dlssFromStart) text += ' Press Play.';
+      dlssGet = { busy: false, text, level: m.code === 0 ? 'ok' : 'bad' };
       askFacts();
       render();
       break;

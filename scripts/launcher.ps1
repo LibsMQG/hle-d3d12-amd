@@ -33,6 +33,13 @@
 #                            are AMD's bytes and signed by AMD, kept: nothing is downloaded again
 #   -CheckFidelityFX         only checks the DLLs already in %LOCALAPPDATA%\hle\fidelityfx the same way,
 #                            downloading nothing (0 when they are all AMD's, else 1)
+#   -GetDlss                 gets NVIDIA's DLSS (nvngx_dlss.dll and NVIDIA's license) from NVIDIA's own DLSS
+#                            SDK repository into %LOCALAPPDATA%\hle\dlss, checked against the bytes NVIDIA
+#                            published and NVIDIA's signature, each step said as it happens (the window's
+#                            Get NVIDIA's DLSS, on an NVIDIA card; it asks first); the ones already there are
+#                            checked first and, right, kept: nothing is downloaded again
+#   -CheckDlss               only checks the files already in %LOCALAPPDATA%\hle\dlss the same way,
+#                            downloading nothing (0 when they are NVIDIA's, else 1)
 #   -Spec                   the choices and their words as JSON (hle-launcher.exe carries them:
 #                            launcher\src\ui\spec.json)
 #   -Facts                   what the window shows of this PC and these choices as JSON: what is found
@@ -56,7 +63,7 @@
 # Every choice is a switch of scripts\play.ps1, one of the engine's settings (docs/environment-variables.md):
 # the window only keeps them and starts play.ps1 with them. What is not chosen here is the engine's own,
 # or the in-game menu's (F10), which keeps its choices in the saves folder. Nothing is downloaded but AMD's
-# DLLs, and only when asked (Get AMD's DLLs on the window's Files tab).
+# DLLs and, on an NVIDIA card, NVIDIA's DLSS, and only when asked (Get AMD's DLLs, Get NVIDIA's DLSS).
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 # CmdletBinding: a word not known (a path cut at a space, unquoted) is an error, not dropped.
 [CmdletBinding(PositionalBinding = $false)]
@@ -75,6 +82,8 @@ param(
     [switch]$Plan,
     [switch]$GetFidelityFX,
     [switch]$CheckFidelityFX,
+    [switch]$GetDlss,
+    [switch]$CheckDlss,
     [string]$Get = '',
     [string]$From = '',
     [long]$Bytes = 0,
@@ -152,6 +161,8 @@ $options = [ordered]@{
         @('1500', '1500 nits'), @('2000', '2000 nits'), @('4000', '4000 nits'))
     HdrPaperWhite   = @(@('auto', '150 nits'), @('100', '100 nits'), @('200', '200 nits'), @('250', '250 nits'), @('300', '300 nits'), @('400', '400 nits'))
     FsrVersion      = @(@('auto', 'Automatic (newest for this card)'), @('4', 'FSR 4'), @('3.1', 'FSR 3.1'))
+    # NVIDIA cards only: NVIDIA's DLSS does the upscaling where its file is here (Get NVIDIA's DLSS).
+    Dlss            = @(@('auto', 'On with an NVIDIA card'), @('off', 'Off (AMD FSR)'))
     Sharpening      = @(@('off', 'Off'), @('0.25', 'Light'), @('0.5', 'Medium'), @('0.75', 'Strong'), @('1', 'Strongest'))
     TextureDetail   = @(@('full', 'Full'), @('1', 'One level lower'), @('2', 'Two levels lower'))
     Exposure        = @(@('0', 'Normal (0)'), @('-1', 'Darker (-1)'), @('-0.5', 'A little darker (-0.5)'), @('0.5', 'A little brighter (+0.5)'), @('1', 'Brighter (+1)'))
@@ -222,6 +233,7 @@ $help = @{
     NoTearing       = 'No torn band across the picture, a little more latency (HLE_NO_TEARING). Leave it allowed on a FreeSync screen.'
     HdrMaxNits      = "The brightest the screen shows, told to the game in HDR (HLE_HDR_MAX_NITS). Set it by hand when highlights look flat or clipped."
     HdrPaperWhite   = 'How bright menus and HUD are in HDR (HLE_HDR_PAPER_WHITE).'
+    Dlss            = "NVIDIA cards only: NVIDIA's DLSS does the upscaling in place of AMD FSR, at the size Upscaling picks (HLE_UPSCALER=dlss). A sharper, steadier picture than FSR at the same size, so a lower size (Performance) still looks good and gives more fps. It needs NVIDIA's file: Get NVIDIA's DLSS. With frame generation on, AMD FSR stays. Nothing changes on other cards."
     FsrVersion      = "Which AMD FSR runs: FSR 4 or FSR 3.1 (HLE_FSR_VERSION). On cards before RDNA 4, FSR 3.1 can show less blocky ghosting in motion. HLE_FSR_VERSION in Windows or More wins over this."
     Sharpening      = "FSR's sharpening of the upscaled picture; nothing with the game's upscaler (HLE_SHARPENING)."
     TextureDetail   = 'Textures one or two levels coarser everywhere, for a card whose memory fills up (HLE_TEXTURE_DETAIL).'
@@ -838,6 +850,143 @@ function Get-FidelityFXFromAmd([string]$Into, [scriptblock]$Say) {
     } finally { if ($web) { $web.Dispose() } }
 }
 
+# Where the window gets NVIDIA's DLSS into (Get NVIDIA's DLSS), kept across updates as AMD's folder is.
+$dlssHome = Join-Path $kept 'dlss'
+# NVIDIA's DLSS as NVIDIA publishes it in its own DLSS SDK repository (NVIDIA/DLSS, tag v310.9.16, the
+# release DLL for 64-bit Windows, and NVIDIA's license beside it): each file got here must be these bytes
+# (SHA-256), and the DLL signed by NVIDIA as well. NVIDIA's license allows it on NVIDIA cards only: the
+# window offers it only on a card whose maker is NVIDIA (0x10de).
+$dlssVersion = '310.9.16'
+$dlssSource = "https://github.com/NVIDIA/DLSS/raw/v$dlssVersion"
+$dlssFiles = @(
+    @{ From = 'lib/Windows_x86_64/rel/nvngx_dlss.dll'; Name = 'nvngx_dlss.dll'; Bytes = 58956912
+        Sha = 'D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E' }
+    @{ From = 'LICENSE.txt'; Name = 'NVIDIA-DLSS-SDK-license.txt'; Bytes = 26620
+        Sha = 'D4216E39EBEF5F9B50A6712EBB37BEEB5379862A67733A9999C651F21592AAF0' }
+)
+$dlssMB = [int][math]::Round((($dlssFiles | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum) / 1MB)
+# The DLL NGX looks for in the model folder (HLE_DLSS_PATH).
+$dlssDll = 'nvngx_dlss.dll'
+
+# The maker of the graphics card the engine starts on, as DXGI names it (0x10de NVIDIA, 0x1002 AMD,
+# 0x8086 Intel; 0 when not known): what the window read from DXGI itself (HLE_LAUNCHER_VENDOR), else
+# Windows' own list of DXGI adapters (HKLM\SOFTWARE\Microsoft\DirectX, each with its VendorId and its own
+# memory), the one with the most memory of its own, as the engine's high-performance pick takes the
+# discrete card; else the first video controller Windows lists. A card taken out of the PC stays on that
+# list, last seen before the list itself was: it does not count.
+$cardVendor = $null
+function Get-CardVendor {
+    if ($null -ne $script:cardVendor) { return $script:cardVendor }
+    # The window names the maker of the card it found; the launcher's tests stand in another's.
+    if ($env:HLE_LAUNCHER_VENDOR -match '^0x([0-9a-fA-F]{1,4})$') { $script:cardVendor = [Convert]::ToInt32($Matches[1], 16); return $script:cardVendor }
+    $vendor = 0
+    try {
+        $best = -1
+        $list = 'HKLM:\SOFTWARE\Microsoft\DirectX'
+        $seen = (Get-ItemProperty -LiteralPath $list -ErrorAction Stop).LastSeen
+        foreach ($k in @(Get-ChildItem -LiteralPath $list -ErrorAction Stop)) {
+            $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+            if (-not $p -or $null -eq $p.VendorId -or [uint32]$p.VendorId -eq 0x1414) { continue }
+            # Last seen over a minute before the list (in 100 ns): a card no longer in this PC.
+            if ($seen -and $p.LastSeen -and ([double]$seen - [double]$p.LastSeen) -gt 6e8) { continue }
+            $mem = $(if ($null -ne $p.DedicatedVideoMemory) { [double]$p.DedicatedVideoMemory } else { 0 })
+            if ($mem -gt $best) { $best = $mem; $vendor = [int][uint32]$p.VendorId }
+        }
+    } catch { }
+    if (-not $vendor) {
+        try {
+            $id = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.PNPDeviceID } | Where-Object { $_ -match 'VEN_([0-9A-F]{4})' }) | Select-Object -First 1
+            if ($id -match 'VEN_([0-9A-F]{4})') { $vendor = [Convert]::ToInt32($Matches[1], 16) }
+        } catch { }
+    }
+    $script:cardVendor = $vendor
+    $vendor
+}
+function Test-NvidiaCard { (Get-CardVendor) -eq 0x10de }
+
+# NVIDIA's DLSS on this PC: HLE_DLSS_PATH of this PC's, the dlss folder beside hle.exe (where the engine
+# looks by itself), or the folder Get NVIDIA's DLSS fills. @{ Path; From }.
+function Find-Dlss($S) {
+    $hasDll = { param($d) $d -and (Test-Path -LiteralPath (Join-Path $d $dlssDll) -PathType Leaf) }
+    if (& $hasDll $env:HLE_DLSS_PATH) { return @{ Path = $env:HLE_DLSS_PATH; From = 'HLE_DLSS_PATH' } }
+    $beside = Join-Path $repo "target\$(Resolve-Build $S)\dlss"
+    if (& $hasDll $beside) { return @{ Path = $beside; From = 'beside hle.exe' } }
+    if (& $hasDll $dlssHome) { return @{ Path = $dlssHome; From = "where Get NVIDIA's DLSS puts it" } }
+    @{ Path = ''; From = '' }
+}
+
+# Whether a start with these choices hands the upscaling to NVIDIA's DLSS: an NVIDIA card, its file here,
+# DLSS not turned off, upscaling on and no frame generation (which stays AMD FSR's).
+function Test-DlssUsed($S) {
+    $S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and $S.FrameGen -eq 'off' -and (Test-NvidiaCard) -and (Find-Dlss $S).Path
+}
+
+# One file got from NVIDIA, checked as Get NVIDIA's DLSS checks it: its size, its SHA-256 against
+# $dlssFiles and, for the DLL, NVIDIA's signature. '' when right, else what is wrong.
+function Test-DlssFile([string]$Path, $F) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "$($F.Name) is not there" }
+    $len = (Get-Item -LiteralPath $Path).Length
+    if ($len -ne $F.Bytes) { return "$($F.Name) has $len bytes, not NVIDIA's $($F.Bytes)" }
+    $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+    if ($sha -ne $F.Sha) { return "$($F.Name) is not the file NVIDIA published (its SHA-256 is $sha)" }
+    if ($F.Name -like '*.dll') {
+        $sig = Get-AuthenticodeSignature -LiteralPath $Path
+        if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=NVIDIA Corporation(,|$)') {
+            return "$($F.Name) does not carry NVIDIA's signature (Windows says $($sig.Status))"
+        }
+    }
+    ''
+}
+
+# The files Get NVIDIA's DLSS left in $Into, each checked again: @() when all are right, else what is
+# wrong with each.
+function Test-DlssKept([string]$Into) {
+    if (-not (Test-Path -LiteralPath $Into -PathType Container)) { return @("$Into is not there") }
+    @($dlssFiles | ForEach-Object { Test-DlssFile (Join-Path $Into $_.Name) $_ } | Where-Object { $_ })
+}
+
+# Gets NVIDIA's DLSS from NVIDIA's repository into $Into, as Get AMD's DLLs does AMD's: those already
+# there checked first and, all right, kept; else into a folder of their own first, each file checked,
+# and only all of them checked take the place of what $Into held. 0 if got or kept, else 1.
+function Get-DlssFromNvidia([string]$Into, [scriptblock]$Say) {
+    if (Test-Path -LiteralPath $Into -PathType Container) {
+        & $Say "Checking the files already in $Into against the bytes NVIDIA published and NVIDIA's signature..."
+        $wrong = @(Test-DlssKept $Into)
+        if (-not $wrong.Count) {
+            & $Say "Already here: NVIDIA's DLSS $dlssVersion in $Into, the same bytes NVIDIA published, signed by NVIDIA. Nothing downloaded."
+            return 0
+        }
+        & $Say "Not all right ($($wrong -join '; ')): getting them again from NVIDIA."
+    }
+    if (Get-Process -Name hle -ErrorAction SilentlyContinue) { & $Say 'Not now: hle.exe is running, and it may hold the DLL open.'; return 1 }
+    $part = "$Into.part"
+    $web = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
+        New-Item -ItemType Directory -Force $part | Out-Null
+        $web = New-Object Net.WebClient
+        $web.Headers['User-Agent'] = 'hle-d3d12-amd start window'
+        $i = 0
+        foreach ($f in $dlssFiles) {
+            $i++
+            & $Say ([string]::Format($en, "{0}/{1}: {2} ({3:N1} MB) from NVIDIA's DLSS SDK, v{4}...", $i, $dlssFiles.Count, $f.Name, ($f.Bytes / 1MB), $dlssVersion))
+            $to = Join-Path $part $f.Name
+            $web.DownloadFile("$dlssSource/$($f.From)", $to)
+            $wrong = Test-DlssFile $to $f
+            if ($wrong) { throw "$wrong, as downloaded" }
+        }
+        if (Test-Path -LiteralPath $Into) { Remove-Item -LiteralPath $Into -Recurse -Force }
+        Move-Item -LiteralPath $part -Destination $Into
+        & $Say "Got: NVIDIA's DLSS $dlssVersion in $Into, the same bytes NVIDIA published, signed by NVIDIA. NVIDIA's license is beside it."
+        0
+    } catch {
+        & $Say "Not got: $($_.Exception.Message). Nothing was kept."
+        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
+        1
+    } finally { if ($web) { $web.Dispose() } }
+}
+
 # The Agility SDK's two DLLs, kept once for every copy on this PC (%LOCALAPPDATA%\hle\agility): Get
 # leaves them there once checked, with their SHA-256 in sha256.txt; a copy (a new install, an update,
 # another folder) that has none in target\<build>\D3D12 gets them from there by itself, each DLL
@@ -1011,11 +1160,13 @@ function Get-VcRuntime([scriptblock]$Say) {
 # ones whose folder this PC has not are removed before play.ps1, so that the program reads this PC's
 # settings file or its own defaults instead of failing on a path that is not here.
 function Clear-ForeignPaths {
-    foreach ($k in 'HLE_GAME_DIR', 'HLE_FSR_PATH') {
+    foreach ($k in 'HLE_GAME_DIR', 'HLE_FSR_PATH', 'HLE_DLSS_PATH') {
         $v = [Environment]::GetEnvironmentVariable($k)
         if (-not $v) { continue }
         $ok = $(if ($k -eq 'HLE_FSR_PATH') {
                 Test-Path -LiteralPath (Join-Path $v $ffxLoader) -PathType Leaf
+            } elseif ($k -eq 'HLE_DLSS_PATH') {
+                Test-Path -LiteralPath (Join-Path $v $dlssDll) -PathType Leaf
             } else { Test-Path -LiteralPath $v -PathType Container })
         if (-not $ok) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     }
@@ -1150,10 +1301,16 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
         })
     $output = $(if ($S.Output -eq 'screen') { Get-ScreenMode } else { $S.Output })
     if ($output -ne 'title' -and $output -ne '3840x2160') { $a.Resolution = $output }
+    # NVIDIA's DLSS where it does the upscaling (Test-DlssUsed): the same size, DLSS named. Turned off
+    # with its file on this PC: FSR named, as the engine's own pick takes DLSS where it is ready.
+    $dlss = Test-DlssUsed $S
     switch ($S.Fsr) {
-        'auto' { }
+        'auto' {
+            if ($dlss) { $a.Upscaler = 'dlss' }
+            elseif ($S.Dlss -eq 'off' -and (Test-NvidiaCard) -and (Find-Dlss $S).Path) { $a.Upscaler = 'fsr' }
+        }
         'off' { $a.Upscaler = 'off' }
-        default { $a.Upscaler = 'fsr'; $a.Scale = $S.Fsr }
+        default { $a.Upscaler = $(if ($dlss) { 'dlss' } else { 'fsr' }); $a.Scale = $S.Fsr }
     }
     if ($S.FrameGen -ne 'off') { $a.FrameGen = $S.FrameGen }
     if ($S.Fsr -ne 'off') {
@@ -1202,6 +1359,12 @@ function Get-PlayArgs($S, [bool]$CachesOnly) {
     if ($S.VehicleCamera -ne 'auto') { $more.HLE_VEHICLE_AUTO_CENTER = $S.VehicleCamera }
     if ($S.KeyboardDriving -ne 'auto') { $more.HLE_KEYBOARD_DRIVING = $(if ($S.KeyboardDriving -eq 'on') { '1' } else { '0' }) }
     if ($S.DataDir) { $more.HLE_DATA_DIR = $S.DataDir }
+    # NVIDIA's DLSS: its folder named for the engine (play.ps1 starts with a clean environment), unless it
+    # is the one beside hle.exe, which the engine finds itself.
+    if ($dlss) {
+        $found = Find-Dlss $S
+        if ($found.From -ne 'beside hle.exe') { $more.HLE_DLSS_PATH = $found.Path }
+    }
     # A card with no DirectX ray tracing: the engine goes on with host ray tracing off instead of
     # stopping (exit code 78). Nothing changes on a card that has it.
     if ($S.NoRayTracing -ne 'stop') { $more.HLE_ALLOW_NO_RT = '1' }
@@ -1416,11 +1579,14 @@ function Get-Warnings($S) {
     elseif (-not (Restore-AgilitySdk $build)) { $w +="Agility SDK: target\$build\D3D12\D3D12Core.dll is missing, so the engine uses Windows' own Direct3D 12. Get it puts it there." }
     if (-not (Test-VcRuntime)) { $w += "Runtime: the Visual C++ runtime (vcruntime140.dll, msvcp140.dll) is not on this PC, and the engine cannot start without it. Get it installs it." }
     $ffxPath = (Find-FidelityFX $S).Path
-    if ($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') {
+    if (($S.Fsr -notin @('off', 'auto') -or $S.FrameGen -ne 'off') -and -not (Test-DlssUsed $S)) {
         $ffx = Test-FidelityFX $ffxPath
         if ($ffx.Level -ne 'ok') { $w += "AMD FSR files: $($ffx.Text)" }
     }
     if ($S.FidelityFX -and $S.FidelityFX -ne $ffxPath -and $ffxPath) { $w += "AMD FSR files: the folder picked ($($S.FidelityFX)) is not on this PC; using $ffxPath." }
+    if ($S.Dlss -ne 'off' -and $S.Fsr -ne 'off' -and (Test-NvidiaCard) -and -not (Find-Dlss $S).Path) {
+        $w += "NVIDIA DLSS: not installed. On this NVIDIA card it gives a sharper picture than AMD FSR at the same size, so the game can draw at a lower resolution for more fps. Get NVIDIA's DLSS gets it from NVIDIA (about $dlssMB MB)."
+    }
     if ($S.FrameGen -ne 'off') {
         if ($S.Fsr -eq 'off') { $w += 'Frame generation needs AMD FSR on: with Upscaling off it stays off.' }
         else { $w += 'Frame generation: turn AFMF off in AMD Software, they do not work together.' }
@@ -2437,6 +2603,7 @@ if ($Facts) {
     if ($s.FidelityFX -and $s.FidelityFX -ne $ffx.Path -and $ffx.Path) {
         $ffxCheck = New-Check $ffxCheck.Level "$($ffxCheck.Text) The folder picked ($($s.FidelityFX)) is not here: using $($ffx.Path)."
     }
+    $dlssFound = Find-Dlss $s
     $build = Resolve-Build $s
     $preset = Resolve-Preset $s
     $built = Join-Path $repo "target\$build\hle.exe"
@@ -2463,6 +2630,11 @@ if ($Facts) {
         # Get AMD's DLLs has already put them where it puts them (each of AMD's sizes: the quick look;
         # Get AMD's DLLs checks their bytes and signature again before it downloads anything).
         ffxKept = [bool](-not @($ffxFiles | Where-Object { $p = Join-Path $ffxHome $_.Name; -not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -eq $_.Bytes) }).Count)
+        # NVIDIA's DLSS (NVIDIA cards only): where it is, whether Get NVIDIA's DLSS has put it in its folder
+        # (NVIDIA's sizes: the quick look), and whether a start with these choices uses it.
+        dlss = [ordered]@{ nvidia = [bool](Test-NvidiaCard); path = $dlssFound.Path; from = $dlssFound.From; used = [bool](Test-DlssUsed $s)
+            kept = [bool](-not @($dlssFiles | Where-Object { $p = Join-Path $dlssHome $_.Name; -not ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).Length -eq $_.Bytes) }).Count)
+            home = $dlssHome; mb = $dlssMB; version = $dlssVersion }
         search = [ordered]@{ notes = @($searchLog); seconds = [math]::Round($searchSeconds, 1); file = $searchLogFile }
     } | ConvertTo-Json -Depth 6 -Compress
     if ($Log) { [IO.File]::WriteAllText($Log, $json, (New-Object Text.UTF8Encoding $false)) } else { $json }
@@ -2493,6 +2665,20 @@ if ($GetFidelityFX) {
         if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
     }
     exit (Get-FidelityFXFromAmd $ffxHome $sayStep)
+}
+if ($GetDlss) {
+    $sayStep = {
+        param([string]$Text)
+        Write-Host $Text
+        if ($Log) { [IO.File]::AppendAllText($Log, $Text + "`r`n", (New-Object Text.UTF8Encoding $false)) }
+    }
+    exit (Get-DlssFromNvidia $dlssHome $sayStep)
+}
+if ($CheckDlss) {
+    $wrong = @(Test-DlssKept $dlssHome)
+    if ($wrong.Count) { Write-Output "Not right: $($wrong -join '; ')"; exit 1 }
+    Write-Output "Right: NVIDIA's DLSS $dlssVersion in $dlssHome, NVIDIA's bytes, signed by NVIDIA."
+    exit 0
 }
 if ($CheckFidelityFX) {
     $wrong = @(Test-FidelityFXKept $ffxHome)

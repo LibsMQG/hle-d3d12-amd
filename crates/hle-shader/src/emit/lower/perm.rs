@@ -611,6 +611,9 @@ mod tests {
                         ud[u.index as usize] = match (u.root, u.slot) {
                             (RootType::Constants, 0) => case[u.dword as usize],
                             (RootType::Table, _) => 0,
+                            // NVIDIA-ONLY BEGIN
+                            (RootType::Other(crate::emit::USER_ZERO), 0) => 0,
+                            // NVIDIA-ONLY END
                             other => return Err(format!("unexpected user data {other:?}")),
                         };
                     }

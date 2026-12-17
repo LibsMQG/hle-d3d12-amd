@@ -135,7 +135,7 @@ static PLAN: Mutex<Job> = Mutex::new(Job::IDLE);
 static UPDATE_CHECK: Mutex<Job> = Mutex::new(Job::IDLE);
 static SETUP_FACTS: Mutex<Job> = Mutex::new(Job::IDLE);
 /// What runs once at a time, and keeps Start back while it runs.
-static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, getting: false, pagefile: false, emptying: false, updating: false });
+static BUSY: Mutex<Busy> = Mutex::new(Busy { ffx: false, dlss: false, getting: false, pagefile: false, emptying: false, updating: false });
 /// The cache folder as `-Caches` last said it (Open the folder).
 static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// What waits for `WM_LATER`.
@@ -162,6 +162,8 @@ impl Job {
 /// Get AMD's DLLs, Set it (the page file), Empty the caches, Update now: running.
 struct Busy {
     ffx: bool,
+    /// Get NVIDIA's DLSS (an NVIDIA card only).
+    dlss: bool,
     getting: bool,
     pagefile: bool,
     emptying: bool,
@@ -792,6 +794,7 @@ fn on_message(text: &str) {
             }
         }
         "ffx" => get_ffx(),
+        "dlss" => get_dlss(),
         "get" => get_thing(rest.trim()),
         "pagefile" => set_pagefile(rest),
         "list" => list_settings(),
@@ -1727,6 +1730,14 @@ fn engine(script: &Path) -> Command {
     if let Some(repo) = &paths().repo {
         c.current_dir(repo);
     }
+    // The card's maker as DXGI gives it here, so that the script and this window mean the same card (one
+    // stood in by a test stays; play.ps1 clears it before hle.exe).
+    if std::env::var_os("HLE_LAUNCHER_VENDOR").is_none() {
+        let (vendor, _) = crate::sysinfo::card();
+        if vendor != 0 {
+            c.env("HLE_LAUNCHER_VENDOR", format!("0x{vendor:x}"));
+        }
+    }
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
     c
 }
@@ -1801,13 +1812,13 @@ fn facts_now() -> String {
     }
 }
 
-/// NVIDIA's shader heap for hle.exe as the driver has it now (`nvheap`): whether the first card is
-/// NVIDIA's, the size set (`None`: the driver's own 512 MiB) or why it is not known, and the size to set.
-fn nv_heap_read() -> (bool, u32, std::result::Result<Option<u32>, String>) {
+/// NVIDIA's shader heap and shader disk cache for hle.exe as the driver has it now (`nvheap`): whether
+/// the first card is NVIDIA's, the size to set, and what is set (`nvheap::Read`) or why it is not known.
+fn nv_heap_read() -> (bool, u32, std::result::Result<crate::nvheap::Read, String>) {
     let (vendor, card_mb) = crate::sysinfo::card();
     let want = crate::nvheap::wanted_mb(card_mb);
     if vendor != crate::nvheap::NVIDIA {
-        return (false, want, Ok(None));
+        return (false, want, Ok(crate::nvheap::Read::default()));
     }
     let now = match paths().repo.as_deref().and_then(crate::nvheap::engine_exe) {
         Some(exe) => crate::nvheap::status(&exe),
@@ -1816,17 +1827,35 @@ fn nv_heap_read() -> (bool, u32, std::result::Result<Option<u32>, String>) {
     (true, want, now)
 }
 
+/// The folder Set it gives hle.exe as its own shader disk cache, none where `HLE_NV_DXCACHE=0` (the
+/// choices' Extra settings, or Windows) leaves the driver's shared one.
+fn nv_cache_wanted() -> Option<PathBuf> {
+    let p = paths();
+    let settings = crate::read_choices(&p.settings, p.settings_given).unwrap_or_default();
+    let env = std::env::var("HLE_NV_DXCACHE").ok();
+    crate::nvheap::cache_on(&choice(&settings, "More"), env.as_deref()).then(|| crate::nvheap::cache_dir(&local_dir()))
+}
+
+/// Whether the driver has `wanted` as hle.exe's shader disk cache (`have`: what it has).
+fn nv_cache_set(have: Option<&str>, wanted: &Path) -> bool {
+    have.is_some_and(|h| Path::new(h.trim_end_matches('\\')).as_os_str().eq_ignore_ascii_case(wanted.as_os_str()))
+}
+
 /// The page's `nvHeap`: what was read, and how a change went (`say`: its level and words).
-fn nv_heap_json(read: &(bool, u32, std::result::Result<Option<u32>, String>), say: Option<(&str, &str)>) -> String {
+fn nv_heap_json(read: &(bool, u32, std::result::Result<crate::nvheap::Read, String>), say: Option<(&str, &str)>) -> String {
     let (nvidia, want, now) = read;
-    let (mb, error) = match now {
-        Ok(mb) => (mb.map_or("null".to_string(), |m| m.to_string()), "null".to_string()),
-        Err(e) => ("null".to_string(), json_str(e)),
+    let num = |v: Option<u32>| v.map_or("null".to_string(), |m| m.to_string());
+    let text = |v: Option<&str>| v.map_or("null".to_string(), json_str);
+    let (mb, cache_dir, cache_mb, error) = match now {
+        Ok(r) => (num(r.mb), text(r.cache_dir.as_deref()), num(r.cache_mb), "null".to_string()),
+        Err(e) => ("null".to_string(), "null".to_string(), "null".to_string(), json_str(e)),
     };
+    let cache_want = nv_cache_wanted().map_or("null".to_string(), |d| json_str(&d.display().to_string()));
     let say = say.map_or("null".to_string(), |(level, text)| format!(r#"{{"level":{},"text":{}}}"#, json_str(level), json_str(text)));
     format!(
-        r#"{{"kind":"nvHeap","nvidia":{nvidia},"mb":{mb},"want":{want},"enough":{},"error":{error},"say":{say}}}"#,
-        crate::nvheap::ENOUGH_MB
+        r#"{{"kind":"nvHeap","nvidia":{nvidia},"mb":{mb},"want":{want},"enough":{},"cacheDir":{cache_dir},"cacheMb":{cache_mb},"cacheWant":{cache_want},"cacheCap":{},"error":{error},"say":{say}}}"#,
+        crate::nvheap::ENOUGH_MB,
+        crate::nvheap::CACHE_MB
     )
 }
 
@@ -1844,15 +1873,28 @@ fn nv_heap_change(set: bool) {
             send(nv_heap_json(&nv_heap_read(), Some(("bad", "Not changed: hle.exe is not in this copy yet."))));
             return;
         };
-        let args = if set { format!("--mb {want}") } else { "--remove".to_owned() };
+        // hle.exe's own shader disk cache (unless HLE_NV_DXCACHE=0): its folder made here first, so that
+        // it is this user's, as the game that writes it.
+        let cache = if set { nv_cache_wanted() } else { None };
+        if let Some(dir) = &cache {
+            let _ = fs::create_dir_all(dir);
+        }
+        let args = if set { crate::nvheap::set_args(want, cache.as_deref()) } else { "--remove".to_owned() };
         let done = crate::nvheap::change(&exe, &args);
         let read = nv_heap_read();
+        let cache_ok = |r: &crate::nvheap::Read| cache.as_deref().is_none_or(|d| nv_cache_set(r.cache_dir.as_deref(), d));
         let say = match (&done, &read.2) {
             (Err(crate::nvheap::Refused::Cancelled), _) => ("warn", "Not changed: Windows' administrator question was answered No.".to_owned()),
             (Err(crate::nvheap::Refused::Failed(why)), _) => ("bad", format!("Not changed: {why}.")),
-            (Ok(()), Ok(Some(mb))) if set && *mb >= want => ("ok", "Set: it applies from the next start of the game.".to_owned()),
-            (Ok(()), Ok(None)) if !set => ("ok", "Taken away: the driver's own 512 MB again.".to_owned()),
-            (Ok(()), Ok(Some(_))) if !set => {
+            (Ok(()), Ok(r)) if set && r.mb.is_some_and(|mb| mb >= want) && cache_ok(r) => {
+                ("ok", "Set: it applies from the next start of the game.".to_owned())
+            }
+            (Ok(()), Ok(r)) if set && r.mb.is_some_and(|mb| mb >= want) => (
+                "warn",
+                "The shader memory is set; the shader cache stays the driver's shared one: the driver did not take its folder, or hle.exe is in another program's profile.".to_owned(),
+            ),
+            (Ok(()), Ok(r)) if !set && r.mb.is_none() => ("ok", "Taken away: the driver's own 512 MB and shared shader cache again.".to_owned()),
+            (Ok(()), Ok(_)) if !set => {
                 ("warn", "hle.exe is in another profile of the driver's: the setting stays there.".to_owned())
             }
             (Ok(()), _) => ("bad", "hle.exe nv-profile ran, but the driver does not show the setting.".to_owned()),
@@ -1948,28 +1990,43 @@ fn not_emptied(text: &str) -> String {
 /// Get AMD's DLLs (`launcher.ps1 -GetFidelityFX`, after the page asked): each step it says sent to
 /// the page as it comes, then how it ended.
 fn get_ffx() {
+    get_kit("-GetFidelityFX", "ffx", "fidelityfx", |b| &mut b.ffx, "Not while a start runs: hle.exe may hold the DLLs open.");
+}
+
+/// Get NVIDIA's DLSS (`launcher.ps1 -GetDlss`, after the page asked, on an NVIDIA card): as Get AMD's
+/// DLLs, its steps as `dlssStarted`, `dlssStep`, `dlssDone`.
+fn get_dlss() {
+    if crate::sysinfo::card().0 != crate::nvheap::NVIDIA {
+        return send(error("NVIDIA's DLSS runs on NVIDIA cards only: this PC's card is not one."));
+    }
+    get_kit("-GetDlss", "dlss", "dlss", |b| &mut b.dlss, "Not while a start runs: hle.exe may hold the DLL open.");
+}
+
+/// One of the downloads of `launcher.ps1` (`switch`): run once at a time (`flag` of [`BUSY`]), each
+/// step it says sent to the page as `<kind>Step` as it comes, then `<kind>Done` with how it ended.
+fn get_kit(switch: &str, kind: &'static str, temp: &str, flag: fn(&mut Busy) -> &mut bool, running: &str) {
     if lock(&RUN).pid != 0 {
-        return send(error("Not while a start runs: hle.exe may hold the DLLs open."));
+        return send(error(running));
     }
     let p = paths();
     let Some(script) = p.script() else { return send(no_script()) };
     {
         let mut b = lock(&BUSY);
-        if b.ffx || b.updating {
+        if *flag(&mut b) || b.updating {
             return;
         }
-        b.ffx = true;
+        *flag(&mut b) = true;
     }
-    let steps = temp_file("fidelityfx", "txt");
+    let steps = temp_file(temp, "txt");
     let _ = fs::remove_file(&steps);
-    let child = match engine(&script).arg("-GetFidelityFX").arg("-Settings").arg(&p.settings).arg("-Log").arg(&steps).spawn() {
+    let child = match engine(&script).arg(switch).arg("-Settings").arg(&p.settings).arg("-Log").arg(&steps).spawn() {
         Ok(c) => c,
         Err(e) => {
-            lock(&BUSY).ffx = false;
+            *flag(&mut lock(&BUSY)) = false;
             return send(error(&format!("powershell.exe did not start: {e}")));
         }
     };
-    send(r#"{"kind":"ffxStarted"}"#.to_string());
+    send(format!(r#"{{"kind":"{kind}Started"}}"#));
     thread::spawn(move || {
         let mut child = child;
         let mut said = String::new();
@@ -1982,7 +2039,7 @@ fn get_ffx() {
             if let Some(line) = read_lines(&steps).pop()
                 && line != said
             {
-                send(format!(r#"{{"kind":"ffxStep","text":{}}}"#, json_str(&line)));
+                send(format!(r#"{{"kind":"{kind}Step","text":{}}}"#, json_str(&line)));
                 said = line;
             }
             thread::sleep(STEPS_EVERY);
@@ -1990,8 +2047,8 @@ fn get_ffx() {
         let lines = read_lines(&steps);
         let _ = fs::remove_file(&steps);
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-        lock(&BUSY).ffx = false;
-        send(format!(r#"{{"kind":"ffxDone","code":{code},"lines":{}}}"#, json_lines(&lines)));
+        *flag(&mut lock(&BUSY)) = false;
+        send(format!(r#"{{"kind":"{kind}Done","code":{code},"lines":{}}}"#, json_lines(&lines)));
     });
 }
 
@@ -2157,7 +2214,7 @@ fn update_now(engine_only: bool) {
     let Some(repo) = p.repo.clone() else { return send(no_script()) };
     {
         let mut b = lock(&BUSY);
-        if b.updating || b.ffx || b.pagefile || b.emptying {
+        if b.updating || b.ffx || b.dlss || b.pagefile || b.emptying {
             return send(error("Something else is running in this window: Update when it ends."));
         }
         b.updating = true;
@@ -2301,6 +2358,9 @@ fn start(preload: bool) {
         let b = lock(&BUSY);
         if b.ffx {
             return send(error("AMD's DLLs are being got: Start when that ends."));
+        }
+        if b.dlss {
+            return send(error("NVIDIA's DLSS is being got: Start when that ends."));
         }
         if b.emptying {
             return send(error("The caches are being emptied: Start in a moment."));

@@ -469,6 +469,46 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_USER_ZERO",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: objects not black or flashing",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The NVIDIA driver can hand a mesh program the settings of an earlier object when the place it reads is fixed: objects then come out black, grey or flashing. Each read adds a number the engine keeps at zero, so the driver cannot reuse the old one. About 0.2 ms a frame.",
+  "look": "objects black, grey or flashing on an NVIDIA card: with this on they should be gone.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_ROUNDED_POINTS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: sun shadow edges in the right place",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. One program that sums up the sun's shadow read a texel one step up and left on NVIDIA, so squares of lit ground could be taken for shadow. It now reads the texel the console reads.",
+  "look": "the sun's shadow on the ground on an NVIDIA card: no lit squares shown as shadow.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_LANE_FIXES",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: two shader fixes for 32-lane cards",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. Programs that swap numbers between lanes keep the console's group size, and one kind of refused program gets its second try. The picture should be right where it could be wrong.",
+  "look": "wrong or missing effects on an NVIDIA card.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_F16_RNE",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: shorter rounding to half precision",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. Rounding a number to half precision takes 17 steps instead of the long form. The same bits, checked on every value.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_HOST_FLOAT",
   "values": ["0"],
   "labels": ["Off (as before)"],
@@ -641,6 +681,16 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_DLSS_PRESET",
+  "values": ["M"],
+  "labels": ["M (as before)"],
+  "label": "NVIDIA RTX 20/30: DLSS model K",
+  "about": "NVIDIA RTX 20 and 30 series cards only, with NVIDIA DLSS on; no effect on other cards. DLSS asks model K: the cards before RTX 40 have no FP8 math, and there the newer model M costs more time a frame. Off asks model M, as before.",
+  "look": "with DLSS on, an RTX 20 or 30 card: the frame rate, and how sharp the picture is in motion.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_PIECES_BY_SIZE",
   "values": ["0"],
   "labels": ["Off (as before)"],
@@ -729,6 +779,16 @@
   "label": "View cache for the heap pass",
   "about": "Every frame the engine makes again a few hundred views of textures that the game points at from new places. On, a view made once is kept in a small store of its own and copied where it is needed, as long as the texture behind it is still the same one, instead of being made again.",
   "look": "frame rate and dips in the dense city; any texture wrong, flickering or missing (a texture that shows another one's picture is this switch). Turn on Graphics card crash report (DRED) with it.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_MIP_BIAS",
+  "values": ["auto-soft", "auto"],
+  "labels": ["Sharper (soft)", "Sharper (NVIDIA's rule)"],
+  "label": "Sharper textures with the upscaler",
+  "about": "Every card. While FSR or DLSS draws the picture smaller and scales it up, the game picks blurrier texture levels than the screen needs. This picks sharper ones: soft by the ratio of the sizes, NVIDIA's rule one step more. Off by default.",
+  "look": "textures on the ground and on walls, sharper; shimmering on fine patterns (if it shimmers, take the soft one).",
   "cost": "",
   "group": "Try something new"
 },

@@ -592,6 +592,149 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// NVIDIA's DLSS got once stays known after the window updates itself, as AMD's DLLs do: it lives in
+    /// `%LOCALAPPDATA%\hle\dlss`, which an update does not touch, and Get NVIDIA's DLSS checks the file
+    /// there first and keeps it, downloading nothing. NVIDIA's real files come from this PC's own folder
+    /// or from `HLE_TEST_DLSS_DIR` (without them the test says so and stops). One byte changed, and the
+    /// check says no.
+    #[cfg(windows)]
+    #[test]
+    fn nvidia_dlss_stays_known_after_an_update() {
+        const FILES: [&str; 2] = ["nvngx_dlss.dll", "NVIDIA-DLSS-SDK-license.txt"];
+        let from = std::env::var_os("HLE_TEST_DLSS_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("hle").join("dlss")));
+        let Some(real) = from.filter(|d| FILES.iter().all(|f| d.join(f).is_file())) else {
+            eprintln!("NVIDIA's DLSS is not on this PC: not checked (Get NVIDIA's DLSS, or HLE_TEST_DLSS_DIR)");
+            return;
+        };
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = std::env::temp_dir().join(format!("hle-launcher-dlss-keep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let kept = local.join("hle").join("dlss");
+        let install = root.join("install");
+        std::fs::create_dir_all(&kept).unwrap();
+        for f in FILES {
+            std::fs::copy(real.join(f), kept.join(f)).unwrap();
+        }
+        let copy_scripts = |to: &Path| {
+            let _ = std::fs::remove_dir_all(to.join("scripts"));
+            std::fs::create_dir_all(to.join("scripts")).unwrap();
+            for e in std::fs::read_dir(repo.join("scripts")).unwrap().flatten() {
+                if e.path().is_file() {
+                    std::fs::copy(e.path(), to.join("scripts").join(e.file_name())).unwrap();
+                }
+            }
+        };
+        let run = |switch: &str| {
+            let out = powershell()
+                .arg("-File")
+                .arg(install.join("scripts").join("launcher.ps1"))
+                .arg(switch)
+                .env("LOCALAPPDATA", &local)
+                .output()
+                .expect("powershell.exe");
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let stamps = || FILES.map(|f| std::fs::metadata(kept.join(f)).unwrap().modified().unwrap());
+
+        copy_scripts(&install);
+        let (code, said) = run("-CheckDlss");
+        assert_eq!(code, Some(0), "before the update: {said}");
+        let before = stamps();
+
+        // Update now: the copy's files replaced by the new version's.
+        copy_scripts(&install);
+        let (code, said) = run("-CheckDlss");
+        assert_eq!(code, Some(0), "after the update, the check: {said}");
+        let (code, said) = run("-GetDlss");
+        assert_eq!(code, Some(0), "after the update, Get NVIDIA's DLSS: {said}");
+        assert!(said.contains("Already here") && said.contains("Nothing downloaded"), "Get NVIDIA's DLSS said: {said}");
+        assert!(!local.join("hle").join("dlss.part").exists(), "a download was started");
+        assert_eq!(stamps(), before, "the kept files were written again");
+
+        // A file that is not NVIDIA's any more: the check says so.
+        let lic = kept.join(FILES[1]);
+        let mut bytes = std::fs::read(&lic).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&lic, bytes).unwrap();
+        let (code, said) = run("-CheckDlss");
+        assert_eq!(code, Some(1), "a changed file passed: {said}");
+        assert!(said.contains("not the file NVIDIA published"), "the check said: {said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// On an NVIDIA card with NVIDIA's DLSS in the launcher's folder, the upscaling goes to DLSS at the
+    /// size picked, and its folder reaches the engine (`HLE_DLSS_PATH`); DLSS turned off, frame
+    /// generation on, or any other card's maker: AMD FSR, as before, and no DLSS folder. Without the
+    /// file a warning says so on an NVIDIA card only. The card's maker is stood in
+    /// (`HLE_LAUNCHER_VENDOR`), the file is a stand-in (only its presence is looked at here).
+    #[cfg(windows)]
+    #[test]
+    fn dlss_takes_the_upscaling_on_an_nvidia_card_only() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let script = repo.join("scripts").join("launcher.ps1");
+        let root = std::env::temp_dir().join(format!("hle-launcher-dlss-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let folder = local.join("hle").join("dlss");
+        std::fs::create_dir_all(&folder).unwrap();
+        let run = |choices: &str, tag: &str, vendor: &str, switch: &str| -> Option<String> {
+            let file = root.join(format!("{tag}.ini"));
+            std::fs::write(&file, choices).expect("choices file written");
+            let out = powershell()
+                .arg("-File")
+                .arg(&script)
+                .arg("-Settings")
+                .arg(&file)
+                .arg(switch)
+                .env("LOCALAPPDATA", &local)
+                .env("HLE_LAUNCHER_VENDOR", vendor)
+                .env_remove("HLE_DLSS_PATH")
+                .env_remove("HLE_FSR_VERSION")
+                .output()
+                .ok()?;
+            assert!(out.status.success(), "launcher.ps1 {switch} failed: {}", String::from_utf8_lossy(&out.stderr));
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        // No file yet: an NVIDIA card is told, another card is not; the start is FSR's either way.
+        let Some(facts) = run("Fsr=performance\r\n", "nofile", "0x10de", "-Facts") else {
+            eprintln!("no powershell.exe here: not checked");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(facts.contains("NVIDIA DLSS: not installed"), "{facts}");
+        assert!(facts.contains(r#""nvidia":true"#), "{facts}");
+        let amd = run("Fsr=performance\r\n", "nofile-amd", "0x1002", "-Facts").expect("ran");
+        assert!(!amd.contains("NVIDIA DLSS") && amd.contains(r#""nvidia":false"#), "{amd}");
+        let line = run("Fsr=performance\r\n", "nofile-args", "0x10de", "-PrintArgs").expect("ran");
+        assert!(line.contains("-Upscaler fsr") && !line.contains("HLE_DLSS_PATH"), "{line}");
+
+        std::fs::write(folder.join("nvngx_dlss.dll"), b"stand-in").unwrap();
+        let line = run("Fsr=performance\r\n", "nv", "0x10de", "-PrintArgs").expect("ran");
+        assert!(line.contains("-Upscaler dlss -Scale performance"), "{line}");
+        assert!(line.contains(&format!("HLE_DLSS_PATH={}", folder.display())), "{line}");
+        let auto = run("", "nv-auto", "0x10de", "-PrintArgs").expect("ran");
+        assert!(auto.contains("-Upscaler dlss") && auto.contains("HLE_DLSS_PATH="), "{auto}");
+        let facts = run("Fsr=performance\r\n", "nv-facts", "0x10de", "-Facts").expect("ran");
+        assert!(!facts.contains("NVIDIA DLSS: not installed") && !facts.contains("AMD FSR files: Not found"), "{facts}");
+        assert!(facts.contains(r#""used":true"#), "{facts}");
+        for (choices, tag, vendor) in [
+            ("Fsr=performance\r\nDlss=off\r\n", "nv-off", "0x10de"),
+            ("Dlss=off\r\n", "nv-auto-off", "0x10de"),
+            ("Fsr=performance\r\nFrameGen=2x\r\n", "nv-fg", "0x10de"),
+            ("Fsr=performance\r\n", "amd", "0x1002"),
+            ("Fsr=performance\r\n", "intel", "0x8086"),
+        ] {
+            let line = run(choices, tag, vendor, "-PrintArgs").expect("ran");
+            assert!(line.contains("-Upscaler fsr") && !line.contains("dlss") && !line.contains("HLE_DLSS_PATH"), "{tag}: {line}");
+        }
+        let off = run("Fsr=off\r\n", "nv-upscaling-off", "0x10de", "-PrintArgs").expect("ran");
+        assert!(off.contains("-Upscaler off") && !off.contains("HLE_DLSS_PATH"), "{off}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The FSR version chosen in the window reaches the engine as `HLE_FSR_VERSION` (`launcher.ps1
     /// -Settings <file> -PrintArgs`, which keeps nothing); Automatic passes none, and the engine picks.
     #[cfg(windows)]

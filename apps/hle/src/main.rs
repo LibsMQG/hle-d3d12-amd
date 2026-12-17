@@ -175,14 +175,23 @@ enum Command {
     /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
-    /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
+    /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes, and the
+    /// shader disk cache's own folder and cap (`0x00199FFF`, `0x00AC8497`).
     #[cfg(windows)]
     NvProfile {
         /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
         #[arg(long, value_name = "MB")]
         mb: Option<u32>,
+        /// Give the profile a shader disk cache folder of its own (a full local path; made if it is
+        /// not there; requires Administrator).
+        #[arg(long = "dxcache-dir", value_name = "DIR")]
+        dxcache_dir: Option<String>,
+        /// The profile's shader disk cache cap: 4096 to 1048576 MiB, or `unlimited` (requires
+        /// Administrator).
+        #[arg(long = "dxcache-mb", value_name = "MB", value_parser = nvprofile::parse_dxcache_mb)]
+        dxcache_mb: Option<u32>,
         /// Remove the "Hle (shader heap)" profile (requires Administrator).
-        #[arg(long, conflicts_with_all = ["mb", "exes"])]
+        #[arg(long, conflicts_with_all = ["mb", "dxcache_dir", "dxcache_mb", "exes"])]
         remove: bool,
         /// Extra executable names to include alongside `hle.exe`.
         #[arg(long = "exe", value_name = "EXE")]
@@ -302,12 +311,13 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]
-        Command::NvProfile { mb, remove, exes } => {
+        Command::NvProfile { mb, dxcache_dir, dxcache_mb, remove, exes } => {
             let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
             if remove {
                 nvprofile::remove()
-            } else if let Some(mb) = mb {
-                nvprofile::install(mb, &names)
+            } else if mb.is_some() || dxcache_dir.is_some() || dxcache_mb.is_some() {
+                let opts = nvprofile::InstallOptions { heap_mb: mb, dxcache_dir, dxcache_mb };
+                nvprofile::install(&opts, &names)
             } else {
                 nvprofile::status(&names)
             }
@@ -352,7 +362,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn nv_profile_remove_rejects_install_and_executable_arguments() {
-        for args in [["--mb", "1024"], ["--exe", "other.exe"]] {
+        for args in [["--mb", "1024"], ["--exe", "other.exe"], ["--dxcache-dir", r"C:\x\nv"], ["--dxcache-mb", "16384"]] {
             let parsed = Cli::try_parse_from(["hle", "nv-profile", "--remove", args[0], args[1]]);
             assert_eq!(
                 parsed.err().unwrap().kind(),
@@ -364,6 +374,13 @@ mod tests {
             Cli::try_parse_from(["hle", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
                 .is_ok()
         );
+        assert!(
+            Cli::try_parse_from(["hle", "nv-profile", "--mb", "2048", "--dxcache-dir", r"D:\Users\me\AppData\Local\hle\nv-dxcache", "--dxcache-mb", "unlimited"])
+                .is_ok()
+        );
+        for refused in ["0", "100", "lots"] {
+            assert!(Cli::try_parse_from(["hle", "nv-profile", "--dxcache-mb", refused]).is_err(), "{refused}");
+        }
     }
 
     #[test]

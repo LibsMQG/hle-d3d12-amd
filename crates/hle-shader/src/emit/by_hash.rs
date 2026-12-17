@@ -323,6 +323,16 @@ const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
 /// refuses the pipeline of the program with the atomic add. What the program adds and what
 /// the driver refuses: with the entries.
 const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
+// NVIDIA-ONLY BEGIN
+
+/// Programs whose point samples through an immediate sampler that rounds (truncation bit clear)
+/// move their coordinates up by half the console's grid step, so the host reads the texel the
+/// console rounds to at an edge (`lower`, `point_rounds`): on an NVIDIA host only, whose
+/// sampler reads the texel before an edge there (`lower::rounded_points_wanted`). Each entry's
+/// comment says which samples read at texel edges and what reading the texel before them
+/// breaks. (Community finding.)
+const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
+// NVIDIA-ONLY END
 
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -343,14 +353,39 @@ pub(super) struct Lowering {
     pub ordered_views: bool,
     /// [`EXCHANGED_ADDS`].
     pub exchanged_adds: bool,
+    // NVIDIA-ONLY BEGIN
+    /// [`ROUNDED_POINT_SAMPLES`], on an NVIDIA host.
+    pub rounded_points: bool,
+    // NVIDIA-ONLY END
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
 
 /// The lowering details of the program in `c`.
 pub(super) fn lowering(c: &Container) -> Lowering {
+    // NVIDIA-ONLY BEGIN
+    #[cfg(test)]
+    if let Some(l) = TEST_LOWERING.get() {
+        return l;
+    }
+    // NVIDIA-ONLY END
     lowering_of(hash(c))
 }
+// NVIDIA-ONLY BEGIN
+
+#[cfg(test)]
+thread_local! {
+    /// What [`lowering`] gives every program on this thread instead ([`set_test_lowering`]).
+    static TEST_LOWERING: std::cell::Cell<Option<Lowering>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes [`lowering`] give `l` for every program on this thread (None: by hash again); returns
+/// what held before.
+#[cfg(test)]
+pub(super) fn set_test_lowering(l: Option<Lowering>) -> Option<Lowering> {
+    TEST_LOWERING.replace(l)
+}
+// NVIDIA-ONLY END
 
 fn lowering_of(h: u64) -> Lowering {
     Lowering {
@@ -362,6 +397,10 @@ fn lowering_of(h: u64) -> Lowering {
         own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
+        // NVIDIA-ONLY BEGIN
+        // (an NVIDIA host alone: every other host's details, and key, stay as they were)
+        rounded_points: super::host_nvidia() && ROUNDED_POINT_SAMPLES.contains(&h),
+        // NVIDIA-ONLY END
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
@@ -380,6 +419,9 @@ thread_local! {
             own_barriers: None,
             ordered_views: false,
             exchanged_adds: false,
+            // NVIDIA-ONLY BEGIN
+            rounded_points: false,
+            // NVIDIA-ONLY END
             uint_buffer: None,
         }) };
 }
@@ -657,7 +699,10 @@ fn rules_digest_with_scoped(
     let l = lowering_of(h);
     if l != Lowering::default() {
         let Lowering {
-            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, uint_buffer,
+            // NVIDIA-ONLY BEGIN
+            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, rounded_points, uint_buffer,
+            // NVIDIA-ONLY WAS|            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, uint_buffer,
+            // NVIDIA-ONLY END
         } = l;
         push_tag!(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -677,6 +722,13 @@ fn rules_digest_with_scoped(
             f.u64(u64::from(user_data));
             f.u32(dword);
         }
+        // NVIDIA-ONLY BEGIN
+        // (fed only when on, an NVIDIA host's, so the keys of the programs listed before it stay
+        // as they were)
+        if rounded_points {
+            f.u64(9);
+        }
+        // NVIDIA-ONLY END
         any = true;
     }
     if idle_lds_reads_of(h) {
@@ -802,7 +854,11 @@ mod tests {
     /// depend on the order.
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 12] = [
+        // NVIDIA-ONLY BEGIN
+        let tables: [(&str, Vec<u64>); 13] = [
+            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
+        // NVIDIA-ONLY WAS|        let tables: [(&str, Vec<u64>); 12] = [
+        // NVIDIA-ONLY END
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),

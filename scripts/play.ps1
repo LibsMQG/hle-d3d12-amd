@@ -9,8 +9,9 @@
 # -Window       window (the default) or borderless; HLE_DISPLAY_MODE. Alt+Enter switches it in game.
 # -Resolution   title (the title's own 3840x2160, the default), screen, or 2560x1440, 1920x1080,
 #               1664x936, 1280x720, or the native ultrawide 3440x1440, 5120x1440; HLE_RESOLUTION
-# -Upscaler     auto (the default: the engine's pick, FSR where AMD's loader is found, else the
-#               title's own), fsr, or off (the title's own); HLE_UPSCALER
+# -Upscaler     auto (the default: the engine's pick, DLSS where NVIDIA's is ready, else FSR where
+#               AMD's loader is found, else the title's own), dlss, fsr, or off (the title's own);
+#               HLE_UPSCALER
 # -Scale        with an upscaler: native, ultra quality, quality, balanced, performance (the
 #               engine's default), ultra performance; HLE_UPSCALER_SCALE
 # -FrameGen     off (the default), 2x .. 6x; HLE_FRAME_GENERATION (needs an upscaler)
@@ -36,7 +37,7 @@ param(
     [ValidateSet('auto', 'series-x', 'series-s')][string]$Console = 'auto',
     [ValidateSet('window', 'borderless')][string]$Window = 'window',
     [string]$Resolution = 'title',
-    [ValidateSet('auto', 'fsr', 'off')][string]$Upscaler = 'auto',
+    [ValidateSet('auto', 'dlss', 'fsr', 'off')][string]$Upscaler = 'auto',
     [string]$Scale = '',
     [ValidateSet('off', '2x', '3x', '4x', '5x', '6x')][string]$FrameGen = 'off',
     [string]$FidelityFX = '',
