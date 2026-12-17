@@ -230,6 +230,37 @@ kbd{font-family:var(--mono);font-size:11px;color:var(--text);background:#2E2438;
 .ftsave{color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
 .ftdate{color:var(--mute2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .ftn{color:var(--mute2);font-size:12px;white-space:nowrap;text-align:right}
+.slotgrid{display:grid;gap:14px;height:min(560px,calc(100vh - 250px));min-height:360px}
+.slotcol{min-width:0;display:flex;flex-direction:column;overflow:hidden;padding:0}
+.slotcol>.head{display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:1px solid var(--cardline)}
+.slotcol>.head h2{margin:0;flex:1;font-size:15px}
+.slotcol>.list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.slotrow{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--cardline)}
+.slotrow.from{background:#2E2230}
+.slotrow .sl{width:84px;flex:none;font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mute2)}
+.slotrow .sl.auto{color:var(--warn)}
+.slotrow .nm{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.slotrow button{flex:none;white-space:nowrap}
+.slotrow .nm b{font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slotrow.free .nm b{color:var(--mute);font-weight:500}
+.hday{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute2);margin:10px 16px 2px}
+.hfolder{font-size:11.5px;color:var(--mute2);margin:10px 16px 2px;display:flex;gap:8px;align-items:center}
+.hfolder span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hitem{display:flex;align-items:center;gap:10px;margin:3px 12px;padding:7px 10px;border-radius:8px;background:#120E19;border:1px solid var(--cardline);color:var(--text);text-align:left;font:inherit}
+.hitem:hover:not(:disabled){border-color:#4E4058}
+.hitem.on{background:#2E2230;border-color:var(--warn)}
+.hitem .t{width:40px;flex:none;font-size:12px;color:var(--mute2);font-variant-numeric:tabular-nums}
+.hitem .nm{flex:1;min-width:0}
+.hitem .nm b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hitem .nm small{font-size:11px;color:var(--mute2)}
+.hitem .nm small.now{color:var(--warn)}
+.hitem .nm small.bk{color:var(--ok)}
+.hitem .go{flex:none;font-size:12px;white-space:nowrap;color:#FFD9C2}
+.hitem.on .go{color:var(--warn)}
+.slotrail{min-width:0;padding:14px 0;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--soft);cursor:pointer;font:inherit}
+.slotrail span{writing-mode:vertical-rl;font-size:12px;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.slotbanner{display:flex;align-items:center;gap:12px;background:#3A2A20;border:1px solid #7A5A33;border-radius:10px;padding:10px 14px}
+.slotbanner span{flex:1}
 .ftmore{padding:4px 14px 12px;display:flex;flex-direction:column;gap:8px}
 .savetag{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.06em;padding:1px 7px;border-radius:999px;vertical-align:1px}
 .savetag.auto{background:#5A4A63;color:#FFF6F2}
@@ -3651,6 +3682,135 @@ function renderLab() {
 }
 
 let savesQuery = '';
+// The slots of the folder in use, as the game's Load menu has them, its history (its saves and its
+// backups'), and the saves of the other folders. A save moves to another slot (with one there, the two
+// change places), or one from the history or another folder is loaded into a slot; each change backs up
+// everything first, and Undo the last change puts that backup back.
+let savesMode = null;       // null, {kind:'move', from}, {kind:'put', src:{data,title,container,name,when,key}}
+let savesFree = false;      // every free slot shown
+let savesUndoDir = '';      // the backup the last slot change made
+let savesOthersShut = false;
+try { savesOthersShut = localStorage.getItem('hle-saves-others') === 'shut'; } catch (e) { savesOthersShut = false; }
+const SLOTS = ['SARC0015', ...Array.from({ length: 15 }, (_, i) => 'SARC00' + String(i).padStart(2, '0'))];
+const slotName = c => (/^SARC0015$/i.test(c) ? L('Autosave', 'Automatico') : L('Manual', 'Manuale') + ' ' + ((parseInt(String(c).slice(4), 10) + 1) || c));
+const hhmm = secs => { const d = new Date(secs * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+function dayText(secs) {
+  if (!secs) return '-';
+  const d = new Date(secs * 1000), now = new Date();
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  if (days === 0) return L('Today', 'Oggi');
+  if (days === 1) return L('Yesterday', 'Ieri');
+  const it = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+  const en = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  return LANG === 'it' ? `${d.getDate()} ${it[d.getMonth()]}${d.getFullYear() !== now.getFullYear() ? ' ' + d.getFullYear() : ''}`
+    : `${d.getDate()} ${en[d.getMonth()]}${d.getFullYear() !== now.getFullYear() ? ' ' + d.getFullYear() : ''}`;
+}
+const shortWhen = secs => dayText(secs) + ' ' + hhmm(secs);
+function setOthersShut(v) {
+  savesOthersShut = v;
+  try { localStorage.setItem('hle-saves-others', v ? 'shut' : 'open'); } catch (e) { /* this window only */ }
+  render();
+}
+const EYE = '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>';
+const EYE_OFF = '<path d="M3 3l18 18"/><path d="M10.6 5.1A10.8 10.8 0 0112 5c6.4 0 10 7 10 7a17 17 0 01-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 005.4-1.6"/><path d="M9.9 9.9a3 3 0 004.2 4.2"/>';
+function eye(off) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [k, v] of Object.entries({ width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
+  s.innerHTML = off ? EYE_OFF : EYE;
+  return s;
+}
+
+// The three columns: the slots, this folder's history, the other folders' saves (only when there are some).
+function slotsBoard(sv, otherPlaces, busy, why) {
+  const m = sv.mine, mode = savesMode;
+  const bySlot = {};
+  for (const s of m.saves) bySlot[String(s.container).toUpperCase()] = s;
+  const send = (what, text) => { savesBusy = true; savesMode = null; render(); post(what + '\n' + text); };
+  const firstFree = SLOTS.find(c => !bySlot[c]);
+  const shown = SLOTS.filter(c => bySlot[c] || savesFree || mode || c === firstFree);
+  const freeN = SLOTS.filter(c => !bySlot[c]).length;
+  const rows = shown.map(c => {
+    const s = bySlot[c], isFrom = mode && mode.kind === 'move' && mode.from === c;
+    let act = null;
+    if (mode && mode.kind === 'move' && !isFrom) {
+      act = h('button', { class: 'primary small', id: 'slot-here-' + c, disabled: busy, onclick: () => send('savesSlotMove', `${m.data}\n${m.title}\n${mode.from}\n${c}`) },
+        s ? L('Swap here', 'Scambia qui') : L('Move here', 'Sposta qui'));
+    } else if (mode && mode.kind === 'put') {
+      const same = mode.src.data === m.data && String(mode.src.container).toUpperCase() === c;
+      act = same ? h('span', { class: 'note' }, L('it is here', 'è qui'))
+        : h('button', { class: 'primary small', id: 'slot-load-' + c, disabled: busy, onclick: () => send('savesSlotPut', `${mode.src.data}\n${mode.src.title}\n${mode.src.container}\n${m.data}\n${m.title}\n${c}`) }, L('Load here', 'Carica qui'));
+    } else if (!mode && s) {
+      act = h('button', { class: 'ghost small', id: 'slot-move-' + c, disabled: busy, title: why || L('Move this save to another slot; with one there, the two change places', 'Sposta questo salvataggio in un altro slot; se quello è occupato, i due si scambiano di posto'),
+        onclick: () => { savesMode = { kind: 'move', from: c }; render(); } }, L('Move to…', 'Sposta in…'));
+    }
+    return h('div', { class: 'slotrow' + (s ? '' : ' free') + (isFrom ? ' from' : '') },
+      h('span', { class: 'sl' + (c === 'SARC0015' ? ' auto' : '') }, slotName(c)),
+      h('div', { class: 'nm' }, h('b', null, s ? saveName(s) : L('Free', 'Libero')), s ? h('span', { class: 'savedate' }, shortWhen(s.when)) : null),
+      act);
+  });
+  const slotsCol = h('section', { class: 'card slotcol', 'aria-label': L("The game's slots", 'Gli slot del gioco') },
+    h('div', { class: 'head' }, h('h2', { class: 'disp' }, L("The game's slots", 'Gli slot del gioco')), h('span', { class: 'note' }, L('As in the Load menu', 'Come nel menu Carica'))),
+    h('div', { class: 'list' }, rows,
+      mode ? null : h('button', { class: 'more', id: 'slots-free', style: 'margin:8px 16px;align-self:flex-start', onclick: () => { savesFree = !savesFree; render(); } },
+        savesFree ? L('Hide the free slots', 'Nascondi gli slot liberi') : L(`Show every free slot (${freeN})`, `Mostra tutti gli slot liberi (${freeN})`))));
+
+  // A save to load: picked here, then a slot on the left.
+  const pickable = (src, label, tag, tagClass, timeText) => {
+    const on = mode && mode.kind === 'put' && mode.src.key === src.key;
+    return h('button', { class: 'hitem' + (on ? ' on' : ''), 'aria-pressed': String(!!on), disabled: busy, title: why || src.data,
+      onclick: () => { savesMode = on ? null : { kind: 'put', src }; render(); } },
+      timeText != null ? h('span', { class: 't' }, timeText) : null,
+      h('span', { class: 'nm' }, h('b', null, label), h('small', { class: tagClass }, tag)),
+      h('span', { class: 'go' }, on ? L('chosen', 'scelto') : L('Load…', 'Carica…')));
+  };
+  const past = sv.history || [];
+  const days = [];
+  for (const p of past) {
+    const d = dayText(p.when);
+    const g = days.find(x => x.day === d);
+    const item = pickable({ data: p.data, title: m.title, container: p.container, name: saveName(p), when: p.when, key: 'h:' + p.data + ':' + p.container + ':' + p.when },
+      saveName(p), p.now ? L('now in ', 'ora in ') + slotName(p.container) : L('backup · was in ', 'backup · era in ') + slotName(p.container), p.now ? 'now' : 'bk', hhmm(p.when));
+    if (g) g.items.push(item); else days.push({ day: d, items: [item] });
+  }
+  const histCol = h('section', { class: 'card slotcol', 'aria-label': L("This folder's history", 'Cronologia di questa cartella') },
+    h('div', { class: 'head', style: 'flex-direction:column;align-items:stretch;gap:2px' },
+      h('h2', { class: 'disp' }, L("This folder's history", 'Cronologia di questa cartella')),
+      h('span', { class: 'note' }, L('Its saves and its backups, newest first. Pick one, then the slot on the left to load it into.', 'I salvataggi e i backup di questa cartella, dal più recente. Scegline uno, poi a sinistra lo slot dove caricarlo.'))),
+    h('div', { class: 'list' }, days.length ? days.map(d => [h('div', { class: 'hday' }, d.day), d.items])
+      : h('div', { class: 'note', style: 'padding:12px 16px' }, L('Nothing yet: the game saves here, and each backup adds its saves.', 'Ancora niente: il gioco salva qui, e ogni backup aggiunge i suoi salvataggi.'))));
+
+  const nOthers = otherPlaces.reduce((n, o) => n + o.saves.length, 0);
+  let othersCol = null, cols = 'minmax(0,1.2fr) minmax(0,1fr)';
+  if (otherPlaces.length && !savesOthersShut) {
+    cols = 'minmax(0,1.15fr) minmax(0,1fr) minmax(0,.9fr)';
+    othersCol = h('section', { class: 'card slotcol', 'aria-label': L('Other saves', 'Altri salvataggi') },
+      h('div', { class: 'head', style: 'flex-wrap:wrap' },
+        h('h2', { class: 'disp' }, L('Other saves', 'Altri salvataggi')),
+        h('button', { class: 'ghost small', id: 'saves-others-hide', title: L('Hide', 'Nascondi'), 'aria-label': L('Hide the other saves', 'Nascondi gli altri salvataggi'), onclick: () => setOthersShut(true) },
+          eye(false), ' ', L('Hide', 'Nascondi')),
+        h('span', { class: 'note', style: 'flex-basis:100%' }, L('Found in other folders of this PC. They load the same way; the folder in use stays.', 'Trovati in altre cartelle di questo PC. Si caricano allo stesso modo; la cartella in uso non cambia.'))),
+      h('div', { class: 'list' }, otherPlaces.map(o => [
+        h('div', { class: 'hfolder', title: o.data }, h('span', null, folderName(o.data, sv)),
+          h('button', { class: 'more', disabled: busy, title: why || L('The next starts load the saves of this folder and save there', 'Le prossime partite caricano i salvataggi di questa cartella e salvano lì'),
+            onclick: () => ask(L(`Use the saves of "${folderName(o.data, sv)}"? The next starts load them and save there.`, `Usare i salvataggi di "${folderName(o.data, sv)}"? Le prossime partite li caricano e salvano lì.`),
+              L('Use these saves', 'Usa questi'), L('Not now', 'Non ora'), () => { S.DataDir = o.data; S.More = moreWithData(''); savesMode = null; changed(); askSaves(); }) }, L('Use this folder', 'Usa questa cartella'))),
+        o.saves.slice().sort((x, y) => y.when - x.when).map(s => pickable({ data: o.data, title: o.title, container: s.container, name: saveName(s), when: s.when, key: 'o:' + o.data + ':' + s.container },
+          saveName(s), shortWhen(s.when) + ' · ' + slotName(s.container), '', null))])));
+  } else if (otherPlaces.length) {
+    cols = 'minmax(0,1.2fr) minmax(0,1fr) 46px';
+    othersCol = h('button', { class: 'card slotrail', id: 'saves-others-show', title: L('Show the other saves', 'Mostra gli altri salvataggi'), 'aria-label': L('Show the other saves', 'Mostra gli altri salvataggi'), onclick: () => setOthersShut(false) },
+      eye(true), h('span', null, L(`Other saves (${nOthers})`, `Altri salvataggi (${nOthers})`)));
+  }
+  const banner = !mode ? null : h('div', { class: 'slotbanner', role: 'status' },
+    h('span', null, mode.kind === 'move'
+      ? L(`Choose where to move "${saveName(bySlot[mode.from] || { name: '', container: mode.from })}" (${slotName(mode.from)}). To a free slot it moves; to a taken one the two change places.`,
+        `Scegli dove spostare "${saveName(bySlot[mode.from] || { name: '', container: mode.from })}" (${slotName(mode.from)}). In uno slot libero si sposta; in uno occupato i due si scambiano di posto.`)
+      : L(`Choose the slot to load "${mode.src.name}" (${shortWhen(mode.src.when)}) into. If it is taken, what is there stays in the backup.`,
+        `Scegli lo slot dove caricare "${mode.src.name}" (${shortWhen(mode.src.when)}). Se è occupato, quello che c'è resta nel backup.`)),
+    h('button', { class: 'ghost small', id: 'slots-cancel', onclick: () => { savesMode = null; render(); } }, L('Cancel', 'Annulla')));
+  return [banner, h('div', { class: 'slotgrid', style: 'grid-template-columns:' + cols }, slotsCol, histCol, othersCol)];
+}
+
 function renderSaves() {
   const sv = saves;
   if (!sv) return h('div', { class: 'scroll' }, h('div', { class: 'card pane' }, h('div', { class: 'note' }, savesAsked ? 'Looking for your saves…' : '')));
@@ -3701,8 +3861,11 @@ function renderSaves() {
         h('h2', { class: 'disp', style: 'flex:1' }, 'Your saves'),
         h('span', { class: 'note' }, m.saves.length ? count(m.saves.length) : '')),
       where(mineName, m.data),
-      m.saves.length ? saveRows(m.saves) : h('div', { class: 'say' }, 'No saves yet: the game makes them here the first time it saves.'),
+      m.saves.length ? null : h('div', { class: 'say' }, 'No saves yet: the game makes them here the first time it saves.'),
       h('div', { class: 'btnrow' },
+        h('button', { class: 'ghost', id: 'slots-undo', disabled: busy || !savesUndoDir, title: notWhile || (savesUndoDir ? L('The slots as they were before the last change', "Gli slot com'erano prima dell'ultimo cambio") : L('No change to undo', 'Nessun cambio da annullare')),
+          onclick: () => { const u = savesUndoDir; savesUndoDir = ''; savesBusy = true; savesMode = null; render(); post(`savesUndo\n${u}\n${m.data}\n${m.title}`); } },
+          icon('undo', 'width:15px;height:15px'), ' ', L('Undo the last change', "Annulla l'ultimo cambio")),
         h('button', { class: 'primary', disabled: busy || !m.saves.length, title: notWhile,
           onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, icon('save', 'width:15px;height:15px'), ' ', savesBusy ? 'Working…' : 'Back up now'),
         restoreButton(),
@@ -3715,6 +3878,9 @@ function renderSaves() {
 
   // 2. The other folders as one table, newest save first: a search, the first five, a row opens its saves.
   const rest = sv.others.filter(o => o !== found);
+  // Slots can change only with no game open (this window's or another).
+  const slotWhy = run || gameOpenElsewhere ? L('Not while the game is open: it writes its saves', 'Non mentre il gioco è aperto: scrive i suoi salvataggi') : null;
+  const board = found ? null : slotsBoard(sv, rest.filter(o => !o.backup && o.title === m.title), busy || !!slotWhy, slotWhy);
   const games = rest.filter(o => !o.backup).sort((x, y) => ((newestSave(y.saves) || {}).when || 0) - ((newestSave(x.saves) || {}).when || 0));
   const backups = rest.filter(o => o.backup).sort((x, y) => backupWhen(y, sv).key.localeCompare(backupWhen(x, sv).key));
   const q = savesQuery.trim().toLowerCase();
@@ -3775,7 +3941,7 @@ function renderSaves() {
     allB ? null : h('button', { class: 'ghost small', style: 'align-self:flex-start', onclick: () => { savesAll.add('backups'); render(); } }, `Show all ${backups.length}`));
 
   return h('div', { class: 'scroll', 'data-scroll': 'tab-saves' },
-    main, said, others,
+    main, said, board, found ? others : null,
     secBox('saves', 'Backups', backupList, 0),
     h('div', { class: 'note', style: 'margin-top:4px' }, 'Names and dates as the game shows them; the completion percentage shows only in the game. '
       + 'Nothing here deletes a save.'));
@@ -4461,6 +4627,8 @@ function onMessage(m) {
       saves = m;
       savesAsked = false;
       savesBusy = false;
+      if (m.said && m.said.undo) savesUndoDir = m.said.undo;
+      if (savesMode && savesMode.kind === 'move' && !(m.mine.saves || []).some(s => String(s.container).toUpperCase() === savesMode.from)) savesMode = null;
       if (page === 'saves' || page === 'home') render();
       shoot();
       break;

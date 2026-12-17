@@ -446,6 +446,201 @@ pub(crate) fn copy_in(from: &Path, data: &Path, title: &str, backups: &Path, sta
     Ok(kept)
 }
 
+/// A slot of the game's load menu: `SARC0000`... `SARC0014` the manual ones, `SARC0015` the autosave.
+pub(crate) fn is_slot(name: &str) -> bool {
+    name.len() == 8
+        && name[..6].eq_ignore_ascii_case("SARC00")
+        && name[6..].bytes().all(|b| b.is_ascii_digit())
+        && name[6..].parse::<u8>().is_ok_and(|n| n <= 15)
+}
+
+/// A container's folder: `<name>~<the name's 64-bit FNV-1a, 16 hex digits>`, as the engine names it
+/// (`xgamesave.rs`): `SARC0000~f3a9b4e1a0576c96`.
+pub(crate) fn container_dir(name: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{name}~{h:016x}")
+}
+
+/// The folder of container `name` in a title's `saves` (`<user>\<configuration>\<name>~<hash>`).
+fn find_container(saves: &Path, name: &str) -> Option<PathBuf> {
+    for user in fs::read_dir(saves).into_iter().flatten().flatten() {
+        for config in fs::read_dir(user.path()).into_iter().flatten().flatten() {
+            for c in fs::read_dir(config.path()).into_iter().flatten().flatten() {
+                let file = c.file_name().to_string_lossy().to_string();
+                if let Some((n, _)) = file.split_once('~')
+                    && n.eq_ignore_ascii_case(name)
+                    && c.path().is_dir()
+                {
+                    return Some(c.path());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Where a title's slots are kept (`<user>\<configuration>`): beside the slots already there.
+fn slots_home(saves: &Path) -> Option<PathBuf> {
+    (0..=15).find_map(|n| find_container(saves, &format!("SARC00{n:02}"))).and_then(|c| c.parent().map(Path::to_path_buf))
+}
+
+/// The container's name in each of its manifests (`v<n>\manifest`, the name twice) changed to `to`:
+/// the same length, byte for byte; the blobs stay as they are.
+fn rename_in_manifests(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    let (from, to) = (from.as_bytes(), to.as_bytes());
+    debug_assert_eq!(from.len(), to.len());
+    for v in fs::read_dir(dir)? {
+        let m = v?.path().join("manifest");
+        if !m.is_file() {
+            continue;
+        }
+        let mut b = fs::read(&m)?;
+        let mut i = 0;
+        while i + from.len() <= b.len() {
+            if b[i..i + from.len()].eq_ignore_ascii_case(from) {
+                b[i..i + from.len()].copy_from_slice(to);
+                i += from.len();
+            } else {
+                i += 1;
+            }
+        }
+        fs::write(&m, b)?;
+    }
+    Ok(())
+}
+
+/// A container moved to another name in the same folder: its folder renamed, then its manifests.
+fn move_container(dir: &Path, from: &str, to: &str, target: &Path) -> Result<(), String> {
+    fs::rename(dir, target).map_err(|e| format!("{} could not be moved ({e}): is the game running?", dir.display()))?;
+    rename_in_manifests(target, from, to).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// The save in slot `from` moved to slot `to` (in the folder in use): to a free slot it moves, with
+/// one there the two change places. Everything is backed up first (`<stamp>-before-slots`): that
+/// backup, which Undo puts back.
+pub(crate) fn slot_move(data: &Path, title: &str, from: &str, to: &str, backups: &Path, stamp: &str) -> Result<PathBuf, String> {
+    let (from, to) = (from.to_ascii_uppercase(), to.to_ascii_uppercase());
+    if !is_slot(&from) || !is_slot(&to) || from == to {
+        return Err("Not two slots of the game.".to_string());
+    }
+    let saves = data.join(title).join("saves");
+    let a = find_container(&saves, &from).ok_or_else(|| format!("{from} is empty."))?;
+    let b = find_container(&saves, &to);
+    let kept = back_up(data, title, backups, &format!("{stamp}-before-slots"))?;
+    let home = a.parent().map(Path::to_path_buf).unwrap_or_else(|| saves.clone());
+    match b {
+        None => move_container(&a, &from, &to, &home.join(container_dir(&to)))?,
+        Some(b) => {
+            // One aside under a name the engine does not read, the other in its place, then the first.
+            let aside = home.join(format!("{from}.moving-{stamp}"));
+            fs::rename(&a, &aside).map_err(|e| format!("{} could not be moved ({e}): is the game running?", a.display()))?;
+            let b_home = b.parent().map(Path::to_path_buf).unwrap_or_else(|| home.clone());
+            if let Err(e) = move_container(&b, &to, &from, &b_home.join(container_dir(&from))) {
+                let _ = fs::rename(&aside, &a);
+                return Err(e);
+            }
+            move_container(&aside, &from, &to, &home.join(container_dir(&to)))?;
+        }
+    }
+    Ok(kept)
+}
+
+/// A save (slot `container` of `<src_data>\<src_title>`, a backup or another folder, or the folder in
+/// use itself) put into slot `to` of the folder in use: its newest version copied as `v1` of a new
+/// container, its name in the manifest changed; what was in `to` goes. Everything is backed up first
+/// (`<stamp>-before-slots`, none when the folder had no saves): that backup, which Undo puts back.
+pub(crate) fn slot_put(
+    src: (&Path, &str, &str),
+    data: &Path,
+    title: &str,
+    to: &str,
+    backups: &Path,
+    stamp: &str,
+) -> Result<Option<PathBuf>, String> {
+    let (src_data, src_title, src_name) = (src.0, src.1, src.2.to_ascii_uppercase());
+    let to = to.to_ascii_uppercase();
+    if !is_slot(&src_name) || !is_slot(&to) {
+        return Err("Not a save of the game.".to_string());
+    }
+    if same(src_data, data) && src_title == title && src_name == to {
+        return Err("It is in that slot already.".to_string());
+    }
+    let src_saves = src_data.join(src_title).join("saves");
+    let src_dir = find_container(&src_saves, &src_name).ok_or_else(|| format!("{src_name} of {} is not there.", src_data.display()))?;
+    let v = newest_version(&src_dir).ok_or_else(|| format!("{} has no save in it.", src_dir.display()))?;
+    let saves = data.join(title).join("saves");
+    // Beside the slots there; a folder with none takes the source's `<user>\<configuration>`.
+    let home = slots_home(&saves)
+        .or_else(|| src_dir.parent().and_then(|p| p.strip_prefix(&src_saves).ok()).map(|rel| saves.join(rel)))
+        .ok_or_else(|| "No place for the slot.".to_string())?;
+    let kept = if saves.is_dir() { Some(back_up(data, title, backups, &format!("{stamp}-before-slots"))?) } else { None };
+    // Made whole under a name the engine does not read, then in the slot's place.
+    let new = home.join(format!("{to}.new-{stamp}"));
+    let made = copy_tree(&v, &new.join("v1")).map_err(|e| e.to_string()).and_then(|_| rename_in_manifests(&new, &src_name, &to).map_err(|e| e.to_string()));
+    if let Err(e) = made {
+        let _ = fs::remove_dir_all(&new);
+        return Err(format!("{}: {e}; nothing changed.", v.display()));
+    }
+    if let Some(old) = find_container(&saves, &to) {
+        let aside = home.join(format!("{to}.old-{stamp}"));
+        if let Err(e) = fs::rename(&old, &aside) {
+            let _ = fs::remove_dir_all(&new);
+            return Err(format!("{} could not be replaced ({e}): is the game running? Nothing changed.", old.display()));
+        }
+        // In the backup already.
+        let _ = fs::remove_dir_all(&aside);
+    }
+    fs::rename(&new, home.join(container_dir(&to))).map_err(|e| format!("{}: {e}", new.display()))?;
+    Ok(kept)
+}
+
+/// One save of a folder's history: where it is (the folder in use or one of its backups), its slot,
+/// and whether it is the one in that slot now.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Past {
+    pub data: PathBuf,
+    pub save: Save,
+    pub now: bool,
+}
+
+/// The history of the folder in use: the saves in its slots now, then those of its backups (each
+/// save once: the same name and time in several backups is one), newest first; at most `most`.
+pub(crate) fn history(mine: &Place, backups: &Path, most: usize) -> Vec<Past> {
+    let mut out: Vec<Past> = mine.saves.iter().map(|s| Past { data: mine.data.clone(), save: s.clone(), now: true }).collect();
+    let mut dirs: Vec<PathBuf> = fs::read_dir(backups).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join(&mine.title).join("saves").is_dir()).collect();
+    // The newest backups first: a save is shown from the last one that has it.
+    dirs.sort();
+    dirs.reverse();
+    for d in dirs {
+        for s in read_place(&d, &mine.title).saves {
+            if !out.iter().any(|p| p.save.name == s.name && p.save.when == s.when) {
+                out.push(Past { data: d.clone(), save: s, now: false });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.save.when.cmp(&a.save.when).then(b.now.cmp(&a.now)));
+    out.truncate(most);
+    out
+}
+
+/// The history as the page takes it.
+pub(crate) fn history_json(h: &[Past]) -> String {
+    let one = |p: &Past| {
+        format!(
+            r#"{{"data":{},"container":{},"name":{},"when":{},"now":{}}}"#,
+            json_path(&p.data),
+            json_str(&p.save.container),
+            json_str(&p.save.name),
+            p.save.when,
+            p.now
+        )
+    };
+    format!("[{}]", h.iter().map(one).collect::<Vec<_>>().join(","))
+}
+
 /// The JSON the page takes (`last`: the last backup Back up now made, which Restore puts back).
 pub(crate) fn json(place: &Place, from: &str, others: &[Place], backups: &Path, last: Option<&Place>) -> String {
     let save = |s: &Save| {
@@ -611,6 +806,68 @@ mod tests {
         // Only a folder in the backups.
         assert!(restore(&mine, &mine, "7952987A", &backups, "x").is_err());
         assert!(restore(&backups.join("..").join("data"), &mine, "7952987A", &backups, "x").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The slots of a place: (container, name) by container.
+    fn slots(data: &Path) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = read_place(data, "7952987A").saves.into_iter().map(|s| (s.container, s.name)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn saves_move_change_places_and_come_in_from_elsewhere() {
+        // The engine's own names (xgamesave.rs), as on a real PC.
+        assert_eq!(container_dir("SARC0000"), "SARC0000~f3a9b4e1a0576c96");
+        assert_eq!(container_dir("SARC0015"), "SARC0015~f3ad35e1a05a7da0");
+        assert!(is_slot("SARC0015") && is_slot("sarc0003") && !is_slot("SARC0016") && !is_slot("Player") && !is_slot("SARC00+1"));
+
+        let root = std::env::temp_dir().join(format!("hle-saves-slots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, other, backups) = (root.join("data"), root.join("other"), root.join("save-backups"));
+        save(&mine, "SARC0015", 7, Some("(Autosave) Coffee"), 300);
+        save(&mine, "SARC0000", 2, Some("Manual"), 200);
+        save(&mine, "Player", 1, Some("Player"), 100);
+        save(&other, "SARC0004", 9, Some("Night"), 50);
+        let name = |n: &str| n.to_string();
+
+        // To a free slot: it moves, its folder and manifest named for it; the backup has it as before.
+        let kept = slot_move(&mine, "7952987A", "SARC0000", "SARC0003", &backups, "20261217-150000").unwrap();
+        assert_eq!(slots(&mine), [(name("SARC0003"), name("Manual")), (name("SARC0015"), name("(Autosave) Coffee"))]);
+        let moved = find_container(&mine.join("7952987A").join("saves"), "SARC0003").unwrap();
+        assert!(moved.ends_with(container_dir("SARC0003")));
+        assert!(fs::read_to_string(moved.join("v2").join("manifest")).unwrap().starts_with("SARC0003 SARC0003 "));
+        assert_eq!(slots(&kept), [(name("SARC0000"), name("Manual")), (name("SARC0015"), name("(Autosave) Coffee"))]);
+
+        // To one taken: the two change places.
+        slot_move(&mine, "7952987A", "SARC0015", "SARC0003", &backups, "20261217-150100").unwrap();
+        assert_eq!(slots(&mine), [(name("SARC0003"), name("(Autosave) Coffee")), (name("SARC0015"), name("Manual"))]);
+        assert!(slot_move(&mine, "7952987A", "SARC0007", "SARC0001", &backups, "x").is_err());
+        assert!(slot_move(&mine, "7952987A", "SARC0003", "Player", &backups, "y").is_err());
+
+        // From another folder into a slot taken: what was there goes (it is in the backup).
+        let kept = slot_put((&other, "7952987A", "SARC0004"), &mine, "7952987A", "SARC0015", &backups, "20261217-150200").unwrap().unwrap();
+        assert_eq!(slots(&mine), [(name("SARC0003"), name("(Autosave) Coffee")), (name("SARC0015"), name("Night"))]);
+        let put = find_container(&mine.join("7952987A").join("saves"), "SARC0015").unwrap();
+        assert!(put.ends_with(container_dir("SARC0015")) && put.join("v1").join("manifest").is_file());
+        assert_eq!(slots(&kept)[1], (name("SARC0015"), name("Manual")));
+        // The source is left as it was; from the folder in use itself, a copy.
+        assert_eq!(slots(&other), [(name("SARC0004"), name("Night"))]);
+        slot_put((&mine, "7952987A", "SARC0003"), &mine, "7952987A", "SARC0010", &backups, "20261217-150300").unwrap();
+        assert_eq!(slots(&mine).len(), 3);
+        assert!(slot_put((&mine, "7952987A", "SARC0010"), &mine, "7952987A", "SARC0010", &backups, "z").is_err());
+        // Nothing left half done: no folder the engine would not read.
+        let home = slots_home(&mine.join("7952987A").join("saves")).unwrap();
+        assert!(fs::read_dir(&home).unwrap().flatten().all(|e| e.file_name().to_string_lossy().contains('~')));
+
+        // The history: the saves of now, then those only in the backups ("Manual", gone from the
+        // slots), each once although every backup has the coffee one; newest first.
+        let h = history(&read_place(&mine, "7952987A"), &backups, 50);
+        let seen: Vec<(&str, bool)> = h.iter().map(|p| (p.save.name.as_str(), p.now)).collect();
+        assert_eq!(seen, [("(Autosave) Coffee", true), ("(Autosave) Coffee", true), ("Manual", false), ("Night", true)]);
+        assert!(h[2].data.starts_with(&backups));
+        assert!(history_json(&h).starts_with(r#"[{"data":"#));
         let _ = fs::remove_dir_all(&root);
     }
 }
