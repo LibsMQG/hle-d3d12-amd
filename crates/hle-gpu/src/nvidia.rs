@@ -29,7 +29,7 @@ pub(crate) enum Part {
     /// Present of the picture the title's thread recorded (`crate::dlssfg`).
     FgHandOff,
     /// With frame generation, shown pictures keep even steps when the card is
-    /// a frame or more behind (`crate::dlssfg`).
+    /// a frame or more behind (`crate::dlssfg`). Off unless asked for.
     FgEvenSteps,
 }
 
@@ -53,8 +53,16 @@ impl Part {
     /// does the pacer's present, to be tried first: the game may run up to a
     /// frame further ahead of what is shown, and with frame generation on a
     /// tester's RTX 3060 was already busy all the time, with no gap for it to fill.
+    /// Nor do the even steps: on that card, busy all the time, the first generated
+    /// picture is made a frame's work after the title's present; the even steps
+    /// then stop waiting for it at half a step and send the title's own picture
+    /// before it is made, so the card shows the two one right after the other
+    /// (its runs of 2026-12-17: every wait ended unmade, the presents called
+    /// 12-14 ms and 32-39 ms apart in turn). Waiting up to the cap, as before
+    /// them, sends the title's picture as late as it can go (24 / 24 ms apart on
+    /// the same card on 2026-12-13, before the even steps).
     fn by_default(self) -> bool {
-        !matches!(self, Part::SubmitAhead | Part::FgHandOff)
+        !matches!(self, Part::SubmitAhead | Part::FgHandOff | Part::FgEvenSteps)
     }
 
     fn what(self) -> &'static str {
@@ -133,7 +141,10 @@ mod tests {
                 assert_eq!(runs(part, true, unset), part.by_default(), "{part:?} {unset:?}");
             }
         }
-        assert!(!Part::SubmitAhead.by_default() && !Part::FgHandOff.by_default(), "asked for, not given");
+        assert!(
+            !Part::SubmitAhead.by_default() && !Part::FgHandOff.by_default() && !Part::FgEvenSteps.by_default(),
+            "asked for, not given"
+        );
     }
 
     #[test]

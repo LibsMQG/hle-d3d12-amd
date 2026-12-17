@@ -852,7 +852,7 @@ mod tests {
             ("HLE_NV_SPLIT_SENDS", "0"),
             ("HLE_NV_QUEUE_TURNS", "0"),
             ("HLE_NV_FG_HAND_OFF", "1"),
-            ("HLE_NV_FG_EVEN_STEPS", "0"),
+            ("HLE_NV_FG_EVEN_STEPS", "1"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));

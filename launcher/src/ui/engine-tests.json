@@ -692,13 +692,14 @@
 },
 {
   "key": "HLE_NV_FG_EVEN_STEPS",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
   "label": "NVIDIA: frame generation keeps even steps when the card is behind",
-  "about": "NVIDIA cards only; no effect on AMD and Intel cards. With frame generation on and the graphics card a frame or more behind, the generated picture and the game's own are shown at even steps from the game's frame, so the game's picture does not land in the same screen refresh as the next one.",
-  "look": "with frame generation on, an NVIDIA card: small regular hitches in motion, about two a second.",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. With frame generation on and the graphics card a frame or more behind, the game's own picture is sent at an even step from the game's frame instead of waiting for the generated one. Off by default: on a card busy all the time (an RTX 3060) it made the game's picture reach the screen right after the generated one, uneven steps and the generated picture flashing in motion.",
+  "look": "with frame generation on, an NVIDIA card: how even the motion is, and outlines around thin moving things such as hair.",
   "cost": "",
-  "group": "Turn a fix off"
+  "group": "Try something new"
 },
 {
   "key": "HLE_DLSS_PRESET",

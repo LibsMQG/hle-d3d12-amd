@@ -2555,6 +2555,13 @@ fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
 /// part): moved by that much, the title's own picture would be presented
 /// next to the next frame's first one, the two in one refresh. They keep
 /// their even steps from the title's present then.
+///
+/// Off unless asked for (`HLE_NV_FG_EVEN_STEPS=1`): with the card busy all
+/// the time the first generated picture is made about a frame's work after
+/// the title's present, and the title's own picture, sent at its even step,
+/// goes to the card's queue before that picture is made: the card shows the
+/// two one right after the other. Without them [`pacer`] waits up to
+/// [`anchor_wait_cap`] and sends it as late as it may.
 fn made_shift(took: Duration, made: bool, step: Duration) -> Duration {
     if made && took < step / 2 { took } else { Duration::ZERO }
 }
@@ -2776,8 +2783,8 @@ fn pacer() {
             let each = (p.waiting.len() as u32).max(generated_each()).max(1);
             let most = anchor_wait_cap(p.interval, each);
             let step = p.interval / (each + 1);
-            // With even steps (NVIDIA only, [`made_shift`]) the wait ends at
-            // half a step too.
+            // With even steps (NVIDIA only, asked for, [`made_shift`]) the
+            // wait ends at half a step too.
             let even = crate::nvidia::on(crate::nvidia::Part::FgEvenSteps);
             if made || took >= most || (even && took >= step / 2) {
                 p.anchor = None;
@@ -3051,6 +3058,29 @@ impl ForStreamline {
 #[cfg(test)]
 mod pacing_tests {
     use super::{Duration, anchor_wait_cap, clamp_step, made_shift};
+
+    /// Without the even steps (the default), [`pacer`] waits for the first generated
+    /// picture up to [`anchor_wait_cap`] and moves the others by what it took: a
+    /// picture made within the cap is followed by the title's own a whole step after
+    /// it is made, and one made later by the title's own as late as it can go, never
+    /// sent before the first is made while the cap has not passed.
+    #[test]
+    fn without_even_steps_the_title_picture_is_sent_after_the_first_is_made() {
+        for interval in [16_667u64, 33_333, 48_000, 66_667].map(Duration::from_micros) {
+            for each in 1..=3u32 {
+                let step = interval / (each + 1);
+                let most = anchor_wait_cap(interval, each);
+                for made_at in (0..=interval.as_micros() as u64).step_by(250).map(Duration::from_micros) {
+                    let took = made_at.min(most);
+                    let kept = step * each + took;
+                    if made_at <= most {
+                        assert!(kept >= made_at + step, "each={each} interval={interval:?} made_at={made_at:?}");
+                    }
+                    assert!(kept < interval, "each={each} interval={interval:?}: kept={kept:?} not before the next present");
+                }
+            }
+        }
+    }
 
     #[test]
     fn made_shift_keeps_the_title_picture_half_a_step_from_the_next_frame() {

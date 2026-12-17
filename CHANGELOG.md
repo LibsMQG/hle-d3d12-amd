@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 Frame generation on busy NVIDIA cards: the game's picture waits for the generated one
+
+- Engine, NVIDIA cards only, with frame generation on: where the graphics card is busy all the time (an RTX 3060 at about 20 frames a second), the game's own picture was sent at half a step from the game's frame, before the generated picture was even made, and the card showed the two one right after the other: uneven steps, and the generated picture flashing in motion, with outlines around thin moving things such as hair. The frame pacer now waits for the generated picture up to its limit again and sends the game's own as late as it can go, as it did before the even steps. The even steps stay in the launcher's Lab ("Try something new").
+- No shader and no pipeline is made again. Tried in the engine's tests, not played yet on an NVIDIA card.
+
 ## 2026-12-17 The loading bar: the world's materials counted too, the time left by kind
 
 - Engine, the bar at the top: under the large programs a second slow group, in mint: the pipelines with a mesh stage, the world's materials (40,210 of the game's 99,222). With a new graphics driver they take as long as the large programs and come after them: 12.6 of a first start's 24 minutes, which the bar did not count as slow. Made of all, being made now, and a bar of their own.
