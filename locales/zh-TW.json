@@ -258,6 +258,7 @@
         "overlay.wait.translating": "正在轉換著色器",
         "overlay.wait.big": "大型程式（較慢）",
         "overlay.wait.big_now": "{0} 個進行中",
+        "overlay.wait.mesh": "材質（網格）",
         "perf.01pct_low": "0.1% 低幀",
         "perf.1pct_low": "1% 低幀",
         "perf.compiling": "編譯中",

@@ -3,6 +3,13 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 The loading bar: the world's materials counted too, the time left by kind
+
+- Engine, the bar at the top: under the large programs a second slow group, in mint: the pipelines with a mesh stage, the world's materials (40,210 of the game's 99,222). With a new graphics driver they take as long as the large programs and come after them: 12.6 of a first start's 24 minutes, which the bar did not count as slow. Made of all, being made now, and a bar of their own.
+- The time left is told from the work left in each kind of pipeline (large compute, other compute, mesh, vertex and pixel), at what each has cost in this start; for a kind none of which is made yet, at what it cost in a cold start of ours, scaled as this start compares. A cold start says about 24 minutes from its first seconds (it took 24), not hours and then seconds; a start that loads what it kept, seconds.
+- The log says when a batch's mesh pipelines are made and, at the end, the workers' time by kind: where a first start's time goes can be read from any run.
+- Tried in the engine's tests, not played yet. No shader and no pipeline is made again.
+
 ## 2026-12-17 The loading bar: pipelines or shaders, and the large programs
 
 - Engine, the bar at the top while the game's graphics are prepared: its title says what is being done now: Translating shaders (our translator), Compiling pipelines (the graphics driver), Loading pipelines (those kept by an earlier start) or Rebuilding pipelines (in play). Another title shows once it has held for a second.

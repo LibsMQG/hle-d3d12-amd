@@ -256,6 +256,7 @@
         "overlay.wait.translating": "Gölgelendirici çevirme",
         "overlay.wait.big": "Büyük programlar (yavaş)",
         "overlay.wait.big_now": "{0} şu anda",
+        "overlay.wait.mesh": "Malzemeler (mesh)",
         "perf.01pct_low": "%0,1 düşük",
         "perf.1pct_low": "%1 düşük",
         "perf.compiling": "derleniyor",

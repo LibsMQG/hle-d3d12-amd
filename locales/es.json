@@ -257,6 +257,7 @@
         "overlay.wait.translating": "Traduciendo shaders",
         "overlay.wait.big": "Programas grandes (lentos)",
         "overlay.wait.big_now": "{0} en curso",
+        "overlay.wait.mesh": "Materiales (mesh)",
         "perf.01pct_low": "0,1% mín.",
         "perf.1pct_low": "1% mín.",
         "perf.compiling": "compilando",

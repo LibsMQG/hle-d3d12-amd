@@ -165,7 +165,7 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        let _big = BigNow::enter(self.big());
+        let _in_group = InGroup::enter(self.group());
         // The driver's compiler crashed on this pipeline before: never made,
         // without waking a worker (amdxc64.dll+0x861b9f).
         if is_bad_key(&self.key) {
@@ -392,6 +392,24 @@ impl Pending {
     /// the wait card ([`wait_card::panel`]).
     fn big(&self) -> bool {
         self.computes() && self.cost() >= BIG_PROGRAM
+    }
+
+    /// Its kind for the wait card's counts and time left ([`Group`]).
+    fn group(&self) -> Group {
+        if self.computes() {
+            if self.big() { Group::Large } else { Group::Compute }
+        } else if self.shaders.iter().any(|s| s.stage == "mesh") {
+            Group::Mesh
+        } else {
+            Group::Graphics
+        }
+    }
+
+    /// What its making is reckoned in for the time left: a compute pipeline's
+    /// bytes of title program ([`Pending::cost`]: the driver's time follows
+    /// them), one for a graphics pipeline.
+    fn units(&self) -> u64 {
+        if self.computes() { self.cost().max(1) } else { 1 }
     }
 
     /// What the host driver compiles for it, one key per shader ([`Queue::pop`]):
@@ -1576,7 +1594,7 @@ fn make_here(p: &Pending) {
     super::blobs::in_play(|| p.make());
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
-    finished(p.big());
+    finished(p);
 }
 
 /// Pipelines made by the title's threads that waited for them ([`claim`]).
@@ -2125,42 +2143,96 @@ static FINISHED: AtomicU64 = AtomicU64::new(0);
 /// 183 s the longest, and 804 graphics pipelines 5.6 s.
 const BIG_PROGRAM: u64 = 24 * 1024;
 
-/// Large programs ([`Pending::big`]) queued and not made yet, made since the
-/// start, and being made now: the wait card's second count.
-static BIG_WAITING: AtomicU64 = AtomicU64::new(0);
-static BIG_FINISHED: AtomicU64 = AtomicU64::new(0);
-static BIG_NOW: AtomicU64 = AtomicU64::new(0);
+/// The kinds of pipeline the wait card counts apart, by what their making costs
+/// ([`Pending::group`]). In the cold run of 2026-12-17 (a new driver, its cache
+/// and ours empty: 100,070 pipelines in 24 minutes on 24 workers) the large
+/// compute programs took the first 10.4 minutes, the 56,330 vertex and pixel
+/// pipelines some seconds, and the 40,210 with a mesh stage (the world's
+/// materials, the end of the title's list) the 12.6 minutes after them: the
+/// card had counted the first alone, and its time left ended with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    /// Compute, title program of [`BIG_PROGRAM`] or more.
+    Large = 0,
+    /// Graphics with a mesh stage.
+    Mesh = 1,
+    /// The other compute pipelines.
+    Compute = 2,
+    /// The other graphics pipelines (vertex and pixel).
+    Graphics = 3,
+}
 
-/// A large program being made, counted in [`BIG_NOW`] until dropped.
-struct BigNow(bool);
+const GROUPS: usize = 4;
 
-impl BigNow {
-    fn enter(big: bool) -> Self {
-        if big {
-            BIG_NOW.fetch_add(1, Ordering::Relaxed);
-        }
-        Self(big)
+/// Per [`Group`]: queued and not made yet, made since the start, being made
+/// now, the workers' time making those made (ns), and the units
+/// ([`Pending::units`]) of those queued and of those made.
+static GROUP_WAITING: [AtomicU64; GROUPS] = [const { AtomicU64::new(0) }; GROUPS];
+static GROUP_FINISHED: [AtomicU64; GROUPS] = [const { AtomicU64::new(0) }; GROUPS];
+static GROUP_NOW: [AtomicU64; GROUPS] = [const { AtomicU64::new(0) }; GROUPS];
+static GROUP_BUSY_NS: [AtomicU64; GROUPS] = [const { AtomicU64::new(0) }; GROUPS];
+static GROUP_UNITS_LEFT: [AtomicU64; GROUPS] = [const { AtomicU64::new(0) }; GROUPS];
+static GROUP_UNITS_DONE: [AtomicU64; GROUPS] = [const { AtomicU64::new(0) }; GROUPS];
+
+/// A pipeline being made: counted in [`GROUP_NOW`] until dropped, its time then
+/// added to [`GROUP_BUSY_NS`].
+struct InGroup {
+    group: usize,
+    began: Instant,
+}
+
+impl InGroup {
+    fn enter(group: Group) -> Self {
+        let group = group as usize;
+        GROUP_NOW[group].fetch_add(1, Ordering::Relaxed);
+        Self { group, began: Instant::now() }
     }
 }
 
-impl Drop for BigNow {
+impl Drop for InGroup {
     fn drop(&mut self) {
-        if self.0 {
-            BIG_NOW.fetch_sub(1, Ordering::Relaxed);
-        }
+        GROUP_NOW[self.group].fetch_sub(1, Ordering::Relaxed);
+        let ns = u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        GROUP_BUSY_NS[self.group].fetch_add(ns, Ordering::Relaxed);
     }
 }
 
-/// One left the queue made (`big`: one of the large programs).
-fn finished(big: bool) {
-    if big {
-        BIG_FINISHED.fetch_add(1, Ordering::Relaxed);
-        let _ = BIG_WAITING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
-    }
+/// `p` queued anew: counted in its group.
+fn queued_in_group(p: &Pending) {
+    let group = p.group() as usize;
+    GROUP_WAITING[group].fetch_add(1, Ordering::Relaxed);
+    GROUP_UNITS_LEFT[group].fetch_add(p.units(), Ordering::Relaxed);
+}
+
+/// One left the queue made.
+fn finished(p: &Pending) {
+    let group = p.group() as usize;
+    let units = p.units();
+    GROUP_FINISHED[group].fetch_add(1, Ordering::Relaxed);
+    GROUP_UNITS_DONE[group].fetch_add(units, Ordering::Relaxed);
+    let _ = GROUP_WAITING[group].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    let _ = GROUP_UNITS_LEFT[group].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(units)));
     FINISHED.fetch_add(1, Ordering::Relaxed);
     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
         say_drained();
     }
+}
+
+/// A group's counts at one time ([`group_counts`]).
+#[derive(Clone, Copy, Default)]
+struct GroupCount {
+    finished: u64,
+    busy_ns: u64,
+    units_done: u64,
+}
+
+/// What each group ([`Group`]) has made since the start, the workers' time it took and its units.
+fn group_counts() -> [GroupCount; GROUPS] {
+    std::array::from_fn(|g| GroupCount {
+        finished: GROUP_FINISHED[g].load(Ordering::Relaxed),
+        busy_ns: GROUP_BUSY_NS[g].load(Ordering::Relaxed),
+        units_done: GROUP_UNITS_DONE[g].load(Ordering::Relaxed),
+    })
 }
 
 /// Starts the thread that shows the queue's progress across the top of
@@ -2177,12 +2249,13 @@ fn progress() {
         let mut eta: Option<(f64, Duration)> = None;
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
-        // The large programs made when the batch began, their pace over the last
-        // [`PACE_WINDOW`], and the card's title held steady ([`wait_card::steady`]).
-        let mut big_from = BIG_FINISHED.load(Ordering::Relaxed);
-        let mut big_pace: VecDeque<(Instant, u64)> = VecDeque::new();
+        // Per group ([`Group`]) what was made, the workers' time and the units made when the
+        // batch began; the workers making pipelines over the last [`PACE_WINDOW`]; the card's
+        // title held steady ([`wait_card::steady`]); and the groups the log has said made.
+        let mut groups_from = group_counts();
+        let mut making: VecDeque<(Instant, u64)> = VecDeque::new();
         let mut title: Option<(&'static str, &'static str, Instant)> = None;
-        let mut big_said = false;
+        let mut said = [false; GROUPS];
         let mut empty_since: Option<Instant> = None;
         // What the panel shows: in our look its words alone (part done and time left), so that it is
         // drawn anew about a hundred times, not at each pipeline made.
@@ -2257,6 +2330,20 @@ fn progress() {
                         compute_put_ahead = SLOWEST_FIRST_AHEAD.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
+                    // The workers' time by kind ([`Group`]): where a first start's time went.
+                    let made_in = |g: Group| GROUP_FINISHED[g as usize].load(Ordering::Relaxed);
+                    let secs_in = |g: Group| format!("{:.1}", secs(&GROUP_BUSY_NS[g as usize]));
+                    tracing::info!(
+                        large_made = made_in(Group::Large),
+                        large_s = secs_in(Group::Large),
+                        mesh_made = made_in(Group::Mesh),
+                        mesh_s = secs_in(Group::Mesh),
+                        other_compute_made = made_in(Group::Compute),
+                        other_compute_s = secs_in(Group::Compute),
+                        vertex_pixel_made = made_in(Group::Graphics),
+                        vertex_pixel_s = secs_in(Group::Graphics),
+                        "pipelines: the workers' time by kind since the start"
+                    );
                     if quad_prewarm() {
                         tracing::info!(
                             quad_variants_at_creation = QUAD_AT_CREATION.load(Ordering::Relaxed),
@@ -2311,10 +2398,10 @@ fn progress() {
                     eta = None;
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
-                    big_from = BIG_FINISHED.load(Ordering::Relaxed);
-                    big_pace.clear();
+                    groups_from = group_counts();
+                    making.clear();
                     title = None;
-                    big_said = false;
+                    said = [false; GROUPS];
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
                     }
@@ -2343,35 +2430,59 @@ fn progress() {
             // A rebuild in play lasts seconds: its pace and time left are told sooner.
             let after = if in_play { PLAY_PACE_AFTER } else { PACE_AFTER };
             let rate = pace_after(pace.front().copied(), now, made, after);
-            let big = wait_card::Big {
-                made: BIG_FINISHED.load(Ordering::Relaxed).saturating_sub(big_from),
-                left: BIG_WAITING.load(Ordering::Relaxed),
-                now: BIG_NOW.load(Ordering::Relaxed),
-            };
-            big_pace.push_back((now, big.made));
-            while big_pace.front().is_some_and(|(at, _)| now.duration_since(*at) > PACE_WINDOW) {
-                big_pace.pop_front();
+            let counts = group_counts();
+            let work: [wait_card::Work; GROUPS] = std::array::from_fn(|g| wait_card::Work {
+                made: counts[g].finished.saturating_sub(groups_from[g].finished),
+                busy_s: counts[g].busy_ns.saturating_sub(groups_from[g].busy_ns) as f64 / 1e9,
+                units_done: counts[g].units_done.saturating_sub(groups_from[g].units_done) as f64,
+                units_left: GROUP_UNITS_LEFT[g].load(Ordering::Relaxed) as f64,
+                prior_s: wait_card::PRIOR_S[g],
+            });
+            let slow = [Group::Large, Group::Mesh].map(|g| wait_card::Slow {
+                made: work[g as usize].made,
+                left: GROUP_WAITING[g as usize].load(Ordering::Relaxed),
+                now: GROUP_NOW[g as usize].load(Ordering::Relaxed),
+            });
+            making.push_back((now, GROUP_NOW.iter().map(|n| n.load(Ordering::Relaxed)).sum()));
+            while making.front().is_some_and(|(at, _)| now.duration_since(*at) > PACE_WINDOW) {
+                making.pop_front();
             }
-            // While large programs are left the time left is told from theirs and their pace: they
-            // take nearly all of a first start's time (`BIG_PROGRAM`), made first, and the pace of
-            // the whole batch then (a few a second of 99,222) said hours for minutes.
+            let workers = making.iter().map(|(_, n)| *n as f64).sum::<f64>() / making.len().max(1) as f64;
+            // The time left is told from the work left in each group, at what each costs the
+            // workers ([`wait_card::seconds_left`]): the count alone (a few a second of 99,222 while
+            // the large programs are made, thousands a second for the vertex and pixel ones) said
+            // hours, then seconds, for a first start of 24 minutes.
             let age = batch_began.elapsed();
             let after_eta = if in_play { after } else { wait_card::ETA_AFTER };
-            eta = if big.left > 0 {
-                let big_rate = pace_after(big_pace.front().copied(), now, big.made, after);
-                wait_card::eta_after(eta, age, big.made, big.made + big.left, big_rate, after_eta)
-            } else {
-                wait_card::eta_after(eta, age, made, of, rate, after_eta)
+            eta = match wait_card::seconds_left(&work, workers) {
+                Some(left) => wait_card::eta_told(eta, age, made >= of, left, after_eta),
+                None => wait_card::eta_after(eta, age, made, of, rate, after_eta),
             };
-            if big.left == 0 && big.made > 0 && !big_said {
-                big_said = true;
-                tracing::info!(
-                    large_programs = big.made,
-                    secs = format_args!("{:.1}", age.as_secs_f64()),
-                    made,
-                    of,
-                    "pipelines: the batch's large programs are made (compute, title program of 24 KiB or more)"
-                );
+            for (i, slow) in slow.iter().enumerate() {
+                if slow.left == 0 && slow.made > 0 && !said[i] {
+                    said[i] = true;
+                    let busy_s = format_args!("{:.1}", work[i].busy_s);
+                    let secs = format_args!("{:.1}", age.as_secs_f64());
+                    if i == Group::Large as usize {
+                        tracing::info!(
+                            large_programs = slow.made,
+                            secs,
+                            workers_s = busy_s,
+                            made,
+                            of,
+                            "pipelines: the batch's large programs are made (compute, title program of 24 KiB or more)"
+                        );
+                    } else {
+                        tracing::info!(
+                            mesh_pipelines = slow.made,
+                            secs,
+                            workers_s = busy_s,
+                            made,
+                            of,
+                            "pipelines: the batch's mesh pipelines are made (graphics with a mesh stage: the world's materials)"
+                        );
+                    }
+                }
             }
             let left_s = eta.map(|(secs, _)| secs);
             let per_s = pace_after(pace.iter().find(|(at, _)| now.duration_since(*at) <= SHOWN_PACE_WINDOW).copied(), now, made, after);
@@ -2385,8 +2496,8 @@ fn progress() {
             let title_key = wait_card::steady(&mut title, doing, now);
             // (Ours: keyed by the words shown; the classic panel by the count.)
             let key = if wait_card::on() {
-                let (words, title_words, big_line) = wait_card::words(title_key, made, of, per_s, left_s, big);
-                let h = [words.as_str(), title_words, big_line.as_str()]
+                let (words, title_words, [large_line, mesh_line]) = wait_card::words(title_key, made, of, per_s, left_s, slow);
+                let h = [words.as_str(), title_words, large_line.as_str(), mesh_line.as_str()]
                     .iter()
                     .flat_map(|s| s.bytes().chain(std::iter::once(0)))
                     .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
@@ -2400,7 +2511,7 @@ fn progress() {
                 }
                 shown = Some(key);
                 let panel = if wait_card::on() {
-                    wait_card::panel(title_key, made, of, per_s, left_s, big)
+                    wait_card::panel(title_key, made, of, per_s, left_s, slow)
                 } else {
                     progress_panel(made, of, loading_cache, rate)
                 };
@@ -2585,32 +2696,99 @@ mod wait_card {
         }
     }
 
-    /// The batch's large programs ([`super::Pending::big`]): made, left to make, and being made
-    /// now.
+    /// A slow group of the batch (the large programs, the mesh pipelines: [`super::Group`]): made,
+    /// left to make, and being made now.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub(super) struct Big {
+    pub(super) struct Slow {
         pub(super) made: u64,
         pub(super) left: u64,
         pub(super) now: u64,
     }
 
-    /// The colour of the large programs' line and bar: apart from the accent and the ice.
-    const VIOLA: [u8; 3] = [0xB4, 0x8C, 0xFF];
+    /// The slow groups' lines, in the order of [`Slow`]s given: their label and their colour, apart
+    /// from the accent, the ice and each other (violet, mint).
+    const SLOW_ROWS: [(&str, [u8; 3]); 2] =
+        [("overlay.wait.big", [0xB4, 0x8C, 0xFF]), ("overlay.wait.mesh", [0x5E, 0xD6, 0xA0])];
 
     /// The line on the right ("25,120 / 60,619   52/s   ~6 min"), the title (what is being done,
-    /// in two words, [`doing`] as [`steady`] shows it), and the large programs' line
-    /// ("37 / 783   24 now", [`big_count`]), empty for a batch with none.
+    /// in two words, [`doing`] as [`steady`] shows it), and each slow group's line
+    /// ("37 / 783   24 now", [`big_count`]), empty for a group the batch has none of.
     pub(super) fn words(
         title: &'static str,
         made: u64,
         of: u64,
         per_s: Option<f64>,
         left_s: Option<f64>,
-        big: Big,
-    ) -> (String, &'static str, String) {
+        slow: [Slow; 2],
+    ) -> (String, &'static str, [String; 2]) {
         let language = hle_core::i18n::language();
-        let big_line = if big.made + big.left > 0 { big_count(big, language) } else { String::new() };
-        (count(made, of, per_s, left_s, language), hle_core::i18n::text(title), big_line)
+        let lines = slow.map(|g| if g.made + g.left > 0 { big_count(g, language) } else { String::new() });
+        (count(made, of, per_s, left_s, language), hle_core::i18n::text(title), lines)
+    }
+
+    /// One group's work in the batch ([`seconds_left`]): made, the workers' seconds they took,
+    /// their units ([`super::Pending::units`]) made and left, and what a unit cost before any is
+    /// made ([`PRIOR_S`]).
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(super) struct Work {
+        pub(super) made: u64,
+        pub(super) busy_s: f64,
+        pub(super) units_done: f64,
+        pub(super) units_left: f64,
+        pub(super) prior_s: f64,
+    }
+
+    /// Workers' seconds a unit, per [`super::Group`], from the cold run of 2026-12-17 (a new
+    /// driver, both caches empty, 24 workers, 34,342 s of their time): the 783 large programs
+    /// (47,330,872 bytes) some 14,500 s of the 10.4 minutes of compute, the 1,899 other compute
+    /// programs (12,301,896 bytes) the rest of them, the 40,210 mesh pipelines 12.6 minutes
+    /// (18,144 s), the 56,330 vertex and pixel ones some 576 s. Only their ratios count once a
+    /// group is made ([`seconds_left`]).
+    pub(super) const PRIOR_S: [f64; 4] = [14_500.0 / 47_330_872.0, 0.451, 470.0 / 12_301_896.0, 0.0102];
+
+    /// Made in a group before its own pace is taken: fewer say little (the largest programs come
+    /// first).
+    const SEEN_FROM: u64 = 8;
+
+    /// The wall seconds the batch's work left takes `workers` (those making pipelines, on average
+    /// over the last looks): per group its units left at what a unit has cost it in this batch, or
+    /// for a group none of which is made yet at its [`PRIOR_S`] scaled as the groups made compare
+    /// with theirs (a start that loads what it kept costs a thousandth of a cold one). `None`
+    /// with nothing left.
+    pub(super) fn seconds_left(work: &[Work; 4], workers: f64) -> Option<f64> {
+        let seen = |w: &&Work| w.made >= SEEN_FROM && w.busy_s > 0.0 && w.units_done > 0.0;
+        let (busy, reckoned) =
+            work.iter().filter(seen).fold((0.0, 0.0), |(b, r), w| (b + w.busy_s, r + w.prior_s * w.units_done));
+        let scale = if reckoned > 0.0 { (busy / reckoned).clamp(1e-4, 1e3) } else { 1.0 };
+        let left: f64 = work
+            .iter()
+            .map(|w| w.units_left * if seen(&w) { w.busy_s / w.units_done } else { w.prior_s * scale })
+            .sum();
+        (work.iter().any(|w| w.units_left > 0.0)).then(|| left / workers.max(1.0))
+    }
+
+    /// The time left shown, from [`seconds_left`]'s reckoning (`left`): from a batch's `after` on,
+    /// told again at each look and damped as [`eta_after`]; none once all are made (`done`).
+    pub(super) fn eta_told(
+        prev: Option<(f64, std::time::Duration)>,
+        age: std::time::Duration,
+        done: bool,
+        left: f64,
+        after: std::time::Duration,
+    ) -> Option<(f64, std::time::Duration)> {
+        if age < after || done || !left.is_finite() {
+            return None;
+        }
+        Some((damped(prev, age, Some(left))?.max(1.0), age))
+    }
+
+    /// The time shown runs down with the clock and moves a third of the way to each new reckoning.
+    fn damped(prev: Option<(f64, std::time::Duration)>, age: std::time::Duration, now: Option<f64>) -> Option<f64> {
+        let ran_down = prev.map(|(secs, at)| (secs - age.saturating_sub(at).as_secs_f64()).max(0.0));
+        match (ran_down, now) {
+            (Some(p), Some(n)) => Some(p + (n - p) / 3.0),
+            (p, n) => p.or(n),
+        }
     }
 
     /// Loading the kept ones while they are most of the batch, compiling otherwise (a first start
@@ -2653,9 +2831,9 @@ mod wait_card {
         s.0
     }
 
-    /// The large programs' count: made of the batch's, and how many are being made while some
-    /// are left ("37 / 783   24 now").
-    pub(super) fn big_count(big: Big, language: &str) -> String {
+    /// A slow group's count: made of the batch's, and how many are being made while some are left
+    /// ("37 / 783   24 now").
+    pub(super) fn big_count(big: Slow, language: &str) -> String {
         let mut line = format!("{} / {}", grouped(big.made, language), grouped(big.made + big.left, language));
         if big.left > 0 && big.now > 0 {
             line.push_str(GAP);
@@ -2701,12 +2879,7 @@ mod wait_card {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let ran_down = prev.map(|(secs, at)| (secs - age.saturating_sub(at).as_secs_f64()).max(0.0));
-        let secs = match (ran_down, now) {
-            (Some(p), Some(n)) => p + (n - p) / 3.0,
-            (p, n) => p.or(n)?,
-        };
-        Some((secs.max(1.0), age))
+        Some((damped(prev, age, now)?.max(1.0), age))
     }
 
     pub(super) const ETA_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
@@ -2752,18 +2925,18 @@ mod wait_card {
         (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16)
     }
 
-    /// The card: the title and the count over the batch's bar, and for a batch with large programs
-    /// their line and a thinner bar under it, in a colour of their own.
+    /// The card: the title and the count over the batch's bar, and for each slow group the batch has
+    /// ([`SLOW_ROWS`]) its line and a thinner bar under it, in a colour of its own.
     pub(super) fn panel(
         title: &'static str,
         made: u64,
         of: u64,
         per_s: Option<f64>,
         left_s: Option<f64>,
-        big: Big,
+        slow: [Slow; 2],
     ) -> Panel {
         let loading = title == "overlay.wait.loading";
-        let (count, title, big_line) = words(title, made, of, per_s, left_s, big);
+        let (count, title, lines) = words(title, made, of, per_s, left_s, slow);
         let count_w = hle_core::i18n::display_width(&count) as u16;
         let colour = if loading { GHIACCIO } else { BRACE };
         let mut rows = vec![
@@ -2776,17 +2949,20 @@ mod wait_card {
             },
             Row { band: Band::Meter { parts: vec![(filled(made, of), colour)], mark: None, thick: 3 }, spans: Vec::new() },
         ];
-        if !big_line.is_empty() {
-            let big_w = hle_core::i18n::display_width(&big_line) as u16;
+        for ((line, group), (label, colour)) in lines.into_iter().zip(slow).zip(SLOW_ROWS) {
+            if line.is_empty() {
+                continue;
+            }
+            let line_w = hle_core::i18n::display_width(&line) as u16;
             rows.push(Row {
                 band: Band::Plain,
                 spans: vec![
-                    Span { column: 0, text: hle_core::i18n::text("overlay.wait.big").into(), tone: Tone::Rgb(VIOLA) },
-                    Span { column: COLUMNS.saturating_sub(big_w), text: big_line, tone: Tone::Rgb(VIOLA) },
+                    Span { column: 0, text: hle_core::i18n::text(label).into(), tone: Tone::Rgb(colour) },
+                    Span { column: COLUMNS.saturating_sub(line_w), text: line, tone: Tone::Rgb(colour) },
                 ],
             });
             rows.push(Row {
-                band: Band::Meter { parts: vec![(filled(big.made, big.made + big.left), VIOLA)], mark: None, thick: 2 },
+                band: Band::Meter { parts: vec![(filled(group.made, group.made + group.left), colour)], mark: None, thick: 2 },
                 spans: Vec::new(),
             });
         }
@@ -3115,9 +3291,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            if p.big() {
-                BIG_WAITING.fetch_add(1, Ordering::Relaxed);
-            }
+            queued_in_group(p);
             let waiting = WAITING.fetch_add(1, Ordering::Relaxed) + 1;
             PEAK.fetch_max(waiting, Ordering::Relaxed);
             HOLD_PEAK.fetch_max(waiting, Ordering::Relaxed);
@@ -3652,7 +3826,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> b
             let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
             WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
             WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-            finished(p.big());
+            finished(&p);
         }
     });
     if let Err(e) = spawned {
@@ -4460,12 +4634,10 @@ fn lost(slot: usize) {
     // and worker counts before replacing it, and count its queue slot done.
     BUSY.fetch_sub(1, Ordering::Relaxed);
     WORKERS.fetch_sub(1, Ordering::Relaxed);
-    // Its large program's count of those being made ([`BigNow`]) is never
-    // dropped by the thread that crashed.
-    if p.big() {
-        let _ = BIG_NOW.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
-    }
-    finished(p.big());
+    // Its group's count of those being made ([`InGroup`]) is never dropped by
+    // the thread that crashed.
+    let _ = GROUP_NOW[p.group() as usize].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    finished(&p);
     // Each crashed worker stays parked with what the driver allocated for
     // its compile (hundreds of MB), so replacements are bounded: past that
     // the run ends, saying so, rather than growing past the worker cap.
@@ -4570,27 +4742,104 @@ mod tests {
 
     #[test]
     fn the_wait_card_counts_the_large_programs_apart() {
-        let big = wait_card::Big { made: 37, left: 746, now: 24 };
+        let big = wait_card::Slow { made: 37, left: 746, now: 24 };
         let now = hle_core::i18n::format("overlay.wait.big_now", &[&"24"]);
         assert_eq!(wait_card::big_count(big, "en"), format!("37 / 783   {now}"));
-        assert_eq!(wait_card::big_count(wait_card::Big { made: 1200, left: 0, now: 0 }, "it"), "1.200 / 1.200");
+        assert_eq!(wait_card::big_count(wait_card::Slow { made: 1200, left: 0, now: 0 }, "it"), "1.200 / 1.200");
         // None being made now: the count alone.
-        assert_eq!(wait_card::big_count(wait_card::Big { made: 37, left: 746, now: 0 }, "en"), "37 / 783");
+        assert_eq!(wait_card::big_count(wait_card::Slow { made: 37, left: 746, now: 0 }, "en"), "37 / 783");
         // A batch with none: no line and two rows; with some, their line and bar under the batch's.
-        let (_, _, line) = wait_card::words("overlay.wait.compiling", 5, 335, None, None, wait_card::Big::default());
-        assert!(line.is_empty());
-        assert_eq!(wait_card::panel("overlay.wait.compiling", 5, 335, None, None, wait_card::Big::default()).rows.len(), 2);
-        let panel = wait_card::panel("overlay.wait.compiling", 1769, 99222, Some(3.0), Some(600.0), big);
+        let none = [wait_card::Slow::default(); 2];
+        let (_, _, lines) = wait_card::words("overlay.wait.compiling", 5, 335, None, None, none);
+        assert!(lines.iter().all(String::is_empty));
+        assert_eq!(wait_card::panel("overlay.wait.compiling", 5, 335, None, None, none).rows.len(), 2);
+        let panel = wait_card::panel("overlay.wait.compiling", 1769, 99222, Some(3.0), Some(600.0), [big, Default::default()]);
         assert_eq!(panel.rows.len(), 4);
         assert_eq!(panel.rows[2].spans[0].text, hle_core::i18n::text("overlay.wait.big"));
-        // The large programs' line ends where the count above it ends.
+        // The mesh pipelines (the world's materials) get their line and bar under the large programs'.
+        let mesh = wait_card::Slow { made: 12_400, left: 27_810, now: 24 };
+        let panel = wait_card::panel("overlay.wait.compiling", 60_000, 100_070, Some(30.0), Some(600.0), [big, mesh]);
+        assert_eq!(panel.rows.len(), 6);
+        assert_eq!(panel.rows[4].spans[0].text, hle_core::i18n::text("overlay.wait.mesh"));
+        // Each group's line ends where the count above it ends, and fits beside its label.
         let end = |row: &crate::overlay::Row| {
             let span = row.spans.last().unwrap();
             span.column + hle_core::i18n::display_width(&span.text) as u16
         };
         assert_eq!(end(&panel.rows[0]), end(&panel.rows[2]));
+        assert_eq!(end(&panel.rows[0]), end(&panel.rows[4]));
+        for row in [&panel.rows[2], &panel.rows[4]] {
+            assert!(hle_core::i18n::display_width(&row.spans[0].text) < usize::from(row.spans[1].column), "{:?}", row.spans);
+        }
         // Only compute programs of 24 KiB or more count.
         assert_eq!(BIG_PROGRAM, 24 * 1024);
+    }
+
+    #[test]
+    fn pipelines_are_grouped_by_what_their_making_costs() {
+        let with = |shaders: Vec<Arc<Shader>>| Pending::new(shaders, None);
+        let compute = |bytes: usize| {
+            Arc::new(Shader {
+                stage: "compute",
+                hash: "c".to_owned(),
+                container: vec![0u8; bytes].into(),
+                translated: OnceLock::new(),
+                quad: OnceLock::new(),
+                lists: OnceLock::new(),
+            })
+        };
+        assert_eq!(with(vec![compute(24 * 1024)]).group(), Group::Large);
+        assert_eq!(with(vec![compute(24 * 1024 - 1)]).group(), Group::Compute);
+        assert_eq!(with(vec![shader("mesh", "m"), shader("pixel", "p")]).group(), Group::Mesh);
+        assert_eq!(with(vec![shader("amplification", "a"), shader("mesh", "m"), shader("pixel", "p")]).group(), Group::Mesh);
+        assert_eq!(with(vec![shader("vertex", "v"), shader("pixel", "p")]).group(), Group::Graphics);
+        // A compute pipeline is reckoned in its program's bytes, a graphics one as one.
+        assert_eq!(with(vec![compute(30_000)]).units(), 30_000);
+        assert_eq!(with(vec![shader("mesh", "m"), shader("pixel", "p")]).units(), 1);
+    }
+
+    #[test]
+    fn the_time_left_is_told_from_each_groups_work() {
+        let prior = wait_card::PRIOR_S;
+        let at_start = |g: usize, units_left: f64| wait_card::Work { units_left, prior_s: prior[g], ..Default::default() };
+        // The cold start of 2026-12-17 at its first look: 24 minutes on 24 workers (it took 23.9),
+        // not the hours, then seconds, the count alone told.
+        let cold = [at_start(0, 47_330_872.0), at_start(1, 40_210.0), at_start(2, 12_301_896.0), at_start(3, 56_330.0)];
+        let left = wait_card::seconds_left(&cold, 24.0).unwrap();
+        assert!((22.0 * 60.0..26.0 * 60.0).contains(&left), "{left}");
+        // A start that loads what it kept: once some are made at a thousandth of the cost, the
+        // groups none of which is made yet are reckoned at a thousandth too.
+        let mut warm = cold;
+        warm[0] = wait_card::Work {
+            made: 100,
+            busy_s: prior[0] * 6_000_000.0 / 1000.0,
+            units_done: 6_000_000.0,
+            units_left: 41_330_872.0,
+            prior_s: prior[0],
+        };
+        let left = wait_card::seconds_left(&warm, 24.0).unwrap();
+        assert!(left < 3.0, "{left}");
+        // A group made at its own pace is told from it: the mesh pipelines twice as slow as the
+        // last time say twice their part.
+        let mut slower = cold;
+        slower[0].units_left = 0.0;
+        slower[2].units_left = 0.0;
+        slower[3].units_left = 0.0;
+        slower[1] = wait_card::Work { made: 1000, busy_s: 2.0 * prior[1] * 1000.0, units_done: 1000.0, ..slower[1] };
+        let left = wait_card::seconds_left(&slower, 24.0).unwrap();
+        assert!((left - 2.0 * prior[1] * 40_210.0 / 24.0).abs() < 1.0, "{left}");
+        // Too few made to say: the prior. Nothing left: none.
+        let mut few = cold;
+        few[0] = wait_card::Work { made: 3, busy_s: 500.0, units_done: 180_000.0, ..few[0] };
+        assert!((wait_card::seconds_left(&few, 24.0).unwrap() - wait_card::seconds_left(&cold, 24.0).unwrap()).abs() < 1.0);
+        let none = [wait_card::Work::default(); 4];
+        assert_eq!(wait_card::seconds_left(&none, 24.0), None);
+        // Shown from the batch's fifth second, damped, none once all are made.
+        let s = Duration::from_secs;
+        assert_eq!(wait_card::eta_told(None, s(4), false, 600.0, wait_card::ETA_AFTER), None);
+        assert_eq!(wait_card::eta_told(None, s(5), false, 600.0, wait_card::ETA_AFTER), Some((600.0, s(5))));
+        assert_eq!(wait_card::eta_told(Some((600.0, s(5))), s(65), false, 300.0, wait_card::ETA_AFTER), Some((460.0, s(65))));
+        assert_eq!(wait_card::eta_told(Some((600.0, s(5))), s(65), true, 300.0, wait_card::ETA_AFTER), None);
     }
 
     #[test]
@@ -4628,6 +4877,7 @@ mod tests {
                 "overlay.wait.translating",
                 "overlay.wait.applying",
                 "overlay.wait.big",
+                "overlay.wait.mesh",
             ] {
                 let words = words(json, key);
                 assert!(!words.contains('·') && !words.contains(','), "{language}: {key} = {words}");
@@ -4658,11 +4908,11 @@ mod tests {
         let s = Duration::from_secs;
         // In play the title is "Rebuilding pipelines", whatever the batch holds; at the hold as before.
         let (count, title, _) =
-            wait_card::words(wait_card::doing(true, 0, 26, 0, 0), 26, 335, None, None, wait_card::Big::default());
+            wait_card::words(wait_card::doing(true, 0, 26, 0, 0), 26, 335, None, None, [wait_card::Slow::default(); 2]);
         assert_eq!(title, hle_core::i18n::text("overlay.wait.rebuilding"));
         assert!(count.starts_with("26 / 335"), "{count}");
         let (_, title, _) =
-            wait_card::words(wait_card::doing(false, 0, 26, 0, 0), 26, 335, None, None, wait_card::Big::default());
+            wait_card::words(wait_card::doing(false, 0, 26, 0, 0), 26, 335, None, None, [wait_card::Slow::default(); 2]);
         assert_eq!(title, hle_core::i18n::text("overlay.wait.compiling"));
         // The pace from the first second in play, from the second at the hold.
         let t0 = Instant::now();
