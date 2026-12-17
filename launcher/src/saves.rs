@@ -364,6 +364,18 @@ fn files_in(root: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
     Ok(out)
 }
 
+/// The saves of `title` in `data` are the same as those in a backup (`<backup>\<title>`): the same
+/// `saves` and `storage`, file by file. A backup then would only push an older one out.
+pub(crate) fn same_as_backup(data: &Path, title: &str, backup: &Path) -> bool {
+    let (from, to) = (data.join(title), backup.join(title));
+    to.join("saves").is_dir()
+        && ["saves", "storage"].iter().all(|part| match (from.join(part).is_dir(), to.join(part).is_dir()) {
+            (true, true) => same_files(&from.join(part), &to.join(part)),
+            (false, false) => true,
+            _ => false,
+        })
+}
+
 /// The same files with the same bytes in both folders.
 fn same_files(a: &Path, b: &Path) -> bool {
     match (files_in(a), files_in(b)) {

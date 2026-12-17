@@ -9,7 +9,7 @@
 //!   administrator rights; Windows 10 and 11), its version written in as the exe's. Compiled by the Windows SDK's `rc.exe` (the SDK is
 //!   needed for the engine anyway); without it a warning, and the exe has no resources.
 //! - its icon, when this PC has one: `HLE_LAUNCHER_ICON` (a path), else `%LOCALAPPDATA%\hle\icon.ico` (the
-//!   one the Files tab's Launcher icon picks). The picture is never in the repository: a build without one
+//!   one Diagnostics › This launcher › Launcher icon picks). The picture is never in the repository: a build without one
 //!   has Windows' plain icon, and the window still shows the one picked on its PC.
 
 use std::path::{Path, PathBuf};

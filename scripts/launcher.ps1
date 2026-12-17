@@ -175,9 +175,15 @@ $options = [ordered]@{
     # Rows that left the F10 menu (they take effect at the start).
     VehicleCamera   = @(@('auto', 'Automatic (controls.ini)'), @('on', 'Always back behind'), @('pc', 'After a short pause'), @('off', 'Stays where you turn it'))
     KeyboardDriving = @(@('auto', 'Automatic (controls.ini)'), @('on', 'On'), @('off', 'Off'))
-    # The window's own: its language, and a backup of the saves before each start (the last 5 kept).
-    LauncherLanguage = @(@('en', 'English'), @('it', 'Italiano'))
-    AutoBackup      = @(@('on', 'On (keeps the last 5)'), @('off', 'Off'))
+    # The window's own (its Settings tab): its language (Same as Windows: Windows' display language),
+    # a backup of the saves before each start (how many automatic ones are kept), a Windows notification
+    # when a long wait ends, when to look for a new version, and how many starts' log files are kept.
+    LauncherLanguage = @(@('auto', 'Same as Windows'), @('en', 'English'), @('it', 'Italiano'))
+    AutoBackup      = @(@('5', 'On, keeps the last 5'), @('3', 'On, keeps the last 3'), @('10', 'On, keeps the last 10'),
+        @('20', 'On, keeps the last 20'), @('off', 'Off'))
+    Notify          = @(@('on', 'On'), @('off', 'Off'))
+    CheckUpdates    = @(@('auto', 'By itself'), @('manual', 'Only when I press Check'))
+    KeepLogs        = @(@('all', 'All'), @('50', 'The last 50 starts'), @('20', 'The last 20 starts'), @('10', 'The last 10 starts'))
     # Read by the window while it waits on Home: the graphics driver's shader cache for hle.exe.
     DriverCache     = @(@('part', 'Partial'), @('warm', 'Full'), @('cold', 'Off'))
     # A graphics card with no DirectX ray tracing: the engine stops there (exit code 78) unless told to go on.
@@ -246,8 +252,11 @@ $help = @{
     DsHaptics       = "A PlayStation pad's HD vibration over USB, from the game's vibration sounds (HLE_DS_HAPTICS)."
     VehicleCamera   = "In a car, whether the camera turns back behind it after you move it (HLE_VEHICLE_AUTO_CENTER). Automatic: controls.ini's value, else Always."
     KeyboardDriving = "W and S for throttle and brake in cars, boats and bikes (HLE_KEYBOARD_DRIVING). Automatic: controls.ini's value, else by its key profile (on with Classic)."
-    LauncherLanguage = "The language of this window. The game's and the F10 menu's are on the Game tab."
-    AutoBackup      = "Before each Start, copies the saves in use to the backups; the last 5 are kept. They are in %LOCALAPPDATA%\hle\save-backups, names ending in -auto; Back up now copies are never removed."
+    LauncherLanguage = "The language of this window and of its messages. Same as Windows: Italian on an Italian Windows, else English. The game's and the F10 menu's are on the Game tab."
+    AutoBackup      = "Before each Start, copies the saves in use to the backups, unless they are the same as the newest one; the oldest automatic ones past the number chosen are removed. They are in %LOCALAPPDATA%\hle\save-backups, names ending in -auto; Back up now copies and the ones made before a restore are never removed."
+    Notify          = "A Windows notification when a long wait is over while you are in another window: the game ready at its menu after more than a minute of shader preparation, an update or an engine build done."
+    CheckUpdates    = "When the launcher looks for a new version: by itself when it opens and after each game, or only when you press Check on the Update tab. Either way nothing is downloaded until you press Update now."
+    KeepLogs        = "How many starts' files the logs folder keeps: run logs, their reports and frame times. Older ones go to the Recycle Bin; the newest is always kept. All: nothing is removed."
     DriverCache     = "Reads AMD's shader cache into memory while you wait on Home: a faster start after a long pause. Without it the driver reads it from the disk in game, about a minute. Partial: a part, the rest in game. Full: as much as the free RAM takes. Start stops it at once; it only reads. HLE_DRIVER_CACHE_WARM=0 in More is Off."
     StreamBudget    = "Graphics memory the game may fill with streamed textures and models (--stream-budget). Automatic: the game's own on cards from 10 GB; on smaller cards a third of the card's memory, never under 2048 MB. Too little and the loading screen never ends, or textures stay blurry or missing; too much and the card's memory overflows into the PC's RAM and the frame rate collapses. On a 4-8 GB card try the next size up when things stay missing. It wins over the Streaming budget of the game's F10 menu."
     NoRayTracing    = 'What a start does on a graphics card with no DirectX ray tracing (GTX 10 and 16 series, RX 5000, many integrated ones). Start with ray tracing off: the game starts and its ray-traced lighting is left out (HLE_ALLOW_NO_RT); not tested, the picture can look wrong and the game can stall or stop in 3D scenes. Do not start: the engine stops at once and says why. A card that has ray tracing is not changed.'

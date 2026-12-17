@@ -193,9 +193,23 @@ fn json_path(p: &Path) -> String {
 /// a run with every choice at its default and its log in TEMP). The kept `launcher.ini` may be
 /// missing: before the first change, the defaults are the choices.
 fn read_choices(path: &Path, given: bool) -> Result<String, String> {
+    // The file says nothing of its language here: Windows' display language decides.
+    #[cfg(windows)]
+    let it = italian("", &sysinfo::ui_language());
+    #[cfg(not(windows))]
+    let it = false;
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !given => Ok(String::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && it => Err(format!(
+            "Il file delle scelte dato con -Settings non c'è: {}\n\nNon è partito niente con le scelte di partenza al \
+             suo posto. Controlla il percorso; uno con spazi va tra virgolette (-Settings \"D:\\La mia cartella\\run.ini\").",
+            path.display()
+        )),
+        Err(e) if it => Err(format!(
+            "Il file delle scelte {} non si legge ({e}).\n\nNon è partito niente con le scelte di partenza al suo posto.",
+            path.display()
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
             "The choices file given with -Settings is not there: {}\n\nNothing was started with the default \
              choices in its place. Check the path; one with spaces must be in quotes \
@@ -206,6 +220,16 @@ fn read_choices(path: &Path, given: bool) -> Result<String, String> {
             "The choices file {} could not be read ({e}).\n\nNothing was started with the default choices in its place.",
             path.display()
         )),
+    }
+}
+
+/// Italian for the window's own words: LauncherLanguage "it", or "auto" (or none) when Windows'
+/// display language (`ui`, as "it-IT") is Italian.
+pub(crate) fn italian(launcher_language: &str, ui: &str) -> bool {
+    match launcher_language.trim() {
+        "it" => true,
+        "en" => false,
+        _ => ui.trim().to_ascii_lowercase().starts_with("it"),
     }
 }
 
@@ -351,6 +375,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn italian_follows_the_choice_then_windows() {
+        assert!(italian("it", "en-US"));
+        assert!(!italian("en", "it-IT"));
+        assert!(italian("auto", "it-IT"));
+        assert!(italian("", "it-CH"));
+        assert!(!italian("auto", "de-DE"));
+    }
+
+    #[test]
     fn a_choices_file_given_must_be_there_and_the_kept_one_may_be_missing() {
         let dir = std::env::temp_dir().join(format!("hle-launcher-choices-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -361,7 +394,7 @@ mod tests {
         let read = (read_choices(&there, true), read_choices(&cut, true), read_choices(&cut, false), read_choices(&dir, true));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(read.0.as_deref(), Ok("LogFile=on\r\n"));
-        assert!(read.1.as_ref().is_err_and(|e| e.contains("not there") && e.contains("quotes")), "{:?}", read.1);
+        assert!(read.1.as_ref().is_err_and(|e| (e.contains("not there") && e.contains("quotes")) || (e.contains("non c'è") && e.contains("virgolette"))), "{:?}", read.1);
         assert_eq!(read.2.as_deref(), Ok(""));
         // A folder is not a choices file: refused, not read as empty.
         assert!(read.3.is_err());

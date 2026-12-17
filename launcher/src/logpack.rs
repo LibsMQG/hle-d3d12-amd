@@ -1,5 +1,5 @@
 //! The tester's log pack: the game's own files of one start, cleaned, in one zip on the Desktop, for
-//! the tester to send by hand (Game > Testing > Make the log pack). Nothing is sent from here.
+//! the tester to send by hand (Lab › Send a test, or Settings › Logs and help: Make the log pack). Nothing is sent from here.
 //!
 //! - **Only the game's own files**: the run log, the frame times written during that start, the game's
 //!   report beside the log (`report-<stamp>.md`) and a short `about.txt`. Never saves or anything else.

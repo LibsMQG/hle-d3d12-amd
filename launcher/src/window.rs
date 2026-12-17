@@ -12,7 +12,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -71,7 +71,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, IDC_ARROW, IDYES, IsIconic, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO, LoadCursorW, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG, MessageBoxW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SIZE_MINIMIZED, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE, WNDCLASSEXW,
+    WINDOW_EX_STYLE, SC_CLOSE, WM_APP, WM_CLOSE, WM_DESTROY, WM_SYSCOMMAND, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
@@ -86,6 +86,8 @@ const WM_MINIMIZE_ME: u32 = WM_APP + 2;
 const WM_RESTORE_ME: u32 = WM_APP + 3;
 /// Something that shows a window of Windows' own (`LATER`).
 const WM_LATER: u32 = WM_APP + 4;
+/// The notification icon's messages (Settings › Tell me when a long wait is over).
+const WM_TRAY: u32 = WM_APP + 5;
 /// `powershell.exe` with no console window (the start's output goes to its log).
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The page's background (#0E1116), also the window's until the page is there.
@@ -175,7 +177,7 @@ enum Later {
     /// Browse: the file or folder for one of the paths, from where the current one is.
     Pick { key: String, current: String },
     /// The desktop shortcut.
-    Shortcut,
+    Shortcut { start: bool, remove: bool },
     /// Installed (the setup): the desktop shortcut to the copy's launcher, that launcher started, this
     /// window closed.
     Installed { dir: PathBuf },
@@ -221,6 +223,150 @@ fn scale(v: i32, dpi: u32) -> i32 {
     v * dpi.max(96) as i32 / 96
 }
 
+/// The page's text size, percent (Settings › Text size: 100, 115 or 130; `text=` in the view file,
+/// kept per PC). The window's first and least sizes grow with it. Always 100 for a photograph.
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+
+fn zoom_of(view: &str) -> u32 {
+    let v = view.lines().filter_map(|l| l.trim().strip_prefix("text=")).next_back().unwrap_or("");
+    match v.trim().parse::<u32>() {
+        Ok(z @ (100 | 115 | 130)) => z,
+        _ => 100,
+    }
+}
+
+/// A size of the page's at the text size, in real pixels for `dpi`.
+fn zoomed(v: i32, dpi: u32) -> i32 {
+    scale(v * ZOOM.load(Ordering::Relaxed) as i32 / 100, dpi)
+}
+
+/// Settings › Remember the size and place: `%LOCALAPPDATA%\hle\launcher-window.txt`, `remember=1|0`
+/// and `placement=<maximized 0|1>,<left>,<top>,<right>,<bottom>` (the normal place, as Windows keeps it).
+fn window_file() -> PathBuf {
+    paths().view.with_file_name("launcher-window.txt")
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Placement {
+    remember: bool,
+    place: Option<(bool, i32, i32, i32, i32)>,
+}
+
+fn placement_of(text: &str) -> Placement {
+    let mut p = Placement { remember: true, place: None };
+    for line in text.lines() {
+        if let Some(v) = line.trim().strip_prefix("remember=") {
+            p.remember = v.trim() != "0";
+        } else if let Some(v) = line.trim().strip_prefix("placement=") {
+            let n: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if let [m, l, t, r, b] = n[..]
+                && r - l >= 200
+                && b - t >= 150
+            {
+                p.place = Some((m == 1, l, t, r, b));
+            }
+        }
+    }
+    p
+}
+
+fn placement_text(p: &Placement) -> String {
+    let mut o = format!("remember={}\r\n", u8::from(p.remember));
+    if let Some((m, l, t, r, b)) = p.place {
+        o.push_str(&format!("placement={},{l},{t},{r},{b}\r\n", u8::from(m)));
+    }
+    o
+}
+
+/// Kept at the close (not for a photograph, nor when not remembered): the normal place and whether
+/// the window was maximized.
+fn keep_placement(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, SW_SHOWMAXIMIZED, WINDOWPLACEMENT};
+    if args().shot.is_some() {
+        return;
+    }
+    let mut p = placement_of(&fs::read_to_string(window_file()).unwrap_or_default());
+    if !p.remember {
+        return;
+    }
+    let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    // SAFETY: this window; the structure is ours.
+    if unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_err() {
+        return;
+    }
+    let r = wp.rcNormalPosition;
+    // A window closed while maximized, or minimized after it was, opens maximized again.
+    let max = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || (wp.flags.0 & 2) != 0;
+    p.place = Some((max, r.left, r.top, r.right, r.bottom));
+    let _ = fs::write(window_file(), placement_text(&p));
+}
+
+/// The kept place, when it is still on a screen of this PC.
+fn kept_placement() -> Option<(bool, RECT)> {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let p = placement_of(&fs::read_to_string(window_file()).unwrap_or_default());
+    let (max, l, t, r, b) = p.place.filter(|_| p.remember)?;
+    let rect = RECT { left: l, top: t, right: r, bottom: b };
+    // SAFETY: a plain query.
+    let on = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+    (!on.is_invalid()).then_some((max, rect))
+}
+
+/// Settings › Remember the size and place, on or off (kept; the place is kept at the close).
+fn window_remember(on: bool) {
+    let mut p = placement_of(&fs::read_to_string(window_file()).unwrap_or_default());
+    p.remember = on;
+    if !on {
+        p.place = None;
+    }
+    let _ = fs::write(window_file(), placement_text(&p));
+    window_state();
+}
+
+fn window_state() {
+    let p = placement_of(&fs::read_to_string(window_file()).unwrap_or_default());
+    send(format!(r#"{{"kind":"window","remember":{},"zoom":{}}}"#, p.remember, ZOOM.load(Ordering::Relaxed)));
+}
+
+/// Back to the middle: the first size at the text size, in the middle of the main screen.
+fn window_center(hwnd: HWND) {
+    // SAFETY: this window, on its thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let dpi = GetDpiForWindow(hwnd);
+        let mut rect = RECT { left: 0, top: 0, right: zoomed(SIZE.0, dpi), bottom: zoomed(SIZE.1, dpi) };
+        let _ = AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi);
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let (w, h) = ((rect.right - rect.left).min(sw), (rect.bottom - rect.top).min(sh));
+        let _ = SetWindowPos(hwnd, None, (sw - w) / 2, (sh - h) / 2, w, h, SWP_NOZORDER);
+    }
+}
+
+/// Settings › Text size: the page grows at once, and the window with it when it is now too small.
+fn set_zoom(hwnd: HWND, pct: &str) {
+    if args().shot.is_some() {
+        return;
+    }
+    let z = zoom_of(&format!("text={}", pct.trim()));
+    ZOOM.store(z, Ordering::Relaxed);
+    if let Some((c, _)) = view() {
+        // SAFETY: the controller of this window, on its thread.
+        let _ = unsafe { c.SetZoomFactor(f64::from(z) / 100.0) };
+    }
+    // SAFETY: this window, on its thread.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd);
+        let mut r = RECT::default();
+        if GetClientRect(hwnd, &mut r).is_ok() && (r.right < zoomed(LEAST.0, dpi) || r.bottom < zoomed(LEAST.1, dpi)) {
+            window_center(hwnd);
+        }
+    }
+    window_state();
+}
+
 /// The window is one: a second start brings the one open forwards and leaves, since WebView2 keeps
 /// its data in one folder and two of them on it cannot both start. True when another one is open.
 fn another_is_open() -> bool {
@@ -262,6 +408,7 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
         wait_for_process(pid, AFTER_AT_MOST);
     }
     remove_old_exe();
+    remove_old_temp_logs();
     // A ready-made copy keeps its entry in Windows' installed apps (made by the setup; written again
     // here, so a copy updated, or installed by an older setup, has it with its version).
     if shot.is_none()
@@ -284,6 +431,9 @@ pub(crate) fn run(args: Args, paths: Paths) -> i32 {
             // Photographed off the screen: Chromium stops painting a window it takes for covered.
             std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=CalculateNativeWinOcclusion");
         }
+    }
+    if shot.is_none() {
+        ZOOM.store(zoom_of(&fs::read_to_string(&PATHS.get().expect("set above").view).unwrap_or_default()), Ordering::Relaxed);
     }
     let hwnd = match make_window(shot.is_some()) {
         Ok(h) => h,
@@ -374,11 +524,12 @@ fn make_window(shot: bool) -> Result<HWND> {
         // A photograph: off the screen, not in the taskbar, never in front.
         let ex = if shot { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { WINDOW_EX_STYLE(0) };
         let dpi = GetDpiForSystem();
-        let mut rect = RECT { left: 0, top: 0, right: scale(SIZE.0, dpi), bottom: scale(SIZE.1, dpi) };
+        let mut rect = RECT { left: 0, top: 0, right: zoomed(SIZE.0, dpi), bottom: zoomed(SIZE.1, dpi) };
         AdjustWindowRectExForDpi(&mut rect, style, false, ex, dpi)?;
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let (w, h) = ((rect.right - rect.left).min(sw), (rect.bottom - rect.top).min(sh));
         let (x, y) = if shot { (-w - 600, 0) } else { ((sw - w) / 2, (sh - h) / 2) };
+        let kept = if shot { None } else { kept_placement() };
         let hwnd = CreateWindowExW(
             ex,
             w!("hle-launcher"),
@@ -399,6 +550,18 @@ fn make_window(shot: bool) -> Result<HWND> {
         let caption = rgb(0x0B, 0x0D, 0x11);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&raw const caption).cast(), 4);
         set_icons(hwnd);
+        if let Some((max, normal)) = kept {
+            use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SetWindowPlacement, WINDOWPLACEMENT};
+            let wp = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                showCmd: if max { SW_SHOWMAXIMIZED.0 as u32 } else { SW_SHOWNORMAL.0 as u32 },
+                rcNormalPosition: normal,
+                ..Default::default()
+            };
+            if SetWindowPlacement(hwnd, &wp).is_ok() {
+                return Ok(hwnd);
+            }
+        }
         let _ = ShowWindow(hwnd, if shot { SW_SHOWNOACTIVATE } else { SW_SHOWNORMAL });
         Ok(hwnd)
     }
@@ -408,6 +571,23 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
     match msg {
         WM_SIZE => {
             fit(hwnd, wparam.0 == SIZE_MINIMIZED as usize);
+            LRESULT(0)
+        }
+        // Closed by the player (the X, Alt+F4, the taskbar) while the game runs: minimized instead,
+        // so the game's report, measurements and proposals are kept. A second close within 3 s
+        // closes it anyway. The window's own closes (WM_CLOSE posted) never come here.
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize && lock(&RUN).pid != 0 && args().shot.is_none() => {
+            static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+            let mut last = lock(&LAST);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                *last = None;
+                drop(last);
+                // SAFETY: this window, on its thread.
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            *last = Some(Instant::now());
+            // SAFETY: this window.
+            let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
             LRESULT(0)
         }
         WM_SETFOCUS => {
@@ -427,7 +607,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             // SAFETY: Windows' MINMAXINFO, valid and ours to fill for this message.
             let dpi = unsafe { GetDpiForWindow(hwnd) };
             let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-            info.ptMinTrackSize = POINT { x: scale(LEAST.0, dpi), y: scale(LEAST.1, dpi) };
+            // At a bigger text size the least grows too, never past the screen.
+            // SAFETY: plain queries.
+            let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+            info.ptMinTrackSize = POINT { x: zoomed(LEAST.0, dpi).min(sw * 9 / 10), y: zoomed(LEAST.1, dpi).min(sh * 9 / 10) };
             LRESULT(0)
         }
         WM_SEND => {
@@ -453,7 +636,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             LRESULT(0)
         }
+        WM_TRAY => {
+            // NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK; a click on it or on the icon brings this window.
+            let what = (lparam.0 & 0xFFFF) as u32;
+            if matches!(what, 0x404 | 0x405 | 0x0202) {
+                notify_gone(hwnd);
+            }
+            if matches!(what, 0x405 | 0x0202) {
+                // SAFETY: this window.
+                unsafe {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            notify_gone(hwnd);
+            keep_placement(hwnd);
             WINDOW.store(0, Ordering::Release);
             if let Some((c, _)) = VIEW.with_borrow_mut(Option::take) {
                 // SAFETY: the controller of this window, on its thread, closed once.
@@ -490,6 +692,12 @@ fn fit(hwnd: HWND, minimized: bool) {
 fn send(json: String) {
     lock(&OUTBOX).push(json);
     post(WM_SEND);
+}
+
+/// This window, when it is there.
+fn this_window() -> Option<HWND> {
+    let h = WINDOW.load(Ordering::Acquire);
+    (h != 0).then(|| HWND(h as *mut _))
 }
 
 fn post(msg: u32) {
@@ -536,7 +744,7 @@ fn do_later(hwnd: HWND) {
                     send(format!(r#"{{"kind":"picked","key":{},"path":{}}}"#, json_str(&key), json_str(&path)));
                 }
             }
-            Later::Shortcut => send(shortcut()),
+            Later::Shortcut { start, remove } => send(shortcut(start, remove)),
             Later::Installed { dir } => installed(&dir),
             Later::PickSetup => {
                 let near = setup_dir().parent().map(|p| p.display().to_string()).unwrap_or_default();
@@ -568,6 +776,12 @@ fn start_webview(hwnd: HWND) -> Result<()> {
 fn no_webview(hwnd: HWND, why: &str) {
     if let Some(png) = &args().shot {
         let _ = fs::write(format!("{}.txt", png.display()), format!("WebView2 did not start: {why}\n"));
+    } else if it() {
+        say(&format!(
+            "La pagina di questa finestra ha bisogno di Edge WebView2 Runtime (Windows 11 ce l'ha; su Windows 10 va installato), \
+             e non è partito: {why}\n\nSenza la finestra, scripts\\launcher.ps1 -Run avvia il gioco con le scelte tenute \
+             (README.md, How to run it)."
+        ));
     } else {
         say(&format!(
             "This window's page needs the Edge WebView2 Runtime (Windows 11 has it; Windows 10 needs it installed), \
@@ -629,6 +843,8 @@ fn show_page(hwnd: HWND, controller: ICoreWebView2Controller) -> Result<()> {
         s.SetAreDefaultContextMenusEnabled(debug)?;
         s.SetAreDevToolsEnabled(debug)?;
         s.SetIsZoomControlEnabled(false)?;
+        // Settings › Text size: Ctrl+wheel stays off, the factor is set here only.
+        let _ = controller.SetZoomFactor(f64::from(ZOOM.load(Ordering::Relaxed)) / 100.0);
         s.SetIsBuiltInErrorPageEnabled(false)?;
         if let Ok(s3) = s.cast::<ICoreWebView2Settings3>() {
             s3.SetAreBrowserAcceleratorKeysEnabled(debug)?;
@@ -805,12 +1021,35 @@ fn on_message(text: &str) {
                 later(Later::Pick { key: key.to_string(), current: current.to_string() });
             }
         }
-        "shortcut" => later(Later::Shortcut),
+        // shortcut [\n desktop|start [\n make|remove]]: the desktop's made when nothing is said.
+        "shortcut" => {
+            let mut w = rest.lines().map(str::trim);
+            let start = w.next() == Some("start");
+            let remove = w.next() == Some("remove");
+            later(Later::Shortcut { start, remove });
+        }
+        "shortcutGet" => send(shortcuts_state()),
         "iconReset" => later(Later::IconReset),
         "start" => start(false),
         "preload" => start(true),
         "stop" => stop(),
         "open" => open(rest.trim()),
+        "keepLogsPlan" => keep_logs_job(rest, false),
+        "zoom" => {
+            if let Some(h) = this_window() {
+                set_zoom(h, rest);
+            }
+        }
+        "windowGet" => window_state(),
+        "windowRemember" => window_remember(rest.trim() != "0"),
+        "windowCenter" => {
+            if let Some(h) = this_window() {
+                window_center(h);
+            }
+        }
+        "keepLogsNow" => keep_logs_job(rest, true),
+        // Is a game open that this window did not start (an earlier window's)?
+        "gameOpen" => send(format!(r#"{{"kind":"gameOpen","open":{}}}"#, lock(&RUN).pid == 0 && hle_private_bytes().is_some())),
         "labGet" => send(lab_state(None)),
         "picGet" => send(picture_state(None)),
         "picSet" => {
@@ -822,7 +1061,7 @@ fn on_message(text: &str) {
             send(lab_state(Some(lab_set(key.trim(), value.trim()))));
         }
         "shown" => photograph(rest),
-        // Game > Testing > Make the log pack (logpack.rs): the last start's files, cleaned, in a zip on
+        // Make the log pack (Lab › Send a test, Settings › Logs and help; logpack.rs): the last start's files, cleaned, in a zip on
         // the Desktop for the tester to send by hand. Not while the game runs, nor for a photograph.
         "logPack" if args().shot.is_none() => log_pack(),
         _ => {}
@@ -879,7 +1118,7 @@ fn log_about() -> String {
         Err(_) => "no settings file yet".to_owned(),
     };
     format!(
-        "hle-launcher {} ({COMMIT})\r\nMade by Game > Testing > Make the log pack, cleaned on the tester's PC.\r\nLab: {lab}\r\n",
+        "hle-launcher {} ({COMMIT})\r\nMade by Make the log pack (Lab or Settings), cleaned on the tester's PC.\r\nLab: {lab}\r\n",
         env!("HLE_LAUNCHER_VERSION")
     )
 }
@@ -1325,8 +1564,12 @@ fn installed(dir: &Path) {
         return send(error(&format!("{} is not there: install again.", exe.display())));
     }
     let test = std::env::var_os("HLE_SETUP_DIR").is_some_and(|d| !d.is_empty());
-    if let (false, Some(desktop)) = (test, desktop()) {
-        let _ = write_shortcut(&desktop.join(SHORTCUT), &exe, dir, "");
+    if !test {
+        // The desktop's and the Start menu's (found by Windows' search).
+        for folder in [desktop(), programs()].into_iter().flatten() {
+            let _ = fs::create_dir_all(&folder);
+            let _ = write_shortcut(&folder.join(SHORTCUT), &exe, dir, "");
+        }
     }
     if !test {
         let _ = register_installed(dir);
@@ -1424,8 +1667,15 @@ fn ask_yes(text: &str) -> bool {
 }
 
 fn uninstall_question(dir: &Path) -> String {
+    if it() {
+        return format!(
+            "Disinstallare hle-d3d12-amd?\n\nSi tolgono: la sua cartella ({}), i suoi collegamenti (desktop e menu Start) e la sua voce tra le app di Windows.\n\n\
+             Restano: salvataggi, impostazioni, cache e backup dei salvataggi (in %LOCALAPPDATA%\\hle), e il gioco.",
+            dir.display()
+        );
+    }
     format!(
-        "Uninstall hle-d3d12-amd?\n\nRemoved: its folder ({}), its desktop shortcut and its entry in Windows' installed apps.\n\n\
+        "Uninstall hle-d3d12-amd?\n\nRemoved: its folder ({}), its shortcuts (desktop and Start menu) and its entry in Windows' installed apps.\n\n\
          Kept: your saves, settings, caches and save backups (in %LOCALAPPDATA%\\hle), and the game itself.",
         dir.display()
     )
@@ -1435,11 +1685,19 @@ fn uninstall_question(dir: &Path) -> String {
 /// this exe outside the folder (a running exe cannot be removed).
 fn uninstall_ask() -> i32 {
     let Some(dir) = paths().repo.clone().filter(|r| ready_made(r)) else {
-        say("This is not a copy installed by the setup (no release.json, or a Git folder): nothing was removed.");
+        say(if it() {
+            "Questa non è una copia installata dal setup (niente release.json, o una cartella Git): non è stato tolto niente."
+        } else {
+            "This is not a copy installed by the setup (no release.json, or a Git folder): nothing was removed."
+        });
         return 1;
     };
     if another_is_open() {
-        say("Close the hle launcher window first, then uninstall again.");
+        say(if it() {
+            "Chiudi prima la finestra del launcher, poi disinstalla di nuovo."
+        } else {
+            "Close the hle launcher window first, then uninstall again."
+        });
         return 1;
     }
     if !ask_yes(&uninstall_question(&dir)) {
@@ -1488,14 +1746,14 @@ fn uninstall_now(dir: &Path) -> i32 {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    if let Some(lnk) = desktop().map(|d| d.join(SHORTCUT))
-        && shortcut_target(&lnk).is_some_and(|t| {
+    for lnk in [desktop(), programs()].into_iter().flatten().map(|d| d.join(SHORTCUT)) {
+        if shortcut_target(&lnk).is_some_and(|t| {
             // Windows' paths: the same whatever the case.
             let (t, d) = (t.to_string_lossy().to_lowercase(), dir.to_string_lossy().to_lowercase());
             t.starts_with(d.trim_end_matches('\\'))
-        })
-    {
-        let _ = fs::remove_file(&lnk);
+        }) {
+            let _ = fs::remove_file(&lnk);
+        }
     }
     // Files a closing program still holds are let go within a moment: tried a few times.
     let mut last = None;
@@ -1601,16 +1859,26 @@ fn choice(settings: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// How many automatic backups are kept (the newest; those made with Back up now are never removed).
-const AUTO_BACKUPS: usize = 5;
-
-/// The backup before a start (AutoBackup, on unless "off"): the saves of the folder the start will
-/// use copied to `save-backups\<when>-auto`, then the automatic ones past the newest five removed.
-/// Nothing when there are no saves yet; why not, when it failed (the start goes on either way).
-fn auto_backup(settings: &str) -> Option<String> {
-    if choice(settings, "AutoBackup").eq_ignore_ascii_case("off") {
+/// How many automatic backups are kept (the newest; those made with Back up now are never removed):
+/// AutoBackup's number (3, 5, 10 or 20), 5 for anything else ("on" of an older choices file); None
+/// for "off".
+fn auto_backups(value: &str) -> Option<usize> {
+    if value.eq_ignore_ascii_case("off") {
         return None;
     }
+    Some(match value.parse::<usize>() {
+        Ok(n @ (3 | 5 | 10 | 20)) => n,
+        _ => 5,
+    })
+}
+
+/// The backup before a start (AutoBackup, on unless "off"): the saves of the folder the start will
+/// use copied to `save-backups\<when>-auto`, then the automatic ones past the newest N removed. No
+/// copy when the saves are the same as the newest automatic one (starts without playing in between
+/// would only push older backups out). Nothing when there are no saves yet; why not, when it failed
+/// (the start goes on either way).
+fn auto_backup(settings: &str) -> Option<String> {
+    let keep = auto_backups(&choice(settings, "AutoBackup"))?;
     let mut more = choice(settings, "More");
     let dir = choice(settings, "DataDir");
     if !dir.is_empty() {
@@ -1620,19 +1888,24 @@ fn auto_backup(settings: &str) -> Option<String> {
     let (data, _) = crate::saves::data_dir(&more, config_file(&choice(settings, "Config")).as_deref(), &local);
     let title = title_in(&data)?;
     let backups = crate::saves::backups(&local);
-    if let Err(e) = crate::saves::back_up(&data, &title, &backups, &format!("{}-auto", local_time(true))) {
+    let autos = || {
+        let mut autos: Vec<String> = fs::read_dir(&backups)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .filter(|n| n.len() == 20 && n.ends_with("-auto"))
+            .collect();
+        // The name is the time: the oldest sort first.
+        autos.sort();
+        autos
+    };
+    let same = autos().last().is_some_and(|n| crate::saves::same_as_backup(&data, &title, &backups.join(n)));
+    if !same && let Err(e) = crate::saves::back_up(&data, &title, &backups, &format!("{}-auto", local_time(true))) {
         return Some(format!("The backup before the start did not work ({e}); the game starts anyway."));
     }
-    let mut autos: Vec<String> = fs::read_dir(&backups)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(String::from))
-        .filter(|n| n.len() == 20 && n.ends_with("-auto"))
-        .collect();
-    // The name is the time: the oldest sort first.
-    autos.sort();
-    let extra = autos.len().saturating_sub(AUTO_BACKUPS);
+    let autos = autos();
+    let extra = autos.len().saturating_sub(keep);
     for n in &autos[..extra] {
         let _ = fs::remove_dir_all(backups.join(n));
     }
@@ -2319,6 +2592,17 @@ fn update_now(engine_only: bool) {
         let _ = fs::remove_file(&lines);
         lock(&BUSY).updating = false;
         send(format!(r#"{{"kind":"updateDone","code":{code},"engine":{engine_only},"lines":{}}}"#, json_lines(&tail)));
+        if !this_window_in_front() {
+            let (title, text) = match (it(), code == 0, engine_only) {
+                (true, true, true) => ("Motore pronto", "La build del motore è finita: si può giocare."),
+                (true, true, false) => ("Aggiornamento finito", "Il launcher è aggiornato."),
+                (true, false, _) => ("Non è andata", "L'aggiornamento non è riuscito: il launcher dice perché."),
+                (false, true, true) => ("Engine ready", "The engine build is done: the game can start."),
+                (false, true, false) => ("Update done", "The launcher is up to date."),
+                (false, false, _) => ("It did not work", "The update did not work: the launcher says why."),
+            };
+            notify(title, text);
+        }
         if code == 0 && restarts {
             restart(&repo);
         }
@@ -2431,7 +2715,19 @@ fn start(preload: bool) {
     if run.pid != 0 {
         return send(error("A start is running already."));
     }
+    // A game started by an earlier window (closed while it ran) is refused here, before the backup:
+    // a backup now would copy saves the game is writing and push an older backup out.
+    if hle_private_bytes().is_some() {
+        drop(run);
+        send(r#"{"kind":"gameOpen","open":true}"#.to_string());
+        return send(error(if it() {
+            "Il gioco è già aperto: un gioco alla volta. Chiudilo, poi Gioca."
+        } else {
+            "The game is open already: one at a time. Quit it, then Start."
+        }));
+    }
     if let Some(old) = run.temp_log.take() {
+        let _ = fs::remove_file(crate::report::path_beside(&old));
         let _ = fs::remove_file(old);
     }
     // A choices file that cannot be read starts nothing (never the defaults in its place).
@@ -2439,6 +2735,10 @@ fn start(preload: bool) {
         Ok(text) => text,
         Err(why) => return send(error(&why)),
     };
+    // The logs folder keeps the files of the newest starts only, when KeepLogs says so.
+    if let Some(keep) = keep_logs(&choice(&settings, "KeepLogs")) {
+        let _ = to_recycle_bin(&logs_past(&p.logs, keep));
+    }
     if !preload && let Some(why) = auto_backup(&settings) {
         send(error(&why));
     }
@@ -2470,6 +2770,196 @@ fn start(preload: bool) {
     drop(run);
     send(format!(r#"{{"kind":"started","preload":{preload},"log":{}}}"#, json_path(&log)));
     thread::spawn(move || watch(child, &state, &log, preload));
+}
+
+/// The window's own words (its questions, errors and notifications) in Italian: LauncherLanguage
+/// "it", or "auto" (or none) on a Windows whose display language is Italian.
+fn it() -> bool {
+    static UI: OnceLock<String> = OnceLock::new();
+    let settings = fs::read_to_string(&paths().settings).unwrap_or_default();
+    crate::italian(&choice(&settings, "LauncherLanguage"), UI.get_or_init(crate::sysinfo::ui_language))
+}
+
+/// Settings › Tell me when a long wait is over (Notify, on unless "off").
+fn notify_on() -> bool {
+    !choice(&fs::read_to_string(&paths().settings).unwrap_or_default(), "Notify").eq_ignore_ascii_case("off")
+}
+
+/// This window is the one in front.
+fn this_window_in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: a plain query.
+    this_window().is_some_and(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+/// The game's window is the one in front (its process is an hle.exe).
+fn game_in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: plain queries; the process opened only to read its name, and closed.
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = windows::Win32::System::Threading::QueryFullProcessImageNameW(
+            h,
+            windows::Win32::System::Threading::PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(h);
+        ok && String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase().ends_with("\\hle.exe")
+    }
+}
+
+/// A Windows notification from this window's icon in the notification area, when Notify is on and
+/// not for a photograph. The icon stays until the notification is gone (taken away at once, it would
+/// take the notification with it): WM_TRAY then removes it.
+fn notify(title: &str, text: &str) {
+    use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+    use windows::Win32::UI::WindowsAndMessaging::WM_GETICON;
+    if args().shot.is_some() || !notify_on() {
+        return;
+    }
+    let Some(hwnd) = this_window() else { return };
+    let mut d = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_INFO | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    // SAFETY: this window's own small icon, not owned here.
+    d.hIcon = HICON(unsafe { SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_SMALL as usize)), None) }.0 as *mut _);
+    let put = |to: &mut [u16], s: &str| {
+        for (i, c) in s.encode_utf16().take(to.len() - 1).enumerate() {
+            to[i] = c;
+        }
+    };
+    put(&mut d.szTip, "hle launcher");
+    put(&mut d.szInfoTitle, title);
+    put(&mut d.szInfo, text);
+    // SAFETY: the structure lives through the calls.
+    unsafe {
+        if !Shell_NotifyIconW(NIM_MODIFY, &d).as_bool() {
+            let _ = Shell_NotifyIconW(NIM_ADD, &d);
+        }
+    }
+}
+
+/// The notification icon taken away (the notification is gone, or the window closes).
+fn notify_gone(hwnd: HWND) {
+    use windows::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+    let d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() };
+    // SAFETY: the structure lives through the call; no icon there is fine.
+    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &d) };
+}
+
+/// A start's log in the temporary folder (LogFile off) and its report, left by a window that closed
+/// while its game ran: taken away when no game runs.
+fn remove_old_temp_logs() {
+    if args().shot.is_some() || hle_private_bytes().is_some() {
+        return;
+    }
+    let temp = std::env::temp_dir();
+    for e in fs::read_dir(&temp).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = (name.starts_with("hle-launcher-") && name.ends_with(".log"))
+            || (name.starts_with("report-hle-launcher-") && name.ends_with(".md"));
+        if ours && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// How many starts' files the logs folder keeps (KeepLogs): None for all.
+fn keep_logs(value: &str) -> Option<usize> {
+    match value.parse::<usize>() {
+        Ok(n @ (10 | 20 | 50)) => Some(n),
+        _ => None,
+    }
+}
+
+/// The time of a start a file of the logs folder belongs to: `run-<stamp>.log`, `run-<stamp>-caches.log`,
+/// `report-<stamp>.md`, `report-<stamp>-caches.md`, `frametimes-<stamp>.txt` (`yyyyMMdd-HHmmss`).
+/// None for any other file (the game search's log, the driver cache's, the pipeline times…).
+fn start_stamp(name: &str) -> Option<&str> {
+    let rest = ["run-", "report-", "frametimes-"].iter().find_map(|p| name.strip_prefix(p))?;
+    let (stem, ext) = rest.rsplit_once('.')?;
+    if !matches!(ext, "log" | "md" | "txt") {
+        return None;
+    }
+    let stem = stem.strip_suffix("-caches").unwrap_or(stem);
+    let b = stem.as_bytes();
+    (b.len() == 15 && b[8] == b'-' && b.iter().enumerate().all(|(i, c)| i == 8 || c.is_ascii_digit())).then_some(stem)
+}
+
+/// The files of the starts past the newest `keep` in the logs folder (oldest first). The newest
+/// start's are never among them.
+fn logs_past(dir: &Path, keep: usize) -> Vec<PathBuf> {
+    let names: Vec<String> =
+        fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect();
+    logs_past_of(&names, keep.max(1)).into_iter().map(|n| dir.join(n)).collect()
+}
+
+fn logs_past_of(names: &[String], keep: usize) -> Vec<String> {
+    let mut stamps: Vec<&str> = names.iter().filter_map(|n| start_stamp(n)).collect();
+    stamps.sort_unstable();
+    stamps.dedup();
+    let Some(&oldest_kept) = stamps.iter().rev().nth(keep.saturating_sub(1)) else { return Vec::new() };
+    let mut out: Vec<String> = names.iter().filter(|n| start_stamp(n).is_some_and(|s| s < oldest_kept)).cloned().collect();
+    out.sort();
+    out
+}
+
+/// Files moved to the Recycle Bin, with no question nor progress window of Windows' own; whether it
+/// went.
+fn to_recycle_bin(files: &[PathBuf]) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+    if files.is_empty() {
+        return true;
+    }
+    // Each path ends with a 0, and the list with another one.
+    let mut from: Vec<u16> = Vec::new();
+    for f in files {
+        from.extend(f.as_os_str().encode_wide());
+        from.push(0);
+    }
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: the list lives through the call; no window of ours is named.
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
+/// Keep logs: what the choice `n` would move to the Recycle Bin now (`plan`), or moves it (`now`).
+fn keep_logs_job(n: &str, now: bool) {
+    let n = n.trim().to_string();
+    thread::spawn(move || {
+        let dir = paths().logs.clone();
+        let files = keep_logs(&n).map(|k| logs_past(&dir, k)).unwrap_or_default();
+        let bytes: u64 = files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum();
+        if !now {
+            return send(format!(r#"{{"kind":"keepLogsPlan","n":{},"files":{},"bytes":{bytes}}}"#, json_str(&n), files.len()));
+        }
+        if lock(&RUN).pid != 0 {
+            return send(error("Not while the game runs: quit it first."));
+        }
+        let ok = to_recycle_bin(&files);
+        send(format!(r#"{{"kind":"keepLogsDone","n":{},"ok":{ok},"files":{},"bytes":{bytes}}}"#, json_str(&n), files.len()));
+    });
 }
 
 /// The local time: `yyyyMMdd-HHmmss` (a log's name), or `yyyy-MM-dd HH:mm` (when a start was).
@@ -2621,6 +3111,11 @@ struct Launch {
     phases: crate::launch::Phases,
     expected: Option<[Duration; crate::launch::PHASES.len()]>,
     said: String,
+    /// When the game's window opened; then the output is read on, once a second, until the title is
+    /// ready at its menu (`every queued one is made`): after a wait of over a minute, a notification
+    /// when another window is in front (Notify).
+    opened: Option<Instant>,
+    at_menu: bool,
 }
 
 impl Launch {
@@ -2633,11 +3128,43 @@ impl Launch {
             phases: crate::launch::Phases::default(),
             expected: crate::launch::expected(&crate::launch::read_kept(&paths().phases)),
             said: String::new(),
+            opened: None,
+            // Not followed at all when the notification is off.
+            at_menu: !notify_on(),
         }
+    }
+
+    /// The lines written since the last look (at most 4 MB at a time).
+    fn new_lines(&mut self) -> String {
+        if let Ok(mut f) = fs::File::open(&self.log)
+            && f.seek(SeekFrom::Start(self.read)).is_ok()
+        {
+            let mut bytes = Vec::new();
+            if f.take(4 << 20).read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
+                let (text, used) = whole_utf8(&bytes);
+                self.read += used as u64;
+                self.carry.push_str(&text);
+                if let Some(end) = self.carry.rfind('\n') {
+                    return self.carry.drain(..=end).collect();
+                }
+            }
+        }
+        String::new()
     }
 
     fn poll(&mut self) {
         if self.phases.window_open() {
+            if !self.at_menu && self.new_lines().contains("every queued one is made") {
+                self.at_menu = true;
+                let waited = self.opened.is_some_and(|t| t.elapsed() > Duration::from_secs(60));
+                if waited && !game_in_front() && !this_window_in_front() {
+                    if it() {
+                        notify("Il gioco è pronto", "Shader preparati: il gioco è al menu.");
+                    } else {
+                        notify("The game is ready", "Shaders prepared: the game is at its menu.");
+                    }
+                }
+            }
             return;
         }
         let now = self.began.elapsed();
@@ -2664,6 +3191,7 @@ impl Launch {
             self.said = message;
         }
         if self.phases.window_open() {
+            self.opened = Some(Instant::now());
             if let Some(took) = self.phases.durations() {
                 let file = &paths().phases;
                 let _ = fs::write(file, crate::launch::with_start(&crate::launch::read_kept(file), &took));
@@ -2821,6 +3349,12 @@ fn open(what: &str) {
             Some(p.logs.clone())
         }
         "settings" => Some(p.settings.clone()),
+        "backups" => {
+            let b = crate::saves::backups(&local_dir());
+            let _ = fs::create_dir_all(&b);
+            Some(b)
+        }
+        "data" => local_dir().join("hle").is_dir().then(|| local_dir().join("hle")),
         "repo" => p.repo.clone(),
         "caches" => lock(&CACHE_DIR).clone(),
         _ => None,
@@ -2874,18 +3408,58 @@ const SHORTCUT: &str = "hle-d3d12-amd.lnk";
 
 /// The desktop shortcut when it is there (Home shows it made, and does not make it again).
 fn shortcut_there() -> Option<PathBuf> {
-    desktop().map(|d| d.join(SHORTCUT)).filter(|lnk| lnk.is_file())
+    shortcut_in(false)
 }
 
-/// The desktop shortcut, hle-d3d12-amd.lnk: it opens this program, on the choices file this window was
-/// opened on (`-Settings`) when it was given one. Not written again when it is there.
-fn shortcut() -> String {
-    if let Some(lnk) = shortcut_there() {
-        return format!(
-            r#"{{"kind":"shortcut","level":"ok","there":{},"text":{}}}"#,
-            json_path(&lnk),
-            json_str(&format!("Already there: {}.", lnk.display()))
-        );
+/// The shortcut on the desktop, or in the Start menu's programs (`start`), when it is there.
+fn shortcut_in(start: bool) -> Option<PathBuf> {
+    shortcut_folder(start).map(|d| d.join(SHORTCUT)).filter(|lnk| lnk.is_file())
+}
+
+fn shortcut_folder(start: bool) -> Option<PathBuf> {
+    if start { programs() } else { desktop() }
+}
+
+/// The Start menu's programs folder of this user: a shortcut there is found by Windows' search.
+fn programs() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::FOLDERID_Programs;
+    // SAFETY: a path Windows allocates for us, taken and freed by take_string.
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).ok().map(|p| PathBuf::from(take_string(p))) }
+}
+
+/// Both shortcuts, for Settings › Shortcuts.
+fn shortcuts_state() -> String {
+    format!(
+        r#"{{"kind":"shortcuts","desktop":{},"start":{}}}"#,
+        shortcut_in(false).as_deref().map_or("null".to_string(), json_path),
+        shortcut_in(true).as_deref().map_or("null".to_string(), json_path)
+    )
+}
+
+/// The shortcut hle-d3d12-amd.lnk on the desktop or in the Start menu (`start`), made or taken away:
+/// it opens this program, on the choices file this window was opened on (`-Settings`) when it was
+/// given one. Not written again when it is there.
+fn shortcut(start: bool, remove: bool) -> String {
+    let said = |level: &str, there: Option<&Path>, text: &str| {
+        format!(
+            r#"{{"kind":"shortcut","start":{start},"level":{},"there":{},"text":{}}}"#,
+            json_str(level),
+            there.map_or("null".to_string(), json_path),
+            json_str(text)
+        )
+    };
+    let it = it();
+    if remove {
+        return match shortcut_in(start) {
+            None => said("ok", None, if it { "Non c'è." } else { "Not there." }),
+            Some(lnk) => match fs::remove_file(&lnk) {
+                Ok(()) => said("ok", None, if it { "Tolto." } else { "Taken away." }),
+                Err(e) => said("bad", Some(&lnk), &format!("{}: {e}.", if it { "Non tolto" } else { "Not taken away" })),
+            },
+        };
+    }
+    if let Some(lnk) = shortcut_in(start) {
+        return said("ok", Some(&lnk), &format!("{} {}.", if it { "C'è già:" } else { "Already there:" }, lnk.display()));
     }
     let made = || -> std::result::Result<PathBuf, String> {
         // The release launcher of this folder when there is one: the one Update builds again in the same
@@ -2895,20 +3469,17 @@ fn shortcut() -> String {
             Some(e) => e,
             None => std::env::current_exe().map_err(|e| e.to_string())?,
         };
-        let desktop = desktop().ok_or_else(|| "the desktop folder was not found".to_string())?;
-        let lnk = desktop.join(SHORTCUT);
+        let folder = shortcut_folder(start).ok_or_else(|| "the folder was not found".to_string())?;
+        let _ = fs::create_dir_all(&folder);
+        let lnk = folder.join(SHORTCUT);
         let dir = paths().repo.clone().or_else(|| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
         let arguments = shortcut_arguments(args().settings.as_deref());
         write_shortcut(&lnk, &exe, &dir, &arguments).map_err(|e| e.message())?;
         Ok(lnk)
     };
     match made() {
-        Ok(lnk) => format!(
-            r#"{{"kind":"shortcut","level":"ok","there":{},"text":{}}}"#,
-            json_path(&lnk),
-            json_str(&format!("Made: {}. It opens this window.", lnk.display()))
-        ),
-        Err(e) => format!(r#"{{"kind":"shortcut","level":"bad","there":null,"text":{}}}"#, json_str(&format!("Not made: {e}."))),
+        Ok(lnk) => said("ok", Some(&lnk), &format!("{} {}.", if it { "Fatto:" } else { "Made:" }, lnk.display())),
+        Err(e) => said("bad", None, &format!("{} {e}.", if it { "Non fatto:" } else { "Not made:" })),
     }
 }
 
@@ -3058,7 +3629,7 @@ fn icon_changed(hwnd: HWND, picked: Option<&Path>) -> String {
         },
     };
     set_icons(hwnd);
-    if let Some(lnk) = shortcut_there() {
+    for lnk in [shortcut_in(false), shortcut_in(true)].into_iter().flatten() {
         let _ = shortcut_icon_again(&lnk);
     }
     // Explorer keeps icons it showed: told that they changed.
@@ -3113,6 +3684,48 @@ impl ICoreWebView2CapturePreviewCompletedHandler_Impl for Photographed_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KeepLogs: the files of a start are known by its time; the newest N starts stay, the others go,
+    /// other files are never touched.
+    #[test]
+    fn keep_logs_takes_only_older_starts() {
+        assert_eq!(start_stamp("run-20261217-101500.log"), Some("20261217-101500"));
+        assert_eq!(start_stamp("run-20261217-101500-caches.log"), Some("20261217-101500"));
+        assert_eq!(start_stamp("report-20261217-101500.md"), Some("20261217-101500"));
+        assert_eq!(start_stamp("frametimes-20261217-101500.txt"), Some("20261217-101500"));
+        assert_eq!(start_stamp("run-latest.log"), None);
+        assert_eq!(start_stamp("update.log"), None);
+        assert_eq!(start_stamp("run-2026121-1015000.log"), None);
+        let names: Vec<String> = [
+            "run-20261215-090000.log",
+            "report-20261215-090000.md",
+            "run-20261216-090000.log",
+            "frametimes-20261216-090000.txt",
+            "run-20261217-090000.log",
+            "update.log",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(logs_past_of(&names, 2), vec!["report-20261215-090000.md".to_string(), "run-20261215-090000.log".to_string()]);
+        assert_eq!(logs_past_of(&names, 3), Vec::<String>::new());
+        assert_eq!(logs_past_of(&names, 1).len(), 4);
+        assert_eq!(keep_logs("all"), None);
+        assert_eq!(keep_logs("20"), Some(20));
+        assert_eq!(keep_logs("7"), None);
+    }
+
+    /// The remembered place: read back as written; a tiny or broken one is not used.
+    #[test]
+    fn window_place_reads_back() {
+        let p = Placement { remember: true, place: Some((false, 10, 20, 1050, 700)) };
+        assert_eq!(placement_of(&placement_text(&p)), p);
+        assert_eq!(placement_of("placement=0,10,20,50,40"), Placement { remember: true, place: None });
+        assert_eq!(placement_of("remember=0"), Placement { remember: false, place: None });
+        assert_eq!(placement_of(""), Placement { remember: true, place: None });
+        assert_eq!(zoom_of("text=115\nother=1"), 115);
+        assert_eq!(zoom_of("text=140"), 100);
+    }
 
     /// CHANGELOG.md's versions: the headings with their items, a wrapped item joined, the intro left out.
     #[test]

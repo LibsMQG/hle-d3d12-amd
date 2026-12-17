@@ -8,7 +8,7 @@
 //! for 13 GB on this project's PC). Read here first, at low I/O priority and kept at normal memory
 //! priority, they are in Windows' file cache when Start is pressed.
 //!
-//! The Game tab's "Warm start" choice (`DriverCache`): `part` (the default) reads a part, the
+//! System › Shaders and caches, "Driver cache preload" (`DriverCache`): `part` (the default) reads a part, the
 //! smallest files whole and then the start of the largest, up to `PART_BYTES`, and the driver reads
 //! the rest in game; `warm` reads all of them, as far as the free RAM goes; `cold` reads nothing,
 //! all in game as before. `HLE_DRIVER_CACHE_WARM=0` in Extra settings (or in Windows) is `cold`.

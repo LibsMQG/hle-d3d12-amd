@@ -47,6 +47,7 @@ nav{width:84px;flex:none;background:var(--side);border-right:1px solid var(--sid
 .nav{position:relative}
 .navbadge{position:absolute;top:5px;right:17px;width:9px;height:9px;border-radius:5px;background:var(--accent);box-shadow:0 0 0 2px var(--side)}
 .navsep{width:44px;height:1px;background:var(--cardline);margin:5px 0 1px}
+.navsep.foot{margin-top:auto}.navsep.foot~.expert{margin-top:0}
 .navhead{font-size:10px;font-weight:600;letter-spacing:.14em;color:#A898B0;margin-bottom:2px}
 .expert{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:500;color:var(--mute2);padding:6px 4px}
 .expert:hover{color:var(--text)}
@@ -381,6 +382,8 @@ body.pad #padhint{display:flex}
 .pickopt{min-height:36px;padding:6px 14px;border-radius:9px;background:var(--well);border:1px solid var(--wellline);font-size:13px;color:var(--soft)}
 .pickopt:hover{color:var(--text);border-color:#6E5B78}
 .pickopt.on,.pickopt.on:hover{background:var(--picked);color:var(--pickedtext)}
+/* Windows' "Animation effects" off: nothing moves by itself. */
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
@@ -457,7 +460,9 @@ const LEVELS = {
   'eng:HLE_PROMPTS_ON_SCREEN': 'f', 'eng:HLE_HEAP_PASS_KEPT': 'f', 'eng:HLE_HEAP_CLAIM_EARLY': 'f', 'eng:HLE_CARD_SWEEP_HINTS': 'f',
   'eng:HLE_LOG_REPORTS': 'a', 'eng:HLE_CPU_REPORT': 'a', 'eng:HLE_CARD_TIMES': 'a', 'eng:HLE_LOG_SUBRENDER': 'a', 'eng:HLE_LOG_PARTS': 'a',
   'eng:HLE_SUBMIT_STAGES': 'a', 'eng:HLE_D3D12_DRED': 'a',
-  'eng:HLE_PAIRED_MASKS': 't nvidia'
+  'eng:HLE_PAIRED_MASKS': 't nvidia',
+  // Settings: the window's place and the folders, with Show advanced.
+  'opt:#window': 'a', 'opt:#files': 'a'
 };
 function levelOf(id) { const v = LEVELS[id]; return v ? v.split('|')[0].split(' ')[0] : 'b'; }
 function cardOf(id) { const v = LEVELS[id]; return v ? (v.split('|')[0].split(' ')[1] || '') : ''; }
@@ -495,7 +500,9 @@ function tr(t) {
   for (const [re, to] of IT_PATTERNS) if (re.test(t)) return t.replace(re, to);
   return t;
 }
+// LauncherLanguage: auto follows Windows' own language (init.pc.ui, as en-US or it-IT).
 function setLang(v) {
+  if (v !== 'it' && v !== 'en') v = /^it/i.test(String((init && init.pc && init.pc.ui) || '')) ? 'it' : 'en';
   LANG = v === 'it' ? 'it' : 'en';
   document.documentElement.lang = LANG;
 }
@@ -621,6 +628,14 @@ let iconThere = null;     // the icon picked on this PC (%LOCALAPPDATA%\hle\icon
 let iconSay = null;       // how the last Pick / Default went: { text, level }
 let modal = null;         // a question or a list over the page
 let logPack = null;       // Make the log pack: { busy } or the exe's `logPack` ({ ok, path, kb } or { ok: false, text })
+let startThere = null;    // the Start menu's shortcut when it is there (shortcutGet, then each answer)
+let startSay = null;      // { text, level }
+let startBusy = false;
+let zoomPct = 100;        // Settings › Text size: 100, 115 or 130 (`text=` in the view file)
+let winRemember = true;   // Settings › Window: the size and place kept for the next opening
+let gameOpenElsewhere = false; // a game open that this window did not start (`gameOpen`)
+let gameOpenTimer = 0;
+let keepLogsWant = null;  // KeepLogs asked for, waiting for what it would move (`keepLogsPlan`)
 // The Output tab: the start's output from its file, as far as it was read (`to`).
 const out = { log: null, to: 0, len: 0, carry: '', skipped: 0, asked: false, idle: false, running: false, got: false };
 
@@ -655,8 +670,8 @@ const TABS = {
   game: { title: 'Game', icon: 'game', reset: true, desc: 'Controls, languages and the start of the game.',
     groups: [['Controls', ['Controls', 'Prompts', '§Mouse', 'MouseSens', 'MouseInvertY', '§Driving', 'VehicleCamera', 'KeyboardDriving',
       '§PlayStation controller', 'DsTriggers', 'DsHaptics']],
-      ['Language', ['GameLanguage', 'Language', 'LauncherLanguage']], ['Start', ['SkipMovies']]] },
-  saves: { title: 'Saves', icon: 'save', keys: ['AutoBackup', 'DataDir'], desc: 'Your saves, other saves on this PC, and backups.' },
+      ['Language', ['GameLanguage', 'Language']], ['Start', ['SkipMovies']]] },
+  saves: { title: 'Saves', icon: 'save', keys: ['DataDir'], desc: 'Your saves, other saves on this PC, and backups.' },
   updates: { title: 'Update', icon: 'update', desc: 'This version and the newest one. Nothing is downloaded until you say so.' },
   lab: { title: 'Lab', icon: 'lab', expert: true, tester: true, desc: 'Tests for testers: change one, play, close. The report says what it did.' },
   system: { title: 'System', icon: 'engine', expert: true, desc: 'This PC, performance, shaders and caches.',
@@ -664,7 +679,12 @@ const TABS = {
       ['Shaders and caches', ['WarmPreset', '#plan', 'PipelineThreads', 'DriverCache']]] },
   diagnostics: { title: 'Diagnostics', icon: 'output', expert: true, desc: "A start's live output, logs, paths and extra settings.",
     groups: [['Logs', ['LogFile', 'FrameTimes', '#logs']], ['Paths', ['Exe', 'Config', 'FidelityFX']],
-      ['The start', ['#play', '#settings', 'Build', 'Mods', 'More']], ['This launcher', ['#tester', '#shortcut', '#icon']]] },
+      ['The start', ['#play', 'Build', 'Mods', 'More']], ['This launcher', ['#icon']]] },
+  // The launcher's own settings: always in the nav, at its foot (not one of the Advanced tabs).
+  settings: { title: 'Settings', icon: 'gear', desc: "This window, backups, updates, logs and this copy. The game's own are on the other tabs.",
+    groups: [['This window', ['LauncherLanguage', '#zoom', '#window']], ['Start and end of a game', ['AutoBackup', 'Notify']],
+      ['Updates and privacy', ['CheckUpdates', '#privacy']], ['Logs and help', ['#logpack', 'KeepLogs', '#files']],
+      ['This copy', ['#shortcuts', '#uninstall']]] },
 };
 // The names the tabs had before (-Shot -Page, an old view file): where each went.
 const OLD_TABS = { display: 'graphics', controls: 'game', language: 'game', loading: 'system', engine: 'system', memory: 'system', files: 'diagnostics', output: 'diagnostics' };
@@ -685,6 +705,7 @@ const NAMES = {
   HudPlacement: 'Radar position', MouseSens: 'Mouse sensitivity', MouseInvertY: 'Invert mouse Y', VehicleCamera: 'Camera in a car', KeyboardDriving: 'Keyboard driving', DsTriggers: 'Adaptive triggers',
   DsHaptics: 'HD vibration', LauncherLanguage: 'Launcher language', AutoBackup: 'Backup before each start', DriverCache: 'Driver cache preload', NoRayTracing: 'Card without ray tracing', DataDir: 'Saves folder',
   More: 'Extra settings', Exe: 'Game executable', Config: 'Settings file (hle.toml)', FidelityFX: "AMD's FSR files", LogFile: 'Log file',
+  Notify: 'Windows notifications', CheckUpdates: 'Look for updates', KeepLogs: 'Logs to keep',
 };
 // Rows only for an ultrawide output: a tag on the name says so.
 const WIDE_ONLY = ['HudScale', 'HudPlacement'];
@@ -938,6 +959,7 @@ const ICONS = {
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
   chart: '<path d="M4 19V5M4 19h16"/><path d="M7 15l4-4 3 3 5-6"/>',
   save: '<path d="M5 3h11l3 3v13a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><path d="M7 3v6h8V3M7 21v-7h10v7"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
 };
 
 function icon(name, style) {
@@ -976,8 +998,10 @@ function askFacts() {
   post('facts');
 }
 
-function setChoice(k, v) {
+function setChoice(k, v, sure) {
   if (S[k] === v) return;
+  // Fewer logs kept: what would go to the Recycle Bin is counted first, and asked about.
+  if (k === 'KeepLogs' && !sure && view) { keepLogsWant = v; post('keepLogsPlan\n' + v); return; }
   S[k] = v;
   if (k === 'LauncherLanguage') setLang(v);
   if (PLAN_KEYS.has(k)) planWanted = true;
@@ -999,8 +1023,9 @@ function go(p) {
 // Output tab the start's output (and its end).
 function pageShown(p) {
   if (p === 'system') { askMemory(); askCaches(); }
-  if (p === 'updates' && !upd && !updChecking) checkUpdates();
+  if (p === 'updates' && !upd && !updChecking && S.CheckUpdates !== 'manual') checkUpdates();
   if (p === 'saves') askSaves();
+  if (p === 'settings') { post('windowGet'); post('shortcutGet'); }
   if (p === 'diagnostics') {
     pollOutput(true);
     requestAnimationFrame(() => { outPre.scrollTop = outPre.scrollHeight; });
@@ -1009,8 +1034,20 @@ function pageShown(p) {
 
 function setExpert(on) {
   expert = on;
-  if (!(init && init.shot)) post('view\nexpert=' + (on ? 'on' : 'off'));
+  writeView();
   if (!on && TABS[page].expert) page = 'home';
+}
+
+// The view file, whole: the Advanced switch and the text size (the exe reads `text=` at the opening).
+function writeView() {
+  if (!(init && init.shot)) post('view\nexpert=' + (expert ? 'on' : 'off') + '\r\ntext=' + zoomPct + '\r\n');
+}
+
+function setZoom(pct) {
+  zoomPct = pct;
+  post('zoom\n' + pct);
+  writeView();
+  render();
 }
 
 function toast(text) {
@@ -1070,11 +1107,13 @@ function renderNav() {
     // Something new to install: a dot on the Update tab's icon (Home has its tile).
     p === 'updates' && updateAvailable() ? h('span', { class: 'navbadge', id: 'nav-updates-badge' }) : null,
     navCount(p) ? h('span', { class: 'navcount', id: 'nav-count-' + p, title: navCount(p) + ' changed from the default' }, String(navCount(p))) : null);
-  const basic = Object.keys(TABS).filter(p => !TABS[p].expert);
+  const basic = Object.keys(TABS).filter(p => !TABS[p].expert && p !== 'settings');
   const more = Object.keys(TABS).filter(p => TABS[p].expert && (!TABS[p].tester || testerMode || page === p || navCount(p)));
   nav.replaceChildren(
     ...basic.map(item),
     ...(expert ? [h('div', { class: 'navsep' }), h('div', { class: 'navhead' }, 'ADVANCED'), ...more.map(item)] : []),
+    // Settings at the foot, over the Advanced switch, with or without it.
+    h('div', { class: 'navsep foot' }), item('settings'),
     h('button', { class: 'expert', id: 'expert', role: 'switch', 'aria-checked': String(expert), title: 'Shows the System and Diagnostics tabs, and the Lab in testers\' mode (for testing and troubleshooting)',
       onclick: () => { setExpert(!expert); render(); } },
       h('span', { class: 'sw' + (expert ? ' on' : '') }, h('i')), 'Advanced'),
@@ -1088,12 +1127,15 @@ function renderNav() {
 function homeWarnings() {
   const w = facts && Array.isArray(facts.warnings) ? facts.warnings.slice() : [];
   if (mem && mem.short) w.push(mem.short);
+  // A game this window did not start (an earlier window's): Start waits until it is closed.
+  if (gameOpenElsewhere && !run) w.push(L('Game open: one is already running (hle.exe, started before this window). Close it, then Start.',
+    'Gioco aperto: ce n\'è già uno in corso (hle.exe, avviato prima di questa finestra). Chiudilo, poi Start.'));
   return w;
 }
 
 // What changes whether the game starts, or what it does: to fix. The rest is good to know.
 function isFix(w) {
-  return isBlocking(w) || /^(Game:|Settings file|Not built|Agility SDK|Runtime:|AMD FSR files|NVIDIA DLSS|Page file|Resolution:)/.test(w)
+  return isBlocking(w) || /^(Game:|Game open:|Gioco aperto:|Settings file|Not built|Agility SDK|Runtime:|AMD FSR files|NVIDIA DLSS|Page file|Resolution:)/.test(w)
     || /^Frame generation needs/.test(w);
 }
 function homeFixes() { return homeWarnings().filter(isFix); }
@@ -1230,7 +1272,7 @@ function statusRows() {
       onclick: () => { savesBusy = true; render(); post(`savesBackup\n${sv.data}\n${sv.title}`); } };
     const said = saves.said && saves.said.text ? saves.said.text : '';
     if (S.AutoBackup === 'off') add({ id: 'backup', name: 'Saves backup', level: 'note', state: 'Off', info: said || tr('No backup before a start.') + (lastB ? ' ' + tr('Last one:') + ' ' + lastB : ''), acts: [now] });
-    else add({ id: 'backup', name: 'Saves backup', level: 'ok', state: 'Automatic', info: said || (lastB ? tr('Last one by hand:') + ' ' + lastB : 'The newest 5 automatic ones are kept.'), acts: [now] });
+    else add({ id: 'backup', name: 'Saves backup', level: 'ok', state: 'Automatic', info: said || (lastB ? tr('Last one by hand:') + ' ' + lastB : `The newest ${S.AutoBackup} automatic ones are kept.`), acts: [now] });
   }
   // Launcher.ps1's other notes: to fix (with the action they have) or good to know.
   for (const w of fixes) {
@@ -1635,11 +1677,23 @@ function presetCheck() {
   presetBusy = null;
   if (done) done();
 }
+// The preset picked last and what it changed, for its Undo (this window only, until the next pick or game).
+let presetPrev = null;     // { id, back: [{k, to}] }
 function pickPreset(id) {
+  const before = presetPicked;
   presetPicked = id;
   try { localStorage.setItem('hle-preset', id); } catch (e) { /* this window only */ }
   const list = presetDiff(id);
+  presetPrev = list.length ? { id: before, back: list.map(c => ({ k: c.k, to: c.from })) } : null;
   presetApply(list, () => { presetSay = { level: 'ok', text: list.length ? L(`Done ✓ checked: ${list.length} settings set.`, `Fatto ✓ controllato: ${list.length} impostazioni messe.`) : '' }; });
+}
+function presetUndo() {
+  const p = presetPrev;
+  if (!p) return;
+  presetPrev = null;
+  presetPicked = p.id || '';
+  try { if (p.id) localStorage.setItem('hle-preset', p.id); else localStorage.removeItem('hle-preset'); } catch (e) { /* this window only */ }
+  presetApply(p.back, () => { presetSay = { level: 'ok', text: L('Undone ✓: the settings are as before.', 'Annullato ✓: le impostazioni sono come prima.') }; });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1717,6 +1771,7 @@ function markMeasured() {
 }
 // A game just closed: what it measured is worked out at once, and new proposals are opened on Home.
 function afterGame() {
+  presetPrev = null;
   if (!last || !reportMeasured(last.report)) return;
   const first = !measuredOnce;
   markMeasured();
@@ -1736,6 +1791,7 @@ function propPutAway() {
   render();
 }
 function propApply(list) {
+  presetPrev = null;
   const r = last && last.report;
   presetApply(list.map(c => ({ k: c.k, to: c.to })), () => {
     propDone = { log: propKey(), fps: r ? r.fpsMean : null, changes: list.map(c => ({ k: c.k, from: c.from, to: c.to })) };
@@ -1792,7 +1848,8 @@ function presetBlock() {
   if (!sayText && propDone && propDone.log !== propKey() && r && r.fpsMean != null && propDone.fps != null)
     sayText = L(`Since the last change: ${Math.round(r.fpsMean)} fps in play (before: ${Math.round(propDone.fps)}).`, `Dopo l'ultimo cambio: ${Math.round(r.fpsMean)} fps in gioco (prima: ${Math.round(propDone.fps)}).`);
   const say = sayText ? h('div', { class: 'note', style: 'color:var(--ok);display:flex;gap:10px;align-items:center' }, sayText,
-    propDone && !busy && !run ? h('button', { class: 'more', id: 'proposals-undo', style: 'margin-left:0', onclick: propUndo }, 'Undo') : null) : null;
+    presetPrev && !busy && !run ? h('button', { class: 'more', id: 'preset-undo', style: 'margin-left:0', onclick: presetUndo }, 'Undo')
+      : propDone && !busy && !run ? h('button', { class: 'more', id: 'proposals-undo', style: 'margin-left:0', onclick: propUndo }, 'Undo') : null) : null;
   const first = measuredOnce ? null : h('div', { class: 'firstnote', id: 'first-start' }, icon('bulb'),
     h('span', null, 'First start on this PC: the game prepares its shaders and the launcher has measured nothing yet, so it may not run at its best. When you close the game, the launcher works out the best settings from how it went.'));
   return [h('div', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: 'lbl', style: 'flex:1' }, 'How do you want to play'), pill), row, first, panel, say];
@@ -1816,6 +1873,7 @@ function rowShown(k) {
   if (k === 'HudScale' || k === 'HudPlacement') return /^(3440|5120)x/.test(S.Output);
   if (k === '#nvheap') return !!(nvHeap && nvHeap.nvidia);
   if (k === 'Dlss' || k === '#dlss') return nvidiaCard();
+  if (k === '#uninstall') return !!(init && init.readyMade);
   return true;
 }
 
@@ -1919,6 +1977,17 @@ function buildEngine() {
   updRun = { state: null, lines: [], engine: true };
   render();
   post('buildEngine');
+}
+
+// Found missing when the window opens: asked first, on a ready-made copy too (it is put back from the
+// release, a download), never begun by itself.
+function askEngine() {
+  ask(init && init.readyMade
+    ? L("This copy's engine is missing. Put it back now? It takes a few minutes; the game is not touched.",
+      'Il motore di questa copia manca. Rimetterlo ora? Ci vuole qualche minuto; il gioco non viene toccato.')
+    : L('The engine is not built yet. Build it now? It takes a few minutes; Play waits until it ends.',
+      'Il motore non è ancora compilato. Compilarlo ora? Ci vuole qualche minuto; Gioca aspetta che finisca.'),
+  L('Do it now', 'Fallo ora'), L('Not now', 'Non ora'), buildEngine);
 }
 
 // A count with the thousands grouped as the window's language groups them.
@@ -2334,7 +2403,7 @@ function talkingBar() {
 }
 
 function showUpdateDetails(lines) {
-  modal = { kind: 'list', title: 'Update: what it did', note: 'Every line of the update, also in the logs folder (update.log).', text: plain((lines || []).join('\n')) };
+  modal = { kind: 'list', title: 'Update: what it did', note: 'Every line of the update, as it went. Copy all takes them, to send with a report.', text: plain((lines || []).join('\n')) };
   renderModal();
 }
 
@@ -2374,17 +2443,7 @@ function renderUpdates() {
       h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-weight:600;color:var(--text)' }, n.name),
         h('div', { class: 'note selectable', style: 'overflow-wrap:anywhere' }, n.ok ? n.text : n.fix))))
       : h('div', { class: 'note' }, updChecking ? 'Looking…' : u && u.mode === 'release' ? '' : 'Not checked yet.'));
-  // A ready-made copy (installed by the setup) can be uninstalled from here, as from Windows' installed apps.
-  const remove = init && init.readyMade ? h('div', { class: 'card pane' },
-    h('div', { style: 'display:flex;align-items:center;gap:14px' },
-      h('div', { style: 'flex:1;display:flex;flex-direction:column;gap:4px' },
-        h('h2', { class: 'disp' }, 'Uninstall'),
-        h('div', { class: 'note' }, 'Removes this copy (' + (init.repo || '') + '), its shortcut and its entry in Windows\' installed apps. '
-          + 'Saves, settings and caches stay in %LOCALAPPDATA%\\hle; the game is not touched.')),
-      h('button', { class: 'ghost', id: 'uninstall', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null,
-        onclick: () => ask('Uninstall hle-d3d12-amd? This window closes, the copy\'s folder and shortcut are removed; your saves and settings are kept.',
-          'Uninstall', 'Not now', () => post('uninstall')) }, 'Uninstall…'))) : null;
-  return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, h('div', { class: 'grid2' }, left, right), versionsCard(u), remove);
+  return h('div', { class: 'scroll', 'data-scroll': 'tab-updates' }, h('div', { class: 'grid2' }, left, right), versionsCard(u));
 }
 
 // Every version, newest first: the ones the update brings (to install), then this copy's CHANGELOG.md
@@ -2512,8 +2571,8 @@ function renderTab(p) {
   const q = query.trim().toLowerCase();
   const groups = [], names = [], counts = [];
   const changedHere = changedOn(p);
-  // Graphics: the advanced rows with Show advanced (or found by a search).
-  const simple = p === 'graphics' && !showAdvanced && !q;
+  // Graphics and Settings: the advanced rows with Show advanced (or found by a search).
+  const simple = (p === 'graphics' || p === 'settings') && !showAdvanced && !q;
   let hidden = 0;
   for (const [gname, keys] of t.groups) {
     const rows = [];
@@ -2543,12 +2602,16 @@ function renderTab(p) {
       L(`${hidden} advanced settings hidden: the game's own values or the launcher's, fine for most.`, `${hidden} impostazioni avanzate nascoste: i valori del gioco o del launcher, vanno bene quasi sempre.`),
       h('button', { class: 'more', id: 'show-advanced-foot', style: 'margin-left:0', onclick: () => setShowAdvanced(true) }, 'Show advanced')));
   }
+  if (p === 'settings' && hidden) groups.push(h('div', { class: 'note', id: 'advanced-hidden', style: 'display:flex;gap:10px;align-items:center' },
+    L(`${hidden} advanced settings hidden: the window's place and the folders.`, `${hidden} impostazioni avanzate nascoste: il posto della finestra e le cartelle.`),
+    h('button', { class: 'more', id: 'show-advanced-foot', style: 'margin-left:0', onclick: () => setShowAdvanced(true) }, 'Show advanced')));
   if (p === 'system') {
     if (!q || CACHE_WORDS.includes(q)) { groups.push(secBox(p, 'Caches', cachesSection().lastChild, 0)); names.push('Caches'); counts.push(0); }
     if (!q || 'memory page file commit ram'.includes(q)) { groups.push(secBox(p, 'Memory', renderMemory(), 0)); names.push('Memory'); counts.push(0); }
   }
   const nav = secNav(p, names, counts);
   if (nav) groups.unshift(nav);
+  if (p === 'settings' && !q) groups.unshift(testerBanner());
   if (!groups.length) groups.push(h('div', { class: 'note none' }, q ? 'No setting on this tab matches that.' : 'Nothing here.'));
   const scroll = h('div', { class: 'scroll', 'data-scroll': 'tab-' + p }, groups);
   // (Graphics: with the game's own settings that moved there from the Lab, with the game closed.)
@@ -2560,8 +2623,8 @@ function renderTab(p) {
     // The settings on top; the start's output in a panel at the bottom, open when you want it.
     return tabFrame(p, reset, h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' }, scroll, renderOutput()), true);
   }
-  const advSwitch = p === 'graphics' ? h('button', { class: 'ghost small' + (showAdvanced ? ' on' : ''), id: 'show-advanced', role: 'switch', 'aria-checked': String(showAdvanced),
-    title: 'Shows the settings most players never need: the game\'s own picture settings, FSR or DLSS details, screen extras',
+  const advSwitch = p === 'graphics' || p === 'settings' ? h('button', { class: 'ghost small' + (showAdvanced ? ' on' : ''), id: 'show-advanced', role: 'switch', 'aria-checked': String(showAdvanced),
+    title: p === 'settings' ? "Shows the window's place and the folders' buttons" : 'Shows the settings most players never need: the game\'s own picture settings, FSR or DLSS details, screen extras',
     onclick: () => setShowAdvanced(!showAdvanced) }, showAdvanced ? '✓ Show advanced' : 'Show advanced') : null;
   return tabFrame(p, advSwitch ? h('div', { style: 'display:flex;gap:8px' }, advSwitch, reset) : reset, scroll, true);
 }
@@ -2631,12 +2694,15 @@ const SEC = {
   'Shaders and caches': ['loading', "Shader preparation and the driver's cache."], 'Engine copy': ['engine', 'Which build starts.'],
   Caches: ['files', 'What the game keeps between starts.'], Memory: ['memory', 'RAM and the page file.'],
   Logs: ['log', 'What a start writes down.'], Paths: ['files', 'Where the game and its files are.'],
-  'The start': ['play', 'The start line and extra settings.'], 'This launcher': ['home', 'Shortcut and icon.'],
+  'The start': ['play', 'The start line and extra settings.'], 'This launcher': ['home', 'The launcher icon.'],
   Shadows: ['tuning', 'Sun, local and ray-traced shadows.'], 'Textures and distance': ['display', 'How far detail reaches.'],
   'Water and air': ['loading', 'Water, fog and particles.'], 'Send a test': ['log', 'The log pack for the developers.'],
   'Try something new': ['lab', 'New fixes, off in the release.'], 'Turn a fix off': ['tuning', 'Release fixes, to rule one out.'],
   'Logs and crash report': ['log', 'Extra logs for a report.'],
   'Other folders with saves': ['files', 'Saves found elsewhere on this PC.'], Backups: ['save', 'Copies of your saves, newest first.'],
+  'This window': ['display', 'Its language, its text size and where it opens.'], 'Start and end of a game': ['play', 'A backup before each start, and notifications.'],
+  'Updates and privacy': ['update', 'When it looks for updates, and what goes out.'], 'Logs and help': ['log', 'The log pack, old logs and the folders.'],
+  'This copy': ['home', 'Shortcuts, and uninstalling.'],
 };
 let shut = new Set();
 try { shut = new Set(JSON.parse(localStorage.getItem('hle-shut') || '[]')); } catch (e) { shut = new Set(); }
@@ -2665,7 +2731,7 @@ function secNav(p, names, counts) {
       const id = p + ':' + n;
       if (shut.has(id)) toggleShut(id);
       const el = document.getElementById('sec-' + id.replace(/[^a-z0-9]+/gi, '-'));
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (el) el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     } }, tr(n), counts[i] ? h('span', { class: 'n' }, counts[i]) : null)));
 }
 
@@ -2691,7 +2757,12 @@ function matches(k, q) {
   if (k === '#plan') text = 'pipelines in the cache count plan library made at the menu';
   if (k === '#ffx') text = "get amd's dlls fidelityfx fsr frame generation download";
   if (k === '#dlss') text = "get nvidia's dlss nvngx_dlss download upscaling geforce rtx";
-  if (k === '#shortcut') text = 'desktop shortcut lnk';
+  if (k === '#shortcut' || k === '#shortcuts') text = 'desktop start menu shortcut shortcuts lnk collegamento collegamenti menu start';
+  if (k === '#zoom') text = 'text size zoom bigger larger font dimensione del testo carattere';
+  if (k === '#window') text = 'window size place position remember centre center finestra posizione ricorda centro';
+  if (k === '#privacy') text = 'privacy data sent internet network github account dati rete';
+  if (k === '#files') text = 'folders open logs choices file backups data cartelle apri dati';
+  if (k === '#uninstall') text = 'uninstall remove disinstalla rimuovi';
   if (k === '#tester') text = "testers' mode tester lab tests modalita tester";
   if (k === '#icon') text = 'launcher icon ico picture taskbar';
   if (k === '#logpack') text = 'make the log pack zip logs developers testers testing prepara pacchetto log sviluppatori tester';
@@ -2811,6 +2882,17 @@ function textRow(k, advanced) {
       onclick: () => post('pick\n' + k + '\n' + (S[k] || (f && f.path) || '')) }, 'Browse'),
     h('button', { class: 'ghost', id: 'auto-' + k, disabled: !S[k], title: 'Found by itself again', onclick: () => setChoice(k, '') }, 'Auto'));
   return h('div', { class: 'row stack' }, what(k, advanced), line, check);
+}
+
+// Settings' head: testers' mode, in sight. On, it shows the Lab and the Advanced tabs.
+function testerBanner() {
+  return h('div', { class: 'card', id: 'tester-banner', style: 'padding:12px 16px;display:flex;align-items:center;gap:14px;border-color:' + (testerMode ? 'var(--accent)' : 'var(--cardline)') },
+    h('div', { class: 'round', style: 'width:34px;height:34px;flex:none;background:#3A1A22;color:var(--accent)' }, icon('lab', 'width:18px;height:18px')),
+    h('div', { style: 'flex:1;min-width:0' }, h('div', { style: 'font-size:14px;font-weight:600' }, testerMode ? "Testers' mode is on" : 'Testing for the developers?'),
+      h('div', { class: 'note' }, testerMode ? 'The Lab and the Advanced tabs are shown: the tests we ask testers to try, for this PC\'s card.'
+        : "Testers' mode shows the Lab, with the tests we ask testers to try, and the Advanced tabs.")),
+    h('button', { class: testerMode ? 'ghost' : 'primary', id: 'tester-' + (testerMode ? 'off' : 'on'),
+      onclick: () => { if (testerMode) setTesterMode(false); else { setExpert(true); setTesterMode(true); } } }, testerMode ? 'Turn it off' : "Turn testers' mode on"));
 }
 
 // Make the log pack (logpack.rs): the last start's run log, frame times and report, cleaned, in a zip
@@ -2949,6 +3031,70 @@ function factRow(k) {
         say(dlssGet || have)),
       h('button', { class: 'ghost', id: 'get-dlss', disabled: busy || !!run || !facts, onclick: () => getDlss(false) },
         busy ? (d.kept ? 'Checking it…' : 'Getting it…') : d.kept ? 'Check it again' : "Get NVIDIA's DLSS"));
+  }
+  if (k === '#zoom') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Text size'),
+        h('div', { class: 'note' }, 'Everything in this window larger, the window with it. Kept for the next opening.')),
+      h('div', { class: 'ctl' }, h('div', { class: 'seg', role: 'radiogroup', 'aria-label': tr('Text size') },
+        [[100, '100% (default)'], [115, '115%'], [130, '130%']].map(([v, label]) => h('button', { class: zoomPct === v ? 'on' : null, id: 'zoom-' + v, role: 'radio',
+          'aria-checked': String(zoomPct === v), onclick: () => setZoom(v) }, label)))));
+  }
+  if (k === '#window') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Window size and place'),
+        h('div', { class: 'note' }, winRemember ? 'Kept when it closes: the next opening puts it where it was, if that screen is still there.'
+          : 'Not kept: each opening puts it in the middle of the screen, at its own size.')),
+      h('div', { style: 'display:flex;gap:8px;flex:none;align-items:center' },
+        h('div', { class: 'seg', role: 'radiogroup', 'aria-label': tr('Window size and place') },
+          [[true, 'Remember'], [false, "Don't"]].map(([v, label]) => h('button', { class: winRemember === v ? 'on' : null, id: 'window-remember-' + (v ? 'on' : 'off'), role: 'radio',
+            'aria-checked': String(winRemember === v), onclick: () => { winRemember = v; post('windowRemember\n' + (v ? '1' : '0')); render(); } }, label))),
+        h('button', { class: 'ghost', id: 'window-center', onclick: () => post('windowCenter') }, 'Back to the middle')));
+  }
+  if (k === '#privacy') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'What goes out'),
+        h('div', { class: 'note' }, "No account, and nothing about you or this PC is sent. The launcher only reads the project's public page on GitHub to see the newest version, "
+          + "and downloads only when you say so: an update, AMD's or NVIDIA's files. The log pack stays on your Desktop until you send it yourself.")));
+  }
+  if (k === '#files') {
+    const b = (what, label) => h('button', { class: 'ghost small', id: 'open-' + what, onclick: () => post('open\n' + what) }, icon('files', 'width:14px;height:14px'), ' ', label);
+    return h('div', { class: 'row stack' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Folders'),
+        h('div', { class: 'note' }, "The launcher's own files on this PC, in Windows' file window."),
+        init && init.logs ? h('div', { class: 'fact selectable', style: 'margin-top:4px' }, init.logs) : null),
+      h('div', { class: 'btnrow' }, b('logs', 'Logs'), b('settings', 'Choices file'), b('backups', 'Save backups'), b('data', 'Launcher data')));
+  }
+  if (k === '#shortcuts') {
+    const one = (start) => {
+      const there = start ? startThere : shortcutThere;
+      const busy = start ? startBusy : shortcutBusy;
+      const said = start ? startSay : shortcutSay;
+      const act = remove => () => {
+        if (start) startBusy = true; else shortcutBusy = true;
+        render();
+        post('shortcut\n' + (start ? 'start' : 'desktop') + '\n' + (remove ? 'remove' : 'make'));
+      };
+      return h('div', { class: 'row' },
+        h('div', { class: 'what' }, h('div', { class: 'name' }, start ? 'Start menu shortcut' : 'Desktop shortcut'),
+          h('div', { class: 'note' }, start ? "hle-d3d12-amd in the Start menu: Windows' search finds it too." : 'hle-d3d12-amd.lnk on the desktop: it opens this window.'),
+          there ? h('div', { class: 'fact selectable', style: 'margin-top:4px' }, there) : null,
+          say(said)),
+        h('div', { style: 'display:flex;gap:8px;flex:none;align-items:center' },
+          there ? h('span', { class: 'note', style: 'color:var(--ok)' }, '✓ There') : null,
+          h('button', { class: 'ghost', id: (start ? 'start' : 'desktop') + '-shortcut-' + (there ? 'remove' : 'make'), disabled: busy, onclick: act(!!there) },
+            busy ? 'Working…' : there ? 'Take it away' : 'Make it')));
+    };
+    return [one(false), one(true)];
+  }
+  if (k === '#uninstall') {
+    return h('div', { class: 'row' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, 'Uninstall'),
+        h('div', { class: 'note' }, 'Removes this copy (' + ((init && init.repo) || '') + "), its shortcuts and its entry in Windows' installed apps. "
+          + 'Saves, settings and caches stay in %LOCALAPPDATA%\\hle; the game is not touched.')),
+      h('button', { class: 'ghost', id: 'uninstall', disabled: !!run || !!updRun, title: run ? 'Not while the game runs' : null,
+        onclick: () => ask("Uninstall hle-d3d12-amd? This window closes, the copy's folder and shortcuts are removed; your saves and settings are kept.",
+          'Uninstall', 'Not now', () => post('uninstall')) }, 'Uninstall…'));
   }
   if (k === '#tester') {
     return h('div', { class: 'row' },
@@ -3510,7 +3656,7 @@ function renderSaves() {
           onclick: () => { savesBusy = true; render(); post(`savesBackup\n${m.data}\n${m.title}`); } }, icon('save', 'width:15px;height:15px'), ' ', savesBusy ? 'Working…' : 'Back up now'),
         restoreButton(),
         h('button', { class: 'ghost', disabled: !sv.there, title: m.data, onclick: () => post('savesOpen\n' + m.data) }, icon('files', 'width:15px;height:15px'), ' ', 'Open the folder'),
-        /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
+        S.DataDir || /HLE_DATA_DIR\s*=/i.test(S.More || '') ? h('button', { class: 'ghost', disabled: busy, title: notWhile,
           onclick: () => { S.DataDir = ''; S.More = moreWithData(''); changed(); askSaves(); } }, "Use this PC's default folder") : null,
         h('button', { class: 'ghost', disabled: savesAsked, onclick: askSaves }, savesAsked ? 'Looking…' : 'Look again')),
       lastLine());
@@ -3561,7 +3707,11 @@ function renderSaves() {
   };
   const allB = savesAll.has('backups') || backups.length <= FEW + 1;
   const backupList = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
-    h('div', { class: 'card' }, row('AutoBackup', false)),
+    // The automatic backup is chosen in Settings: here what it is now, and the way there.
+    h('div', { class: 'card' }, h('div', { class: 'row', id: 'autobackup-here' },
+      h('div', { class: 'what' }, h('div', { class: 'name' }, nameOf('AutoBackup')),
+        h('div', { class: 'note' }, optLabel('AutoBackup', offered('AutoBackup').find(o => o[0] === S.AutoBackup) || offered('AutoBackup')[0], true))),
+      h('button', { class: 'ghost', id: 'autobackup-settings', onclick: () => go('settings') }, icon('gear', 'width:15px;height:15px'), ' ', 'Change in Settings'))),
     backups.length ? h('div', { class: 'card ftable' }, (allB ? backups : backups.slice(0, FEW)).map(o => {
       const w = backupWhen(o, sv), n = newestSave(o.saves);
       return h('div', { class: 'ftrow' }, h('div', { class: 'ftmain', style: 'cursor:default', title: o.data },
@@ -3996,6 +4146,7 @@ function onMessage(m) {
     case 'init': {
       init = m;
       expert = /^\s*expert\s*=\s*on\s*$/im.test(m.view || '');
+      { const z = /^\s*text\s*=\s*(\d+)\s*$/im.exec(m.view || ''); zoomPct = z && [115, 130].includes(Number(z[1])) ? Number(z[1]) : 100; }
       if (m.shot) {
         expert = !!m.shot.expert;
         page = tabOf(m.shot.page);
@@ -4004,6 +4155,7 @@ function onMessage(m) {
       }
       if (m.settings == null) {
         S = defaults();
+        setLang(S.LauncherLanguage);
         if (!m.shot) post('save\n' + serialize());
       } else {
         S = parseChoices(m.settings);
@@ -4016,13 +4168,15 @@ function onMessage(m) {
       shortcutThere = m.shortcut || null;
       iconThere = m.icon || null;
       render();
+      // Settings: the window kept or not, both shortcuts, and a game left open by an earlier window.
+      if (!m.shot) { post('windowGet'); post('shortcutGet'); if (m.repo) post('gameOpen'); }
       if (m.repo) {
         askFacts();
         // Home's page-file line, and the Memory tab.
         askMemory();
         // Updates: checked at the opening and again when the game closes (no account; nothing
         // changes until Update now). Something new: a dot on the Update tab's icon, a tile on Home.
-        if (!m.shot) checkUpdates();
+        if (!m.shot && S.CheckUpdates !== 'manual') checkUpdates();
         // An NVIDIA card: what its driver keeps for hle.exe's shaders (read only; a few tenths of a second).
         if (m.pc && m.pc.vendor === 0x10de && !m.shot) post('nvHeap');
         // Home's Continue: the saves of the folder in use (the Saves tab asks again when shown).
@@ -4064,7 +4218,7 @@ function onMessage(m) {
       if (facts && Array.isArray(facts.output) && !facts.output.some(o => o[0] === S.Output)) S.Output = SPEC.options.Output[0][0];
       if (planWanted && canPlan() && !planBusy) { planWanted = false; askPlan(); }
       // By itself only for the release build (what -EngineOnly makes); the diagnostic one is built by hand.
-      if (facts && !facts.built && S.Build !== 'diag' && init && init.repo && !init.shot && !run && !updRun && !engineAuto) { engineAuto = true; buildEngine(); }
+      if (facts && !facts.built && S.Build !== 'diag' && init && init.repo && !init.shot && !run && !updRun && !engineAuto) { engineAuto = true; askEngine(); }
       render();
       shoot();
       break;
@@ -4194,10 +4348,45 @@ function onMessage(m) {
       if (has(FOUND, m.key)) setChoice(m.key, m.path || '');
       break;
     case 'shortcut':
-      shortcutSay = { text: m.text || '', level: m.level || '' };
-      shortcutBusy = false;
-      if (m.there) shortcutThere = m.there;
+      // The desktop's or the Start menu's, made or taken away: `there` is where it is now (null: gone).
+      if (m.start) { startSay = { text: m.text || '', level: m.level || '' }; startBusy = false; startThere = m.there || null; }
+      else { shortcutSay = { text: m.text || '', level: m.level || '' }; shortcutBusy = false; shortcutThere = m.there || null; }
       render();
+      break;
+    case 'shortcuts':
+      shortcutThere = m.desktop || null;
+      startThere = m.start || null;
+      if (page === 'settings') render();
+      break;
+    case 'window':
+      winRemember = !!m.remember;
+      if ([100, 115, 130].includes(Number(m.zoom))) zoomPct = Number(m.zoom);
+      if (page === 'settings') render();
+      break;
+    case 'gameOpen': {
+      const was = gameOpenElsewhere;
+      gameOpenElsewhere = !!m.open && !run;
+      // Asked again every 5 s while it stays open, so Home clears as soon as it is closed.
+      clearTimeout(gameOpenTimer);
+      if (gameOpenElsewhere) gameOpenTimer = setTimeout(() => post('gameOpen'), 5000);
+      if (was !== gameOpenElsewhere) render();
+      break;
+    }
+    case 'keepLogsPlan': {
+      if (m.n !== keepLogsWant) break;
+      const v = keepLogsWant;
+      keepLogsWant = null;
+      const mb = (Number(m.bytes) || 0) / 1048576;
+      if (!(m.files > 0)) { setChoice('KeepLogs', v, true); break; }
+      const size = mb >= 10 ? Math.round(mb) : mb.toFixed(1);
+      ask(L(`Keep fewer logs? ${m.files} older files (${size} MB) go to the Recycle Bin now; from there they can still be put back.`,
+        `Tenere meno log? ${m.files} file più vecchi (${size} MB) vanno ora nel Cestino; da lì si possono ancora rimettere.`),
+      L('Move them', 'Spostali'), L('Not now', 'Non ora'), () => { setChoice('KeepLogs', v, true); post('keepLogsNow\n' + v); }, () => render());
+      break;
+    }
+    case 'keepLogsDone':
+      toast(m.ok ? L(`${m.files} old log files are in the Recycle Bin.`, `${m.files} vecchi file di log sono nel Cestino.`)
+        : L('The old logs could not all be moved to the Recycle Bin.', 'Non è stato possibile spostare nel Cestino tutti i vecchi log.'));
       break;
     case 'icon':
       iconThere = m.icon || null;
@@ -4314,8 +4503,8 @@ function onMessage(m) {
       askMemory();
       pollOutput(true);
       // A new version may have come out while the game ran: checked again (no account; nothing
-      // changes until Update now).
-      checkUpdates();
+      // changes until Update now), unless the updates are looked for only on Check.
+      if (S.CheckUpdates !== 'manual') checkUpdates();
       break;
   }
 }
