@@ -81,7 +81,7 @@ is not signed with a paid certificate. The checks below are how you can tell it 
   `target\release\hle-launcher.exe` in the zip (same bytes, same hash).
 - **Antivirus scan.** Each release's notes give the result of a Windows Security scan of the files and a
   VirusTotal report link for each SHA-256, so you can see what many antivirus engines say (latest release:
-  [setup, 0/93](https://www.virustotal.com/gui/url/5569b18595f7979aa7dd35378e763b28d0de993c87e44fdd4a3c59f118319121);
+  [setup, 0/93](https://www.virustotal.com/gui/url/f8bd788c2e25bb98d21ba41c69a5cbd488b98e926f185f33fae2bee0dda9159c);
   every release in [SECURITY.md](SECURITY.md)).
   You can also upload the file there yourself. [SECURITY.md](SECURITY.md) keeps every release's SHA-256 and scan
   results in one table, and says how to report a security problem.
