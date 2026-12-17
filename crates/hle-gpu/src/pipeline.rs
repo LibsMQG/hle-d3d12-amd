@@ -345,6 +345,27 @@ impl Shader {
 pub(crate) static TRANSLATION_NS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Translations being made now, on any thread ([`timed`]): what the wait card
+/// calls "Translating shaders" while they outnumber the host's pipeline
+/// creations running (`make::wait_card`).
+pub(crate) static TRANSLATING_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One translation counted in [`TRANSLATING_NOW`] until dropped.
+struct TranslatingNow;
+
+impl TranslatingNow {
+    fn enter() -> Self {
+        TRANSLATING_NOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for TranslatingNow {
+    fn drop(&mut self) {
+        TRANSLATING_NOW.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// `cell`'s translation, made by `init` on first use, its time counted in
 /// [`TRANSLATION_NS`] unless it was there already.
 fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Translated>) -> Option<&Translated> {
@@ -355,6 +376,7 @@ fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Tran
     let mut made_here = false;
     let t = cell.get_or_init(|| {
         made_here = true;
+        let _now = TranslatingNow::enter();
         init()
     });
     let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);

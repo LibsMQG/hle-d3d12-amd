@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 The loading bar: pipelines or shaders, and the large programs
+
+- Engine, the bar at the top while the game's graphics are prepared: its title says what is being done now: Translating shaders (our translator), Compiling pipelines (the graphics driver), Loading pipelines (those kept by an earlier start) or Rebuilding pipelines (in play). Another title shows once it has held for a second.
+- The count is in numbers, made of all ("1,769 / 99,222"), with the pace a second and the time left; no percentage.
+- Under the bar, in a colour of its own, the large programs: the game's compute programs of 24 KiB or more, 783 of its 2,682, which take nearly all of a first start's time (99 % of the driver's in our cold runs; with a new driver up to three minutes each). Their count, made of all, how many are being made now, and a bar of their own. While some are left the time left is told from their pace, not from that of the whole batch, which said hours for minutes.
+- The log says once when a batch's large programs are made, and how long it took.
+- Tried in the engine's tests, not played yet. No shader and no pipeline is made again.
+
 ## 2026-12-17 Launcher: presets for this PC, a Settings tab, the game's save slots
 
 - Launcher, Home: four presets (best for this PC, performance, balanced, quality) worked out from the PC's parts (the card's family and ray tracing, the processor and its caches, the RAM, the screen, the disks), each setting with a lock. After a game of two minutes or more the launcher proposes what to change; one click applies it, Undo puts it back. A preset picked can be undone too.

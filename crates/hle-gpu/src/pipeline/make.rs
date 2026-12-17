@@ -165,6 +165,7 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
+        let _big = BigNow::enter(self.big());
         // The driver's compiler crashed on this pipeline before: never made,
         // without waking a worker (amdxc64.dll+0x861b9f).
         if is_bad_key(&self.key) {
@@ -384,6 +385,13 @@ impl Pending {
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
+    }
+
+    /// Whether it is one of the title's large programs ([`BIG_PROGRAM`]): a
+    /// compute pipeline the driver takes seconds to compile, counted apart on
+    /// the wait card ([`wait_card::panel`]).
+    fn big(&self) -> bool {
+        self.computes() && self.cost() >= BIG_PROGRAM
     }
 
     /// What the host driver compiles for it, one key per shader ([`Queue::pop`]):
@@ -1568,7 +1576,7 @@ fn make_here(p: &Pending) {
     super::blobs::in_play(|| p.make());
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
-    finished();
+    finished(p.big());
 }
 
 /// Pipelines made by the title's threads that waited for them ([`claim`]).
@@ -2106,8 +2114,49 @@ pub fn wait_until_all_made() {
 /// Pipelines made of those ever queued (by workers and by title threads).
 static FINISHED: AtomicU64 = AtomicU64::new(0);
 
-/// One left the queue made.
-fn finished() {
+/// The size of a title compute program from which its pipeline is one of the
+/// large ones the wait card counts apart ([`Pending::big`]). Of the title's
+/// 2,682 compute programs 783 are this size or more (median 9 KiB, largest
+/// 105 KiB). In a cold run of 12-09 (`HLE_PIPELINE_TIMES`, 1,560 compute
+/// pipelines) the 766 with the largest host code took 99 % of the driver's
+/// time for compute pipelines, and 2 of the others a second or more; no
+/// graphics pipeline took 0.1 s. With the driver's own cache empty (a new
+/// driver, 2026-12-17) the 965 largest took 11,416 s of the workers' time,
+/// 183 s the longest, and 804 graphics pipelines 5.6 s.
+const BIG_PROGRAM: u64 = 24 * 1024;
+
+/// Large programs ([`Pending::big`]) queued and not made yet, made since the
+/// start, and being made now: the wait card's second count.
+static BIG_WAITING: AtomicU64 = AtomicU64::new(0);
+static BIG_FINISHED: AtomicU64 = AtomicU64::new(0);
+static BIG_NOW: AtomicU64 = AtomicU64::new(0);
+
+/// A large program being made, counted in [`BIG_NOW`] until dropped.
+struct BigNow(bool);
+
+impl BigNow {
+    fn enter(big: bool) -> Self {
+        if big {
+            BIG_NOW.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(big)
+    }
+}
+
+impl Drop for BigNow {
+    fn drop(&mut self) {
+        if self.0 {
+            BIG_NOW.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// One left the queue made (`big`: one of the large programs).
+fn finished(big: bool) {
+    if big {
+        BIG_FINISHED.fetch_add(1, Ordering::Relaxed);
+        let _ = BIG_WAITING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
     FINISHED.fetch_add(1, Ordering::Relaxed);
     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
         say_drained();
@@ -2128,6 +2177,12 @@ fn progress() {
         let mut eta: Option<(f64, Duration)> = None;
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
+        // The large programs made when the batch began, their pace over the last
+        // [`PACE_WINDOW`], and the card's title held steady ([`wait_card::steady`]).
+        let mut big_from = BIG_FINISHED.load(Ordering::Relaxed);
+        let mut big_pace: VecDeque<(Instant, u64)> = VecDeque::new();
+        let mut title: Option<(&'static str, &'static str, Instant)> = None;
+        let mut big_said = false;
         let mut empty_since: Option<Instant> = None;
         // What the panel shows: in our look its words alone (part done and time left), so that it is
         // drawn anew about a hundred times, not at each pipeline made.
@@ -2256,6 +2311,10 @@ fn progress() {
                     eta = None;
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
+                    big_from = BIG_FINISHED.load(Ordering::Relaxed);
+                    big_pace.clear();
+                    title = None;
+                    big_said = false;
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
                     }
@@ -2284,13 +2343,53 @@ fn progress() {
             // A rebuild in play lasts seconds: its pace and time left are told sooner.
             let after = if in_play { PLAY_PACE_AFTER } else { PACE_AFTER };
             let rate = pace_after(pace.front().copied(), now, made, after);
-            eta = wait_card::eta_after(eta, batch_began.elapsed(), made, of, rate, if in_play { after } else { wait_card::ETA_AFTER });
+            let big = wait_card::Big {
+                made: BIG_FINISHED.load(Ordering::Relaxed).saturating_sub(big_from),
+                left: BIG_WAITING.load(Ordering::Relaxed),
+                now: BIG_NOW.load(Ordering::Relaxed),
+            };
+            big_pace.push_back((now, big.made));
+            while big_pace.front().is_some_and(|(at, _)| now.duration_since(*at) > PACE_WINDOW) {
+                big_pace.pop_front();
+            }
+            // While large programs are left the time left is told from theirs and their pace: they
+            // take nearly all of a first start's time (`BIG_PROGRAM`), made first, and the pace of
+            // the whole batch then (a few a second of 99,222) said hours for minutes.
+            let age = batch_began.elapsed();
+            let after_eta = if in_play { after } else { wait_card::ETA_AFTER };
+            eta = if big.left > 0 {
+                let big_rate = pace_after(big_pace.front().copied(), now, big.made, after);
+                wait_card::eta_after(eta, age, big.made, big.made + big.left, big_rate, after_eta)
+            } else {
+                wait_card::eta_after(eta, age, made, of, rate, after_eta)
+            };
+            if big.left == 0 && big.made > 0 && !big_said {
+                big_said = true;
+                tracing::info!(
+                    large_programs = big.made,
+                    secs = format_args!("{:.1}", age.as_secs_f64()),
+                    made,
+                    of,
+                    "pipelines: the batch's large programs are made (compute, title program of 24 KiB or more)"
+                );
+            }
             let left_s = eta.map(|(secs, _)| secs);
             let per_s = pace_after(pace.iter().find(|(at, _)| now.duration_since(*at) <= SHOWN_PACE_WINDOW).copied(), now, made, after);
+            let doing = wait_card::doing(
+                in_play,
+                loaded,
+                compiled,
+                super::TRANSLATING_NOW.load(Ordering::Relaxed),
+                super::blobs::in_driver_now(),
+            );
+            let title_key = wait_card::steady(&mut title, doing, now);
             // (Ours: keyed by the words shown; the classic panel by the count.)
             let key = if wait_card::on() {
-                let (words, _) = wait_card::words(made, of, loaded, compiled, per_s, left_s, in_play);
-                let h = words.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
+                let (words, title_words, big_line) = wait_card::words(title_key, made, of, per_s, left_s, big);
+                let h = [words.as_str(), title_words, big_line.as_str()]
+                    .iter()
+                    .flat_map(|s| s.bytes().chain(std::iter::once(0)))
+                    .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
                 (h, 0, loading_cache)
             } else {
                 (made, of, loading_cache)
@@ -2301,7 +2400,7 @@ fn progress() {
                 }
                 shown = Some(key);
                 let panel = if wait_card::on() {
-                    wait_card::panel(made, of, loaded, compiled, per_s, left_s, in_play)
+                    wait_card::panel(title_key, made, of, per_s, left_s, big)
                 } else {
                     progress_panel(made, of, loading_cache, rate)
                 };
@@ -2457,10 +2556,12 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) ->
     .fit(COLUMNS)
 }
 
-/// The wait for the pipelines in our look: what is being done in two words ("Compiling shaders",
-/// "Loading shaders"), then set apart by spaces only the part done, the count, the pace a second
-/// and the time left ("Compiling shaders   1%   1,425 / 89,529   52/s   ~19 min"), a bar in our
-/// accent (ice while loading what was prepared before). `HLE_UI=classic` shows the panel as before.
+/// The wait for the pipelines in our look: what is being done in two words ("Compiling pipelines",
+/// "Loading pipelines", "Translating shaders"), then set apart by spaces only the count, the pace a
+/// second and the time left ("Compiling pipelines   1,425 / 89,529   52/s   ~19 min"), a bar in
+/// our accent (ice while loading what was prepared before); under it, for a batch with large
+/// programs, their count ("Large programs (slow)   37 / 783   24 now") and their own bar.
+/// `HLE_UI=classic` shows the panel as before.
 mod wait_card {
     use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
@@ -2484,25 +2585,83 @@ mod wait_card {
         }
     }
 
-    /// The line on the right ("41%   25,120 / 60,619   52/s   ~6 min") and the title: what is
-    /// being done, in two words.
+    /// The batch's large programs ([`super::Pending::big`]): made, left to make, and being made
+    /// now.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(super) struct Big {
+        pub(super) made: u64,
+        pub(super) left: u64,
+        pub(super) now: u64,
+    }
+
+    /// The colour of the large programs' line and bar: apart from the accent and the ice.
+    const VIOLA: [u8; 3] = [0xB4, 0x8C, 0xFF];
+
+    /// The line on the right ("25,120 / 60,619   52/s   ~6 min"), the title (what is being done,
+    /// in two words, [`doing`] as [`steady`] shows it), and the large programs' line
+    /// ("37 / 783   24 now", [`big_count`]), empty for a batch with none.
     pub(super) fn words(
+        title: &'static str,
         made: u64,
         of: u64,
-        loaded: u64,
-        compiled: u64,
         per_s: Option<f64>,
         left_s: Option<f64>,
-        in_play: bool,
-    ) -> (String, &'static str) {
-        let key = if in_play { "overlay.wait.rebuilding" } else { key(loaded, compiled) };
-        (count(made, of, per_s, left_s, hle_core::i18n::language()), hle_core::i18n::text(key))
+        big: Big,
+    ) -> (String, &'static str, String) {
+        let language = hle_core::i18n::language();
+        let big_line = if big.made + big.left > 0 { big_count(big, language) } else { String::new() };
+        (count(made, of, per_s, left_s, language), hle_core::i18n::text(title), big_line)
     }
 
     /// Loading the kept ones while they are most of the batch, compiling otherwise (a first start
     /// compiles them all, a batch with both says what most of it is).
     pub(super) fn key(loaded: u64, compiled: u64) -> &'static str {
         if loaded > 0 && loaded >= compiled { "overlay.wait.loading" } else { "overlay.wait.compiling" }
+    }
+
+    /// What the workers do now: in play "Rebuilding pipelines"; "Translating shaders" while more
+    /// of our translations run than pipeline creations in the driver (`translating`,
+    /// `in_driver`); else loading or compiling pipelines ([`key`]).
+    pub(super) fn doing(in_play: bool, loaded: u64, compiled: u64, translating: u64, in_driver: u64) -> &'static str {
+        if in_play {
+            "overlay.wait.rebuilding"
+        } else if translating > in_driver {
+            "overlay.wait.translating"
+        } else {
+            key(loaded, compiled)
+        }
+    }
+
+    /// How long another title must hold before it is shown: the workers go from one step to the
+    /// next many times a second, and the title would flicker.
+    pub(super) const STEADY: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// The title shown: `now_key` ([`doing`]) once it has held for [`STEADY`]. `state`: the one
+    /// shown, the one that would take its place, and since when.
+    pub(super) fn steady(
+        state: &mut Option<(&'static str, &'static str, std::time::Instant)>,
+        now_key: &'static str,
+        now: std::time::Instant,
+    ) -> &'static str {
+        let s = state.get_or_insert((now_key, now_key, now));
+        if now_key != s.1 {
+            (s.1, s.2) = (now_key, now);
+        }
+        if s.1 != s.0 && now.duration_since(s.2) >= STEADY {
+            s.0 = s.1;
+        }
+        s.0
+    }
+
+    /// The large programs' count: made of the batch's, and how many are being made while some
+    /// are left ("37 / 783   24 now").
+    pub(super) fn big_count(big: Big, language: &str) -> String {
+        let mut line = format!("{} / {}", grouped(big.made, language), grouped(big.made + big.left, language));
+        if big.left > 0 && big.now > 0 {
+            line.push_str(GAP);
+            line.push_str(&hle_core::i18n::format("overlay.wait.big_now", &[&grouped(big.now, language)]));
+        }
+        line
     }
 
     /// The time left the card shows: from a batch's [`ETA_AFTER`] on, told again at each look and
@@ -2555,12 +2714,11 @@ mod wait_card {
     /// What sets the parts of the line apart: spaces only.
     const GAP: &str = "   ";
 
-    /// The part done, the count, the pace a second (`per_s`, none in a batch's first seconds) and
-    /// the time left (`left_s`, "estimating..." until there is one), set apart by [`GAP`]; pace and
-    /// time left only while some are still to make.
+    /// The count (numbers, no percentage: the user, 2026-12-17), the pace a second (`per_s`, none
+    /// in a batch's first seconds) and the time left (`left_s`, "estimating..." until there is
+    /// one), set apart by [`GAP`]; pace and time left only while some are still to make.
     pub(super) fn count(made: u64, of: u64, per_s: Option<f64>, left_s: Option<f64>, language: &str) -> String {
-        let part = (made * 100).checked_div(of).unwrap_or(100);
-        let mut count = format!("{part}%{GAP}{} / {}", grouped(made, language), grouped(of, language));
+        let mut count = format!("{} / {}", grouped(made, language), grouped(of, language));
         if made < of {
             if let Some(per_s) = per_s.filter(|r| r.is_finite() && *r >= 0.0) {
                 count.push_str(&format!("{GAP}{}/s", grouped(per_s.round() as u64, language)));
@@ -2589,34 +2747,50 @@ mod wait_card {
         out
     }
 
+    /// The bar's part done, in 65,535ths.
+    fn filled(made: u64, of: u64) -> u16 {
+        (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16)
+    }
+
+    /// The card: the title and the count over the batch's bar, and for a batch with large programs
+    /// their line and a thinner bar under it, in a colour of their own.
     pub(super) fn panel(
+        title: &'static str,
         made: u64,
         of: u64,
-        loaded: u64,
-        compiled: u64,
         per_s: Option<f64>,
         left_s: Option<f64>,
-        in_play: bool,
+        big: Big,
     ) -> Panel {
-        let (count, title) = words(made, of, loaded, compiled, per_s, left_s, in_play);
-        let loading_cache = loaded > 0 && loaded >= compiled;
+        let loading = title == "overlay.wait.loading";
+        let (count, title, big_line) = words(title, made, of, per_s, left_s, big);
         let count_w = hle_core::i18n::display_width(&count) as u16;
-        let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
-        let colour = if loading_cache { GHIACCIO } else { BRACE };
-        Panel {
-            columns: COLUMNS,
-            rows: vec![
-                Row {
-                    band: Band::Plain,
-                    spans: vec![
-                        Span { column: 0, text: title.into(), tone: Tone::Text },
-                        Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Rgb(colour) },
-                    ],
-                },
-                Row { band: Band::Meter { parts: vec![(filled, colour)], mark: None, thick: 3 }, spans: Vec::new() },
-            ],
+        let colour = if loading { GHIACCIO } else { BRACE };
+        let mut rows = vec![
+            Row {
+                band: Band::Plain,
+                spans: vec![
+                    Span { column: 0, text: title.into(), tone: Tone::Text },
+                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Rgb(colour) },
+                ],
+            },
+            Row { band: Band::Meter { parts: vec![(filled(made, of), colour)], mark: None, thick: 3 }, spans: Vec::new() },
+        ];
+        if !big_line.is_empty() {
+            let big_w = hle_core::i18n::display_width(&big_line) as u16;
+            rows.push(Row {
+                band: Band::Plain,
+                spans: vec![
+                    Span { column: 0, text: hle_core::i18n::text("overlay.wait.big").into(), tone: Tone::Rgb(VIOLA) },
+                    Span { column: COLUMNS.saturating_sub(big_w), text: big_line, tone: Tone::Rgb(VIOLA) },
+                ],
+            });
+            rows.push(Row {
+                band: Band::Meter { parts: vec![(filled(big.made, big.made + big.left), VIOLA)], mark: None, thick: 2 },
+                spans: Vec::new(),
+            });
         }
-        .fit(COLUMNS)
+        Panel { columns: COLUMNS, rows }.fit(COLUMNS)
     }
 }
 
@@ -2941,6 +3115,9 @@ fn start(p: &Arc<Pending>, priority: u8) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
+            if p.big() {
+                BIG_WAITING.fetch_add(1, Ordering::Relaxed);
+            }
             let waiting = WAITING.fetch_add(1, Ordering::Relaxed) + 1;
             PEAK.fetch_max(waiting, Ordering::Relaxed);
             HOLD_PEAK.fetch_max(waiting, Ordering::Relaxed);
@@ -3475,7 +3652,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize, usize)>, still: bool) -> b
             let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
             WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
             WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-            finished();
+            finished(p.big());
         }
     });
     if let Err(e) = spawned {
@@ -4283,7 +4460,12 @@ fn lost(slot: usize) {
     // and worker counts before replacing it, and count its queue slot done.
     BUSY.fetch_sub(1, Ordering::Relaxed);
     WORKERS.fetch_sub(1, Ordering::Relaxed);
-    finished();
+    // Its large program's count of those being made ([`BigNow`]) is never
+    // dropped by the thread that crashed.
+    if p.big() {
+        let _ = BIG_NOW.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
+    finished(p.big());
     // Each crashed worker stays parked with what the driver allocated for
     // its compile (hundreds of MB), so replacements are bounded: past that
     // the run ends, saying so, rather than growing past the worker cap.
@@ -4353,9 +4535,62 @@ mod tests {
         assert_eq!(wait_card::key(53, 1), "overlay.wait.loading");
         assert_eq!(wait_card::key(1, 53), "overlay.wait.compiling");
         assert_eq!(wait_card::key(0, 0), "overlay.wait.compiling");
-        for key in ["overlay.wait.loading", "overlay.wait.compiling", "overlay.wait.estimating", "overlay.wait.rebuilding"] {
+        // In play a rebuild; translating while our translations outnumber the driver's creations.
+        assert_eq!(wait_card::doing(true, 0, 5, 9, 0), "overlay.wait.rebuilding");
+        assert_eq!(wait_card::doing(false, 0, 5, 9, 3), "overlay.wait.translating");
+        assert_eq!(wait_card::doing(false, 0, 5, 3, 3), "overlay.wait.compiling");
+        assert_eq!(wait_card::doing(false, 53, 1, 0, 24), "overlay.wait.loading");
+        for key in [
+            "overlay.wait.loading",
+            "overlay.wait.compiling",
+            "overlay.wait.estimating",
+            "overlay.wait.rebuilding",
+            "overlay.wait.translating",
+            "overlay.wait.big",
+            "overlay.wait.big_now",
+        ] {
             assert!(hle_core::i18n::lookup(key).is_some(), "{key} has no words");
         }
+    }
+
+    #[test]
+    fn the_wait_card_title_changes_once_it_holds_a_second() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut state = None;
+        assert_eq!(wait_card::steady(&mut state, "overlay.wait.compiling", t0), "overlay.wait.compiling");
+        // A quarter of a second of translations: not shown.
+        assert_eq!(wait_card::steady(&mut state, "overlay.wait.translating", t0 + ms(250)), "overlay.wait.compiling");
+        assert_eq!(wait_card::steady(&mut state, "overlay.wait.compiling", t0 + ms(500)), "overlay.wait.compiling");
+        assert_eq!(wait_card::steady(&mut state, "overlay.wait.translating", t0 + ms(750)), "overlay.wait.compiling");
+        // Held for a second: shown.
+        assert_eq!(wait_card::steady(&mut state, "overlay.wait.translating", t0 + ms(1500)), "overlay.wait.compiling");
+        assert_eq!(wait_card::steady(&mut state, "overlay.wait.translating", t0 + ms(1750)), "overlay.wait.translating");
+    }
+
+    #[test]
+    fn the_wait_card_counts_the_large_programs_apart() {
+        let big = wait_card::Big { made: 37, left: 746, now: 24 };
+        let now = hle_core::i18n::format("overlay.wait.big_now", &[&"24"]);
+        assert_eq!(wait_card::big_count(big, "en"), format!("37 / 783   {now}"));
+        assert_eq!(wait_card::big_count(wait_card::Big { made: 1200, left: 0, now: 0 }, "it"), "1.200 / 1.200");
+        // None being made now: the count alone.
+        assert_eq!(wait_card::big_count(wait_card::Big { made: 37, left: 746, now: 0 }, "en"), "37 / 783");
+        // A batch with none: no line and two rows; with some, their line and bar under the batch's.
+        let (_, _, line) = wait_card::words("overlay.wait.compiling", 5, 335, None, None, wait_card::Big::default());
+        assert!(line.is_empty());
+        assert_eq!(wait_card::panel("overlay.wait.compiling", 5, 335, None, None, wait_card::Big::default()).rows.len(), 2);
+        let panel = wait_card::panel("overlay.wait.compiling", 1769, 99222, Some(3.0), Some(600.0), big);
+        assert_eq!(panel.rows.len(), 4);
+        assert_eq!(panel.rows[2].spans[0].text, hle_core::i18n::text("overlay.wait.big"));
+        // The large programs' line ends where the count above it ends.
+        let end = |row: &crate::overlay::Row| {
+            let span = row.spans.last().unwrap();
+            span.column + hle_core::i18n::display_width(&span.text) as u16
+        };
+        assert_eq!(end(&panel.rows[0]), end(&panel.rows[2]));
+        // Only compute programs of 24 KiB or more count.
+        assert_eq!(BIG_PROGRAM, 24 * 1024);
     }
 
     #[test]
@@ -4379,12 +4614,21 @@ mod tests {
             let at = json.find(&format!("\"{key}\": \"")).unwrap_or_else(|| panic!("{key} missing")) + key.len() + 5;
             &json[at..at + json[at..].find('"').unwrap()]
         };
-        assert_eq!(words(catalogs[0].1, "overlay.wait.compiling"), "Compiling shaders");
-        assert_eq!(words(catalogs[0].1, "overlay.wait.loading"), "Loading shaders");
-        assert_eq!(words(catalogs[0].1, "overlay.wait.rebuilding"), "Rebuilding shaders");
+        // Pipelines or shaders, as what the workers do (the user, 2026-12-17).
+        assert_eq!(words(catalogs[0].1, "overlay.wait.compiling"), "Compiling pipelines");
+        assert_eq!(words(catalogs[0].1, "overlay.wait.loading"), "Loading pipelines");
+        assert_eq!(words(catalogs[0].1, "overlay.wait.rebuilding"), "Rebuilding pipelines");
+        assert_eq!(words(catalogs[0].1, "overlay.wait.translating"), "Translating shaders");
         assert_eq!(words(catalogs[0].1, "overlay.wait.applying"), "Applying settings");
         for (language, json) in catalogs {
-            for key in ["overlay.wait.compiling", "overlay.wait.loading", "overlay.wait.rebuilding", "overlay.wait.applying"] {
+            for key in [
+                "overlay.wait.compiling",
+                "overlay.wait.loading",
+                "overlay.wait.rebuilding",
+                "overlay.wait.translating",
+                "overlay.wait.applying",
+                "overlay.wait.big",
+            ] {
                 let words = words(json, key);
                 assert!(!words.contains('·') && !words.contains(','), "{language}: {key} = {words}");
                 assert!(hle_core::i18n::display_width(words) <= 26, "{language}: {key} = {words}");
@@ -4412,11 +4656,13 @@ mod tests {
     #[test]
     fn a_rebuild_in_play_says_so_and_counts_sooner() {
         let s = Duration::from_secs;
-        // In play the title is "Rebuilding shaders", whatever the batch holds; at the hold as before.
-        let (count, title) = wait_card::words(26, 335, 0, 26, None, None, true);
+        // In play the title is "Rebuilding pipelines", whatever the batch holds; at the hold as before.
+        let (count, title, _) =
+            wait_card::words(wait_card::doing(true, 0, 26, 0, 0), 26, 335, None, None, wait_card::Big::default());
         assert_eq!(title, hle_core::i18n::text("overlay.wait.rebuilding"));
-        assert!(count.starts_with("7%   26 / 335"), "{count}");
-        let (_, title) = wait_card::words(26, 335, 0, 26, None, None, false);
+        assert!(count.starts_with("26 / 335"), "{count}");
+        let (_, title, _) =
+            wait_card::words(wait_card::doing(false, 0, 26, 0, 0), 26, 335, None, None, wait_card::Big::default());
         assert_eq!(title, hle_core::i18n::text("overlay.wait.compiling"));
         // The pace from the first second in play, from the second at the hold.
         let t0 = Instant::now();
@@ -4427,7 +4673,7 @@ mod tests {
         assert_eq!(wait_card::eta_after(None, s(1), 100, 300, Some(100.0), PLAY_PACE_AFTER), Some((2.0, s(1))));
         assert_eq!(wait_card::eta_after(None, s(1), 100, 300, Some(100.0), wait_card::ETA_AFTER), None);
         // The format is the same essential line: spaces only, x / y, N/s, the time left.
-        assert_eq!(wait_card::count(204, 222, Some(150.0), Some(1.0), "en"), "91%   204 / 222   150/s   ~1 s");
+        assert_eq!(wait_card::count(204, 222, Some(150.0), Some(1.0), "en"), "204 / 222   150/s   ~1 s");
     }
 
     #[test]
@@ -4499,19 +4745,19 @@ mod tests {
         assert_eq!(wait_card::grouped(60619, "pt-BR"), "60.619");
         assert_eq!(wait_card::grouped(60619, "fr"), "60 619");
         // Spaces only between the parts, the pace a second before the time left.
-        assert_eq!(wait_card::count(25120, 60619, Some(52.4), Some(355.0), "en"), "41%   25,120 / 60,619   52/s   ~6 min");
+        assert_eq!(wait_card::count(25120, 60619, Some(52.4), Some(355.0), "en"), "25,120 / 60,619   52/s   ~6 min");
         assert_eq!(
             wait_card::count(1425, 89529, Some(1234.6), Some(11940.0), "it"),
-            "1%   1.425 / 89.529   1.235/s   ~199 min"
+            "1.425 / 89.529   1.235/s   ~199 min"
         );
         // A batch's first seconds: no pace shown, the time left still being reckoned.
         assert_eq!(
             wait_card::count(1, 100, None, None, "en"),
-            format!("1%   1 / 100   {}", hle_core::i18n::text("overlay.wait.estimating"))
+            format!("1 / 100   {}", hle_core::i18n::text("overlay.wait.estimating"))
         );
-        assert_eq!(wait_card::count(1, 100, Some(f64::NAN), Some(9.0), "en"), "1%   1 / 100   ~9 s");
-        // Done: the part and the count only.
-        assert_eq!(wait_card::count(100, 100, Some(40.0), None, "en"), "100%   100 / 100");
+        assert_eq!(wait_card::count(1, 100, Some(f64::NAN), Some(9.0), "en"), "1 / 100   ~9 s");
+        // Done: the count only, in numbers (no percentage).
+        assert_eq!(wait_card::count(100, 100, Some(40.0), None, "en"), "100 / 100");
         for words in [wait_card::count(25120, 60619, Some(52.0), Some(355.0), "en"), wait_card::count(1, 2, None, None, "en")] {
             assert!(!words.contains('·'), "{words}");
         }

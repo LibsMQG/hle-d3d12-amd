@@ -385,6 +385,16 @@ fn label_now() -> String {
 /// A creation of this thread, listed in [`CALLS`] until dropped.
 struct Call(u32, u64, #[allow(dead_code)] hle_tracy::Zone);
 
+/// Pipeline creations in the host's driver now, from a blob or compiled
+/// ([`call`]): what the wait card weighs translations against
+/// (`super::TRANSLATING_NOW`).
+static IN_DRIVER_NOW: AtomicU64 = AtomicU64::new(0);
+
+/// [`IN_DRIVER_NOW`].
+pub(crate) fn in_driver_now() -> u64 {
+    IN_DRIVER_NOW.load(Relaxed)
+}
+
 fn call(what: &'static str, name: &str) -> Call {
     let (thread, since) = (crate::host::thread_id(), crate::host::now_us());
     let label = LABEL.with(|l| l.borrow().clone());
@@ -397,11 +407,13 @@ fn call(what: &'static str, name: &str) -> Call {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((thread, what, format!("{name} {label}"), since));
+    IN_DRIVER_NOW.fetch_add(1, Relaxed);
     Call(thread, since, zone)
 }
 
 impl Drop for Call {
     fn drop(&mut self) {
+        IN_DRIVER_NOW.fetch_sub(1, Relaxed);
         CALLS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
