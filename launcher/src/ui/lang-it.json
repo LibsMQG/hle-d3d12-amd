@@ -743,7 +743,8 @@
     "More fps": "Più fps",
     "More detail": "Più dettaglio",
     "Balanced to start; after each game of two minutes or more the launcher proposes what to change": "Bilanciato all'inizio; dopo ogni partita di almeno due minuti il launcher propone cosa cambiare",
-    "Between fps and detail": "Tra fps e dettaglio"
+    "Between fps and detail": "Tra fps e dettaglio",
+    "System › This PC": "Sistema › Questo PC"
   },
   "patterns": [
     ["^Set it to (\\d+) MB$", "Impostala a $1 MB"],

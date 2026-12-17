@@ -66,10 +66,9 @@ main{flex:1;min-width:0;height:100%;position:relative;background:radial-gradient
 .eyebrow .checking{color:var(--mute);letter-spacing:.08em;font-weight:500}
 .hero h1{margin:0;font-size:30px;line-height:32px;font-weight:700}
 .pcline{font-size:12.5px;color:var(--mute2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pcparts{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden;font-size:12px}
-.pcpart{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid #4E4058;border-radius:999px;white-space:nowrap;color:var(--soft)}
-.pcpart .dot{width:7px;height:7px;border-radius:50%}
-.pcpart .tier{color:var(--mute);font-size:11px}
+.hero .pcline{color:rgba(255,246,242,.9);text-shadow:0 1px 2px rgba(0,0,0,.35)}
+.pclink{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pclink:hover{text-decoration:underline}
 .pcgrid{display:grid;grid-template-columns:110px 1fr auto;gap:8px 14px;align-items:center;margin-top:8px}
 .pcgrid .k{color:var(--mute)}
 .pcgrid .sub{color:var(--mute)}
@@ -1391,12 +1390,17 @@ function pcParts() {
   if (d) out.push({ id: 'disk', what: 'Game disk', text: d.root.replace(/\\$/, ''), sub: [DISK_WORD[d.kind] || 'disk', `${d.freeGB} GB free`], tier: t.disk });
   return out;
 }
-// One line of the parts for Home: name and value, a dot of the tier's color.
-function pcPartsLine() {
+// Home's banner, under its title: one small line. With nothing to fix, this PC in a few words (each
+// part and where it falls are on System > This PC, in the tooltip and in the Best preset's).
+function pcShort() {
   const parts = pcParts();
-  if (!parts.length) return null;
-  return h('div', { class: 'pcparts' }, parts.map(x => h('span', { class: 'pcpart', title: [tr(x.what), x.text, ...x.sub.filter(Boolean).map(tr), x.tier ? tr(TIER_WORD[x.tier]) : ''].filter(Boolean).join(' · ') },
-    h('span', { class: 'dot', style: 'background:' + (TIER_COLOR[x.tier] || 'var(--mute)') }), h('b', null, x.text), x.tier ? h('span', { class: 'tier' }, TIER_WORD[x.tier]) : null)));
+  if (!parts.length) return pcLine();
+  const by = id => (parts.find(x => x.id === id) || {}).text;
+  const p = init.pc;
+  return [by('gpu'), by('cpu'), by('ram') ? by('ram') + ' RAM' : '', p.display && p.display.hz ? p.display.hz + ' Hz' : ''].filter(Boolean).join(' · ');
+}
+function pcTiers() {
+  return pcParts().filter(x => x.tier).map(x => tr(x.what) + ': ' + tr(TIER_WORD[x.tier])).join(' · ');
 }
 
 function chips() {
@@ -1770,7 +1774,7 @@ function presetBlock() {
     const sel = on === id;
     const [name, sub, long] = PRESET_WORDS[id];
     return h('button', { class: sel ? 'on' : '', id: 'preset-' + id, role: 'radio', 'aria-checked': String(sel), disabled: busy || closed,
-      title: closed ? 'Close the game first' : long, onclick: () => pickPreset(id) }, h('b', null, name), h('span', null, sub));
+      title: closed ? 'Close the game first' : tr(long) + (id === 'best' && pcTiers() ? ' · ' + pcTiers() : ''), onclick: () => pickPreset(id) }, h('b', null, name), h('span', null, sub));
   }));
   const r = last && last.report;
   const panel = propOpen ? h('div', { class: 'proppanel' },
@@ -1845,7 +1849,9 @@ function renderHome() {
         factsAsked && facts ? h('span', { class: 'checking' }, '· checking again') : null,
         h('span', { class: 'chips', style: 'margin-left:8px;letter-spacing:0;font-weight:500' }, chips())),
       h('h1', { class: 'disp' }, st.head),
-      !run && !fixes.length && pcParts().length ? pcPartsLine() : h('div', { class: 'pcline', title: pcLine() }, reason)));
+      !run && !fixes.length && pcParts().length
+        ? h('button', { class: 'pcline pclink', id: 'hero-pc', title: pcTiers() + ' · ' + tr('System › This PC'), onclick: () => go('system') }, pcShort())
+        : h('div', { class: 'pcline', title: pcLine() }, reason)));
 
   const pickList = quickEdit ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px' }, QUICK_CAN.map(k => {
     const on = quickKeys.includes(k);
