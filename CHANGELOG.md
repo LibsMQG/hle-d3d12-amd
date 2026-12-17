@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 NVIDIA: shorter shaders, DLSS only on RTX cards
+
+- Engine, NVIDIA cards only: a console multiply by a fixed number no longer tests the other number for zero first, as on AMD cards already; about 2 % fewer instructions over the game's shaders. Lab, "Turn a fix off": HLE_LEGACY_FOLD=0. The first menu translates the shaders again, once. Community work in part.
+- Launcher: NVIDIA's DLSS is offered and used on RTX cards only (GTX and older start with AMD FSR as before); DLSS turned off with no AMD FSR files starts with no upscaler instead of DLSS; HLE_DLSS_PATH and HLE_UPSCALER in More are looked at; a DLSS folder on a drive that is not there no longer stops the launcher; Get NVIDIA's DLSS no longer removes the old files before the new ones are in place; no "DLSS not installed" with frame generation on.
+- AMD and other cards: the same shaders, byte for byte, and no new translation. Not tried on an NVIDIA card by us.
+
 ## 2026-12-17 NVIDIA DLSS in one click, model K on RTX 20/30, the game's own driver shader cache
 
 - Launcher, NVIDIA cards only: when NVIDIA's DLSS is not installed, Status says so and Get NVIDIA's DLSS gets NVIDIA's own `nvngx_dlss.dll` (310.9.16, about 56 MB) from NVIDIA's DLSS repository, checks its size, its SHA-256 and NVIDIA's signature, and keeps it with NVIDIA's license in `%LOCALAPPDATA%\hle\dlss`, across updates. With it in place DLSS does the upscaling in place of AMD FSR at the same size; Upscaling, NVIDIA DLSS, Off (AMD FSR) goes back. Nothing changes on other cards.

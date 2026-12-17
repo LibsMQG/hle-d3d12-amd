@@ -1476,6 +1476,27 @@ mod gpu {
             }
         }
 
+        /// `HLE_LEGACY_FOLD` (NVIDIA): with `HLE_LEGACY_MUL=data`, a legacy product by a finite
+        /// non-zero constant is the plain product (no zero test, no select); in the exact form,
+        /// or with the switch off, the code is what it was.
+        #[test]
+        fn legacy_fold_writes_a_product_by_a_constant_plainly_in_the_data_form() {
+            let norm_const_body = [vop2(0x07, 0, 1, 244)]; // v_mul_legacy_f32 v0, 2.0, v1
+            let build = |form: lower::LegacyMul, fold: bool| {
+                let prev = crate::emit::lower::set_test_host_float_bits(Some(2));
+                let _guard = ResetFloatBits(prev);
+                let was = lower::TEST_LEGACY_MUL.replace(Some(form));
+                let was_fold = lower::TEST_LEGACY_FOLD.replace(Some(fold));
+                let d = build_valu_cs(&norm_const_body).dxil;
+                lower::TEST_LEGACY_FOLD.set(was_fold);
+                lower::TEST_LEGACY_MUL.set(was);
+                d
+            };
+            let (data_on, data_off) = (build(lower::LegacyMul::Data, true), build(lower::LegacyMul::Data, false));
+            assert!(data_on.len() < data_off.len(), "the fold drops the zero test ({} vs {} bytes)", data_on.len(), data_off.len());
+            assert_eq!(build(lower::LegacyMul::Exact, true), build(lower::LegacyMul::Exact, false), "the exact form keeps every test");
+        }
+
         #[test]
         fn bitmask_isolates_each_fast_path_in_emitted_dxil() {
             // 1. FMax/FMin: only bit 0 changes emitted DXIL.

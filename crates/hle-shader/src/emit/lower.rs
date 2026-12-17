@@ -2894,6 +2894,8 @@ thread_local! {
     pub(super) static TEST_ROUNDED_POINTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Whether [`lane_fixes`], whatever the host.
     pub(super) static TEST_LANE_FIXES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`legacy_fold`], whatever the host.
+    pub(super) static TEST_LEGACY_FOLD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Whether [`f16_rne`], whatever the host.
     pub(super) static TEST_F16_RNE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
@@ -3068,6 +3070,20 @@ pub(super) fn lane_fixes() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     nvidia_forms() && unless_zero(&ON, "HLE_LANE_FIXES")
+}
+
+/// Whether a legacy product by a finite non-zero constant is written as the plain product
+/// (`Lower::legacy_mul`, NVIDIA's own form of it, with `HLE_LEGACY_MUL` unset or `data`):
+/// the other factor's zero test only gives a zero its console sign there, the approximation
+/// `data` already takes on every other host, where the clean-up drops that test. On an NVIDIA
+/// host, unless `HLE_LEGACY_FOLD=0`. Community work in part.
+pub(super) fn legacy_fold() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LEGACY_FOLD.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_LEGACY_FOLD")
 }
 
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`, the switch on) or not.
@@ -6944,6 +6960,11 @@ impl<'a> Lower<'a> {
                 None
             };
             if let Some(asked) = asked {
+                // NVIDIA-ONLY BEGIN
+                if form == LegacyMul::Data && legacy_fold() {
+                    return m;
+                }
+                // NVIDIA-ONLY END
                 let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
                 return self.s.m.select(c, z, zero, m);
             }
