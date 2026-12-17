@@ -509,6 +509,16 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_PAIRED_MASKS",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "NVIDIA: shadow masks without group barriers",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The three programs that make the sun, ray-traced and hair shadow masks run each console wave in one host wave, with no meeting between two host waves. They cost most where hair is close to the camera.",
+  "look": "shadows on hair, faces and near the player on an NVIDIA card; the frame rate there.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_F16_RNE",
   "values": ["0"],
   "labels": ["Off (as before)"],

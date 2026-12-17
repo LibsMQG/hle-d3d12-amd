@@ -10,6 +10,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod opt;
 mod pairs;
+// NVIDIA-ONLY BEGIN
+pub(crate) use pairs::{shared_lanes, with_shared_lanes};
+// NVIDIA-ONLY END
 
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup
 /// tables that are never iterated (so output ordering never depends on hashes).

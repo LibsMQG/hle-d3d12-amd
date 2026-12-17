@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 NVIDIA: shadow masks without group barriers
+
+- Engine, NVIDIA cards only: the sun, ray-traced and hair shadow mask programs now run each console wave in one wave of the card, with no group barrier between two waves (194 in the hair program before). They cost most with hair close to the camera. Lab, "Turn a fix off": HLE_PAIRED_MASKS=0. The first menu translates the shaders again, once.
+- AMD and other cards: the same shaders, byte for byte, and no new translation. Not tried on an NVIDIA card by us.
+
 ## 2026-12-17 NVIDIA: shorter shaders, DLSS only on RTX cards
 
 - Engine, NVIDIA cards only: a console multiply by a fixed number no longer tests the other number for zero first, as on AMD cards already; about 2 % fewer instructions over the game's shaders. Lab, "Turn a fix off": HLE_LEGACY_FOLD=0. The first menu translates the shaders again, once. Community work in part.

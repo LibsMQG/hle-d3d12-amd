@@ -2898,6 +2898,8 @@ thread_local! {
     pub(super) static TEST_LEGACY_FOLD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Whether [`f16_rne`], whatever the host.
     pub(super) static TEST_F16_RNE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`paired_masks`], whatever the host.
+    pub(super) static TEST_PAIRED_MASKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// [`host_nvidia`], for the forms only that host takes.
@@ -3084,6 +3086,19 @@ pub(super) fn legacy_fold() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     nvidia_forms() && unless_zero(&ON, "HLE_LEGACY_FOLD")
+}
+
+/// Whether the shadow mask programs (`super::by_hash::PAIRED_MASKS`) try lane pairs with their
+/// group memory first (`super::bitcode::with_shared_lanes`): a thread group of one console wave
+/// is one host wave then, and its group memory needs no meeting. On an NVIDIA host, unless
+/// `HLE_PAIRED_MASKS=0`.
+pub(super) fn paired_masks() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_PAIRED_MASKS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_PAIRED_MASKS")
 }
 
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`, the switch on) or not.

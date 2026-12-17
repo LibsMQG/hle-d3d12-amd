@@ -522,6 +522,10 @@ impl Shader {
         let threads = self.threads.map(|t| t.iter().product::<u32>());
         let group = match (threads, self.wave_size, self.mesh) {
             (Some(g), Some(64), None) if g % 64 == 0 && self.lds_dwords == 0 && self.lds.is_none() => g,
+            // NVIDIA-ONLY BEGIN
+            // (a group of one console wave with its own group memory: one host wave, no counter)
+            (Some(64), Some(64), None) if super::bitcode::shared_lanes() => 64,
+            // NVIDIA-ONLY END
             _ => return Err("lane pairs: not a compute program of whole 64-lane waves without group memory"),
         };
         let counter = if group > 64 {

@@ -491,6 +491,28 @@ fn rule_for_host(h: u64, nvidia: bool) -> Option<Rule> {
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 
+// NVIDIA-ONLY BEGIN
+/// The shadow mask programs (`CS_GenerateShadowMasks`, `_HairOnly`, `_Raytraced`: [`Rule::WaveWide`]
+/// in [`WHOLE`]) that an NVIDIA host first tries as lane pairs with their group memory
+/// (`lower::paired_masks`): a thread group of 8 x 8 threads is one console wave, which a host wave
+/// of 32 then holds whole, so the tile's bounding box, its list walk, its counts and its LDS need
+/// no exchange and no group barrier between two host waves. Should the pairing refuse one, it
+/// takes its wave-wide form as before.
+pub(super) const PAIRED_MASKS: &[u64] = &[
+    0x0a5e_cfee_6b79_e13b, // CS_GenerateShadowMasks_HairOnly
+    0xbc76_c37f_9fa3_672b, // CS_GenerateShadowMasks
+    0x12b0_005a_30bc_18a9, // CS_GenerateShadowMasks_Raytraced
+];
+
+/// Whether the program in `c` is one of [`PAIRED_MASKS`] and the host takes them so.
+pub(super) fn paired_masks(c: &Container) -> bool {
+    paired_masks_of(hash(c))
+}
+
+fn paired_masks_of(h: u64) -> bool {
+    super::lower::paired_masks() && PAIRED_MASKS.contains(&h)
+}
+// NVIDIA-ONLY END
 /// [`rules_for`] of a program no table names.
 pub const NO_RULES: [u8; 32] = [0; 32];
 
@@ -769,6 +791,14 @@ fn rules_digest_with_scoped(
         f.bytes(scoped_pairs);
         any = true;
     }
+    // NVIDIA-ONLY BEGIN
+    // ([`PAIRED_MASKS`], tried as lane pairs with their group memory first)
+    if host_wave32 && paired_masks_of(h) {
+        push_tag!(18);
+        f.bytes(scoped_pairs);
+        any = true;
+    }
+    // NVIDIA-ONLY END
     let features = program.map_or(crate::gfx10::CodeFeatures::ALL, |p| {
         crate::gfx10::scan_features(&p.patched_code())
     });

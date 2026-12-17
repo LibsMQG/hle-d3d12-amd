@@ -1095,6 +1095,23 @@ fn emit_forms(
         // lane the console keeps out of a region stays out of it), the per-lane branches
         // around its cross-lane code are the whole wave's ([`widen`]), and the two host
         // waves exchange there.
+        // NVIDIA-ONLY BEGIN
+        // A shadow mask program ([`by_hash::PAIRED_MASKS`]) on an NVIDIA host: first as lane
+        // pairs with its group memory, its group being one console wave; else as before.
+        if by_hash::paired_masks(c) {
+            let paired = bitcode::with_shared_lanes(|| lane_pairs(c, native, p));
+            if done(&paired) {
+                return paired.map(|(shader, _)| shader);
+            }
+            // (`HLE_PAIRED_WHY=1`: why the pairing did not take it, on stderr)
+            if std::env::var("HLE_PAIRED_WHY").is_ok_and(|v| v.trim() == "1") {
+                match &paired {
+                    Err(e) => eprintln!("paired masks {:016x}: refused: {e}", by_hash::hash(c)),
+                    Ok((_, wave)) => eprintln!("paired masks {:016x}: wave {wave:?}", by_hash::hash(c)),
+                }
+            }
+        }
+        // NVIDIA-ONLY END
         if by_hash::rule(c) == Some(by_hash::Rule::WaveWide) {
             let again = widen(c, native, p, false, Some((st, io, res)));
             if done(&again) {

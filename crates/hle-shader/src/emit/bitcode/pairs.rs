@@ -64,6 +64,35 @@ const MEMORY: Why = "lane pairs: thread-group memory";
 const BALLOT_USE: Why = "lane pairs: a ballot read other than by its dwords";
 const REDUCTION: Why = "lane pairs: a wave reduction the pairing does not combine";
 const MALFORMED: Why = "lane pairs: the paired module is not well formed";
+// NVIDIA-ONLY BEGIN
+const SHARED_IN_REGION: Why = "lane pairs: group memory read and written inside a per-lane branch";
+const SHARED_KIND: Why = "lane pairs: a store or atomic outside group memory";
+const BARRIER_IN_REGION: Why = "lane pairs: a group barrier inside a per-lane branch";
+
+thread_local! {
+    /// See [`with_shared_lanes`].
+    static SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with [`Module::pair_lanes`] taking group memory and group barriers for a thread
+/// group of one console wave (no counter): the group is one host wave then, which runs each
+/// instruction for its threads' first lanes and then for their second lanes, in the console's
+/// order of instructions. What that order cannot keep is refused: a per-lane branch, run for the
+/// first lanes and then for the second, that reads group memory and writes it (a read the
+/// console makes after every lane's write would come before the second lanes' writes), or holds
+/// two writes or an atomic beside another write; a barrier inside such a branch.
+pub(crate) fn with_shared_lanes<R>(f: impl FnOnce() -> R) -> R {
+    let was = SHARED.replace(true);
+    let r = f();
+    SHARED.set(was);
+    r
+}
+
+/// Whether [`with_shared_lanes`] is on for this thread.
+pub(crate) fn shared_lanes() -> bool {
+    SHARED.get()
+}
+// NVIDIA-ONLY END
 
 /// Immediate dominators of the graph `succ` from `root` (Cooper, Harvey and Kennedy;
 /// `usize::MAX` for nodes not reached).
@@ -179,7 +208,11 @@ impl Module {
     pub fn pair_lanes(&mut self, counter: Option<(V, u32, u32)>) -> Result<(), Why> {
         // (no group memory but the counter's)
         let own = counter.map(|c| c.0);
-        if (0..self.globals.len()).any(|g| self.globals[g].init.is_none() && own != Some(V::Global(g as u32))) {
+        // NVIDIA-ONLY BEGIN
+        let shared = SHARED.get() && counter.is_none();
+        if !shared && (0..self.globals.len()).any(|g| self.globals[g].init.is_none() && own != Some(V::Global(g as u32))) {
+        // NVIDIA-ONLY WAS|        if (0..self.globals.len()).any(|g| self.globals[g].init.is_none() && own != Some(V::Global(g as u32))) {
+        // NVIDIA-ONLY END
             return Err(MEMORY);
         }
         let (rpo, preds, _) = self.analyze();
@@ -291,9 +324,39 @@ impl Module {
 
         // what the rewrite cannot carry
         let mut ballots: HashSet<u32> = HashSet::new();
+        // NVIDIA-ONLY BEGIN
+        // (per region head: group memory reads, writes, atomics)
+        let mut in_region: HashMap<usize, [usize; 3]> = HashMap::new();
+        // NVIDIA-ONLY END
         for &b in &rpo {
             for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
                 let inst = &self.insts[i as usize];
+                // NVIDIA-ONLY BEGIN
+                if shared {
+                    let ptr = match inst.op {
+                        Op::Load(p) => Some((p, 0)),
+                        Op::Store(p, _) => Some((p, 1)),
+                        Op::AtomicRmw(_, p, _) | Op::CmpXchg(p, _, _) => Some((p, 2)),
+                        _ => None,
+                    };
+                    if let Some((p, kind)) = ptr {
+                        let group = matches!(self.types[self.type_of(p).0 as usize], TypeDef::Ptr(_, 3));
+                        if !group {
+                            if kind != 0 {
+                                return Err(SHARED_KIND);
+                            }
+                        } else if let Some(h) = head[b] {
+                            in_region.entry(h).or_default()[kind] += 1;
+                        }
+                    }
+                    if self.dx_code(i) == Some(BARRIER) {
+                        if head[b].is_some() {
+                            return Err(BARRIER_IN_REGION);
+                        }
+                        continue;
+                    }
+                } else
+                // NVIDIA-ONLY END
                 if matches!(inst.op, Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..)) {
                     return Err(MEMORY);
                 }
@@ -345,6 +408,13 @@ impl Module {
                 }
             }
         }
+        // NVIDIA-ONLY BEGIN
+        for &[reads, writes, atomics] in in_region.values() {
+            if reads > 0 && writes + atomics > 0 || writes + atomics > 1 {
+                return Err(SHARED_IN_REGION);
+            }
+        }
+        // NVIDIA-ONLY END
         for &b in &rpo {
             for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
                 let inst = &self.insts[i as usize];
@@ -703,6 +773,13 @@ impl Pairing<'_> {
         if let (Some(code @ WAVE_IS_FIRST_LANE..=WAVE_PREFIX_OP), Op::Call(f, args)) = (code, &inst.op) {
             return self.wave_op(i, code, *f, args, inst.ty, out);
         }
+        // NVIDIA-ONLY BEGIN
+        if code == Some(BARRIER) {
+            // (where every lane is: once, for the host wave that is the group)
+            out.push(i);
+            return Ok(());
+        }
+        // NVIDIA-ONLY END
         let (mut a, mut b) = (inst.op.clone(), inst.op);
         map_operands(&mut a, |v| *v = self.at(*v, 0));
         map_operands(&mut b, |v| *v = self.at(*v, 1));
@@ -928,4 +1005,87 @@ mod tests {
         }
         assert!(saw_bit5_mask && saw_eq_zero, "WAVE_READ_AT must select half via (lane & 32) == 0");
     }
+    // NVIDIA-ONLY BEGIN
+
+    /// A one-wave group's program: every lane stores its number at its own LDS slot, the group
+    /// meets, every lane reads its neighbour's slot (lane ^ 1); then, under `lane < 32`, a
+    /// region that `region` fills.
+    fn lds_program(region: impl FnOnce(&mut Module, usize, V, V)) -> Module {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let void = m.void();
+        let arr = m.array(64, i32t);
+        let lds = m.global("lds", arr, 3);
+        let f_lane = m.dx_func("waveGetLaneIndex", Attr::ReadNone, i32t, &[]);
+        let f_barrier = m.dx_func("barrier", Attr::NoDuplicate, void, &[i32t]);
+        let entry = m.new_block();
+        let then_b = m.new_block();
+        let join_b = m.new_block();
+        let (k_lane, k_bar, k1, k32, k3) = (m.i32(WAVE_LANE_INDEX as u32), m.i32(BARRIER as u32), m.i32(1), m.i32(32), m.i32(3));
+        let lane = m.call(entry, V::Func(f_lane), vec![k_lane]);
+        let mine = m.element(entry, lds, lane);
+        m.store(entry, mine, lane);
+        m.call(entry, V::Func(f_barrier), vec![k_bar, k3]);
+        let other = m.bin(entry, Bin::Xor, lane, k1);
+        let theirs = m.element(entry, lds, other);
+        let _read = m.load(entry, theirs);
+        let low = m.cmp(entry, pred::IULT, lane, k32);
+        m.terminate(entry, Term::CondBr(low, then_b, join_b));
+        region(&mut m, then_b, lds, lane);
+        m.terminate(then_b, Term::Br(join_b));
+        m.terminate(join_b, Term::Ret);
+        m
+    }
+
+    #[test]
+    fn group_memory_pairs_only_when_shared_and_keeps_the_order() {
+        let mut refused = lds_program(|_, _, _, _| {});
+        assert_eq!(refused.pair_lanes(None), Err(MEMORY));
+
+        let mut m = lds_program(|_, _, _, _| {});
+        with_shared_lanes(|| m.pair_lanes(None)).expect("a one-wave group pairs with its group memory");
+        let entry = &m.blocks[0].body;
+        let kinds: Vec<&str> = entry
+            .iter()
+            .filter_map(|&i| match &m.insts[i as usize].op {
+                Op::Store(..) => Some("store"),
+                Op::Load(..) => Some("load"),
+                _ if m.dx_code(i) == Some(BARRIER) => Some("barrier"),
+                _ => None,
+            })
+            .collect();
+        // both lanes' stores, one barrier, both lanes' reads: the console's order
+        assert_eq!(kinds, ["store", "store", "barrier", "load", "load"]);
+        // and with a counter (a group of several console waves) it stays refused
+        let mut several = lds_program(|_, _, _, _| {});
+        let i32t = several.int(32);
+        let arr = several.array(1, i32t);
+        let counter = several.global("count", arr, 3);
+        assert_eq!(with_shared_lanes(|| several.pair_lanes(Some((counter, 0, 3)))), Err(MEMORY));
+    }
+
+    #[test]
+    fn group_memory_read_and_written_in_a_per_lane_branch_is_refused() {
+        let mut m = lds_program(|m, b, lds, lane| {
+            let at = m.element(b, lds, lane);
+            let v = m.load(b, at);
+            m.store(b, at, v);
+        });
+        assert_eq!(with_shared_lanes(|| m.pair_lanes(None)), Err(SHARED_IN_REGION));
+        // one write alone there is the console's
+        let mut one = lds_program(|m, b, lds, lane| {
+            let at = m.element(b, lds, lane);
+            m.store(b, at, lane);
+        });
+        with_shared_lanes(|| one.pair_lanes(None)).expect("one write in a per-lane branch pairs");
+        // a barrier there is not
+        let mut bar = lds_program(|m, b, _, _| {
+            let (i32t, void) = (m.int(32), m.void());
+            let f = m.dx_func("barrier", Attr::NoDuplicate, void, &[i32t]);
+            let (k, mode) = (m.i32(BARRIER as u32), m.i32(3));
+            m.call(b, V::Func(f), vec![k, mode]);
+        });
+        assert_eq!(with_shared_lanes(|| bar.pair_lanes(None)), Err(BARRIER_IN_REGION));
+    }
+    // NVIDIA-ONLY END
 }

@@ -166,6 +166,7 @@ pub const NVIDIA_SWITCHES: &[&str] = &[
     "HLE_LANE_FIXES",
     "HLE_LEGACY_FOLD",
     "HLE_MESH_GROUP",
+    "HLE_PAIRED_MASKS",
     "HLE_ROUNDED_POINTS",
     "HLE_SHORT_FORMS",
     "HLE_USER_ZERO",
