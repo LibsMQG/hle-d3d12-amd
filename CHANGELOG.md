@@ -3,6 +3,16 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-17 Launcher: presets for this PC, a Settings tab, the game's save slots
+
+- Launcher, Home: four presets (best for this PC, performance, balanced, quality) worked out from the PC's parts (the card's family and ray tracing, the processor and its caches, the RAM, the screen, the disks), each setting with a lock. After a game of two minutes or more the launcher proposes what to change; one click applies it, Undo puts it back. A preset picked can be undone too.
+- Launcher, Graphics: Display, Frame rate, Picture, Quality and Upscaling; Show advanced hides the advanced rows left at their default; the game's own picture settings moved here from the Lab; a row for one card maker shows only with that maker's card.
+- Launcher, Settings, a new tab at the foot of the list: language (Same as Windows follows Windows), text size, the window's size and place, the backup before each start, Windows notifications, updates (or only on Check), logs to keep (asks first, with how many files go), folders, desktop and Start menu shortcuts, and uninstall (moved from Update).
+- Launcher, Saves: the game's slots as its Load menu has them. Move to... moves a save to another slot, or swaps two. A save from this folder's history (its saves and its backups', by day) or from another folder loads into a slot. Every change backs up the whole folder first; Undo the last change puts it back. Nothing changes while the game is open. The other saves can be folded away.
+- Launcher, System, Memory: a page file size of your own on a disk you pick, with a coloured scale under the slider (too small, thin, fine, more than needed) and the room on that disk; the disks are small pills, however many there are.
+- Launcher: the Version tab is now Update; Home says this PC in one line; a game left open by an earlier window shows on Home; the missing engine is asked about, never built by itself; reduced motion is respected. The Lab's paired shadow masks switch shows for NVIDIA cards only.
+- Engine: no change.
+
 ## 2026-12-17 NVIDIA: shadow masks without group barriers
 
 - Engine, NVIDIA cards only: the sun, ray-traced and hair shadow mask programs now run each console wave in one wave of the card, with no group barrier between two waves (194 in the hair program before). They cost most with hair close to the camera. Lab, "Turn a fix off": HLE_PAIRED_MASKS=0. The first menu translates the shaders again, once.
