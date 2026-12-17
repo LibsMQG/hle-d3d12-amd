@@ -229,10 +229,8 @@ static ZOOM: AtomicU32 = AtomicU32::new(100);
 
 fn zoom_of(view: &str) -> u32 {
     let v = view.lines().filter_map(|l| l.trim().strip_prefix("text=")).next_back().unwrap_or("");
-    match v.trim().parse::<u32>() {
-        Ok(z @ (100 | 115 | 130)) => z,
-        _ => 100,
-    }
+    let z = v.trim().parse::<u32>().unwrap_or(100);
+    if matches!(z, 100 | 115 | 130) { z } else { 100 }
 }
 
 /// A size of the page's at the text size, in real pixels for `dpi`.
@@ -697,7 +695,7 @@ fn send(json: String) {
 /// This window, when it is there.
 fn this_window() -> Option<HWND> {
     let h = WINDOW.load(Ordering::Acquire);
-    (h != 0).then(|| HWND(h as *mut _))
+    (h != 0).then_some(HWND(h as *mut _))
 }
 
 fn post(msg: u32) {
@@ -1866,10 +1864,8 @@ fn auto_backups(value: &str) -> Option<usize> {
     if value.eq_ignore_ascii_case("off") {
         return None;
     }
-    Some(match value.parse::<usize>() {
-        Ok(n @ (3 | 5 | 10 | 20)) => n,
-        _ => 5,
-    })
+    let n = value.parse::<usize>().unwrap_or(5);
+    Some(if matches!(n, 3 | 5 | 10 | 20) { n } else { 5 })
 }
 
 /// The backup before a start (AutoBackup, on unless "off"): the saves of the folder the start will
