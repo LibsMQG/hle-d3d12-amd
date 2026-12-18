@@ -159,8 +159,11 @@ pub const SWITCHES: &[&str] = &[
 /// The switches only an NVIDIA host's translations read: part of their key there
 /// (`hle-gpu` `shader_cache`), and of no other host's.
 pub const NVIDIA_SWITCHES: &[&str] = &[
+    "HLE_BARRIER_FENCES",
     "HLE_BFE_NATIVE",
+    "HLE_CONSTANT_BLOCKS",
     "HLE_DIRECT_CONSTANTS",
+    "HLE_DIV_FOLD",
     "HLE_F16_RNE",
     "HLE_F16_SHORT",
     "HLE_LANE_FIXES",

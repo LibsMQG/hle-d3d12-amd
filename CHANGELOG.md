@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-18 NVIDIA: shorter shaders (division, barriers, constants)
+
+- Engine, NVIDIA cards only (no change at all on AMD and Intel cards: their shaders are the same, byte for byte, and are not translated again): three changes that make the game's shaders shorter on the graphics card, each with its switch in the launcher's Lab ("Turn a fix off").
+- One division: the console's exact division, eight instructions, becomes the card's own division where the eight are proven to be just that (results can differ in the last digits, within what D3D allows).
+- Group barriers flush the card's memory writes only where it can matter: not before the first write, nor after the last memory access.
+- A shader's constants read at a computed place are read four at a time, as its other buffers already are.
+- 1,209 of the game's 25,694 shaders change on NVIDIA; the validator passes the same ones as before. The first menu translates every shader again, once, on an NVIDIA card (about 10 minutes with 6 cores). Community work in part. Tried in the engine's tests, not played yet on an NVIDIA card.
+
 ## 2026-12-17 Frame generation on busy NVIDIA cards: the game's picture waits for the generated one
 
 - Engine, NVIDIA cards only, with frame generation on: where the graphics card is busy all the time (an RTX 3060 at about 20 frames a second), the game's own picture was sent at half a step from the game's frame, before the generated picture was even made, and the card showed the two one right after the other: uneven steps, and the generated picture flashing in motion, with outlines around thin moving things such as hair. The frame pacer now waits for the generated picture up to its limit again and sends the game's own as late as it can go, as it did before the even steps. The even steps stay in the launcher's Lab ("Try something new").

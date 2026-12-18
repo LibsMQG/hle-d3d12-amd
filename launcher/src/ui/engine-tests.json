@@ -509,6 +509,48 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_DIV_FOLD",
+  "values": [
+    "0"
+  ],
+  "labels": [
+    "Off (as before)"
+  ],
+  "label": "NVIDIA: one division instead of eight steps",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. The console's exact division, eight instructions, becomes the card's own division where the eight are proven to be just that. Results can differ from the console's in the last digits (the card's division rounds within D3D's 2.5 ULP).",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_BARRIER_FENCES",
+  "values": [
+    "0"
+  ],
+  "labels": [
+    "Off (as before)"
+  ],
+  "label": "NVIDIA: group barriers without a needless memory fence",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. A barrier between the threads of a group flushes the card's memory writes only where it can matter: not where no write came before it, nor where no memory read or write follows it.",
+  "look": "wrong or flickering effects on an NVIDIA card; the frame rate.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
+  "key": "HLE_CONSTANT_BLOCKS",
+  "values": [
+    "0"
+  ],
+  "labels": [
+    "Off (as before)"
+  ],
+  "label": "NVIDIA: constants read four at a time",
+  "about": "NVIDIA cards only; no effect on AMD and Intel cards. A shader's read of several constants at a computed place takes one load for each four instead of one load each, as other buffer reads do already.",
+  "look": "the frame rate on an NVIDIA card; the picture should be the same.",
+  "cost": "The first menu translates every shader again, once, and the driver compiles them: about 10 minutes on a PC with 6 cores. Going back costs the same once more.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_PAIRED_MASKS",
   "values": ["0"],
   "labels": ["Off (as before)"],

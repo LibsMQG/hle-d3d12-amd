@@ -606,6 +606,10 @@ struct Fixed<'a> {
     left: Vec<crate::ir::Left>,
     half_outputs: HashMap<u8, (bool, Option<u8>)>,
     writes_uavs: bool,
+    // NVIDIA-ONLY BEGIN
+    /// The `s_barrier`s whose UAV fence can go ([`barriers_without_uav_fence`]).
+    barrier_no_uav: HashSet<Site>,
+    // NVIDIA-ONLY END
 }
 
 impl<'a> Fixed<'a> {
@@ -678,6 +682,9 @@ impl<'a> Fixed<'a> {
                 matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
                     && (i.name().contains("store") || i.name().contains("atomic"))
             }),
+            // NVIDIA-ONLY BEGIN
+            barrier_no_uav: if barrier_fences() { barriers_without_uav_fence(p) } else { HashSet::new() },
+            // NVIDIA-ONLY END
         }
     }
 
@@ -859,6 +866,10 @@ struct Lower<'a> {
     tail: Vec<Option<usize>>,
     /// The program writes UAVs: barriers fence them too.
     writes_uavs: bool,
+    // NVIDIA-ONLY BEGIN
+    /// [`Fixed::barrier_no_uav`].
+    barrier_no_uav: &'a HashSet<Site>,
+    // NVIDIA-ONLY END
     /// src0 of the current instruction as DPP fetched it.
     src0: Option<V>,
     /// Compute code that reads other lanes: thread ids follow the host
@@ -2900,6 +2911,12 @@ thread_local! {
     pub(super) static TEST_F16_RNE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Whether [`paired_masks`], whatever the host.
     pub(super) static TEST_PAIRED_MASKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`constant_blocks`], whatever the host.
+    pub(super) static TEST_CONSTANT_BLOCKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`barrier_fences`], whatever the host.
+    pub(super) static TEST_BARRIER_FENCES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether [`div_fold`], whatever the host.
+    pub(super) static TEST_DIV_FOLD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// [`host_nvidia`], for the forms only that host takes.
@@ -3099,6 +3116,103 @@ pub(super) fn paired_masks() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     nvidia_forms() && unless_zero(&ON, "HLE_PAIRED_MASKS")
+}
+
+/// Whether the console's IEEE division (`v_div_scale_f32` twice, `v_rcp_f32`, up to two
+/// refinement steps, `v_mul_f32`, `v_fma_f32`, `v_div_fmas_f32`, `v_div_fixup_f32`), proved
+/// to be that sequence and nothing else (`Lower::div_chain`), is written as one host division:
+/// the clean-up then drops the rest of the chain. The host's division is within D3D's 2.5 ULP,
+/// not the console's correctly rounded one. On an NVIDIA host, unless `HLE_DIV_FOLD=0`.
+/// Community work.
+pub(super) fn div_fold() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_DIV_FOLD.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_DIV_FOLD")
+}
+
+/// Whether a scalar load of several dwords of a table's constants at a computed offset reads
+/// up to four dwords a load ([`Lower::constants_dwords`]) rather than one, as raw views do
+/// ([`scalar_blocks_enabled`]). On an NVIDIA host, unless `HLE_CONSTANT_BLOCKS=0`.
+/// Community work.
+pub(super) fn constant_blocks() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CONSTANT_BLOCKS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && scalar_blocks_enabled() && unless_zero(&ON, "HLE_CONSTANT_BLOCKS")
+}
+
+/// Whether a group barrier fences UAVs only where it must ([`barriers_without_uav_fence`]).
+/// On an NVIDIA host, unless `HLE_BARRIER_FENCES=0`. Community work, in a cautious form.
+pub(super) fn barrier_fences() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_BARRIER_FENCES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvidia_forms() && unless_zero(&ON, "HLE_BARRIER_FENCES")
+}
+
+/// The `s_barrier`s of `p` whose UAV fence does nothing: no UAV store or atomic can run before
+/// one (in its block before it, or in a block from which it can be reached, itself through a
+/// loop), or no memory access at all can run after it (in its block after it, or in a block it
+/// reaches): no view load, store or atomic, no global access, no scalar memory read. Every view
+/// is taken to alias every other one (two descriptors may name the same memory), so this never
+/// drops a fence between a write and a read of anything; only barriers that order group memory
+/// alone lose it, as those before the first write and after the last access.
+fn barriers_without_uav_fence(p: &Program) -> HashSet<Site> {
+    let writes = |i: &Inst| {
+        matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
+            && (i.name().contains("store") || i.name().contains("atomic"))
+    };
+    let memory = |i: &Inst| {
+        matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. } | Fields::Smem { .. } | Fields::Flat { lds: false, .. })
+    };
+    let n = p.blocks.len();
+    let mut out = HashSet::new();
+    let barriers: Vec<Site> = p
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(b, blk)| blk.insts.iter().enumerate().filter(|(_, i)| i.name() == "s_barrier").map(move |(i, _)| (b, i)))
+        .collect();
+    if barriers.is_empty() {
+        return out;
+    }
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (v, blk) in p.blocks.iter().enumerate() {
+        for &u in &blk.preds {
+            if u < n {
+                succs[u].push(v);
+            }
+        }
+    }
+    // reach[u][v]: v is reached from u by one edge or more
+    let mut reach = vec![vec![false; n]; n];
+    for u in 0..n {
+        let mut stack: Vec<usize> = succs[u].clone();
+        while let Some(cur) = stack.pop() {
+            if !reach[u][cur] {
+                reach[u][cur] = true;
+                stack.extend(succs[cur].iter().copied());
+            }
+        }
+    }
+    let block_writes: Vec<bool> = p.blocks.iter().map(|blk| blk.insts.iter().any(writes)).collect();
+    let block_memory: Vec<bool> = p.blocks.iter().map(|blk| blk.insts.iter().any(memory)).collect();
+    for (bb, bi) in barriers {
+        let insts = &p.blocks[bb].insts;
+        let before = insts[..bi].iter().any(writes) || (0..n).any(|w| block_writes[w] && reach[w][bb]);
+        let after = insts[bi + 1..].iter().any(memory) || (0..n).any(|r| block_memory[r] && reach[bb][r]);
+        if !before || !after {
+            out.insert((bb, bi));
+        }
+    }
+    out
 }
 
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`, the switch on) or not.
@@ -4037,6 +4151,9 @@ impl<'a> Lower<'a> {
             rpo: vec![usize::MAX; p.blocks.len()],
             tail: vec![None; p.blocks.len()],
             writes_uavs: fixed.writes_uavs,
+            // NVIDIA-ONLY BEGIN
+            barrier_no_uav: &fixed.barrier_no_uav,
+            // NVIDIA-ONLY END
             src0: None,
             console_lanes,
             split_lds,
@@ -9262,7 +9379,10 @@ impl<'a> Lower<'a> {
                 // host, and NVIDIA's waits for every thread; the console's
                 // barrier is the wave's, and a wave that ended is not
                 // waited for.
-                let mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
+                // NVIDIA-ONLY BEGIN
+                let mode = if self.writes_uavs && !self.barrier_no_uav.contains(&(b, i)) { 1 | 2 | 8 } else { 1 | 8 };
+                // NVIDIA-ONLY WAS|                let mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
+                // NVIDIA-ONLY END
                 self.meets.push(b);
                 let mode = self.s.m.i32(mode);
                 let void = self.s.t.void;
@@ -10204,6 +10324,25 @@ impl<'a> Lower<'a> {
         // NVIDIA-ONLY WAS|        if let Some((h, at)) = self.table_constants(src)? {
         // NVIDIA-ONLY WAS|            self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
         // NVIDIA-ONLY END
+            // NVIDIA-ONLY BEGIN
+            if constant.is_none() && constant_blocks() {
+                // At a computed offset: one load of up to four dwords for each four.
+                let mut k = 0;
+                while k < count {
+                    let n = (count - k).min(4);
+                    let off = self.s.m.i32(4 * k);
+                    let a = self.s.m.bin(c, Bin::Add, addr, off);
+                    let r = self.constants_dwords(h, at, a, n);
+                    for j in 0..n {
+                        let x = self.s.m.extract(c, r, j);
+                        let x = self.as_int(x);
+                        self.write(inst, Reg::S(code + (k + j) as u8), x, None);
+                    }
+                    k += n;
+                }
+                return Ok(());
+            }
+            // NVIDIA-ONLY END
             let mut rows: HashMap<u32, V> = HashMap::new();
             for k in 0..count {
                 let x = match constant {
@@ -11482,6 +11621,21 @@ impl<'a> Lower<'a> {
         )
     }
 
+    // NVIDIA-ONLY BEGIN
+    /// `n` (1 to 4) dwords from the computed byte `a` (taken down to a dword's start) of the
+    /// constants at byte `at` of raw buffer `h`, in one load ([`Self::constants_dword`] each).
+    /// Each dword past the view reads 0, as the console's does.
+    fn constants_dwords(&mut self, h: V, at: V, a: V, n: u32) -> V {
+        let c = self.cur;
+        let whole = self.s.m.i32(!3);
+        let a = self.s.m.bin(c, Bin::And, a, whole);
+        let byte = self.s.m.bin(c, Bin::Add, at, a);
+        let iu = self.s.m.undef(self.s.t.i32);
+        let mask = self.s.m.i8((1u8 << n) - 1);
+        let align = self.s.m.i32(4);
+        self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, byte, iu, mask, align])
+    }
+    // NVIDIA-ONLY END
     /// The dword at the computed byte `a` (taken down to a dword's start,
     /// as a constant buffer's rows are read) of the constants at byte `at`
     /// of raw buffer `h` ([`Self::table_constants`]).
@@ -12550,6 +12704,13 @@ impl<'a> Lower<'a> {
                 float(self, r)
             }
             "v_div_fixup_f32" => {
+                // NVIDIA-ONLY BEGIN
+                if div_fold() && self.div_chain(inst) {
+                    let (den, num) = (f(self, 1)?, f(self, 2)?);
+                    let r = self.s.m.bin(c, Bin::SDiv, num, den);
+                    return float(self, r);
+                }
+                // NVIDIA-ONLY END
                 let (q, den, num) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
                 let (qi, di, ni) = (self.as_int(q), self.as_int(den), self.as_int(num));
                 let (ksign, kabs, kinf) = (
@@ -14118,6 +14279,194 @@ impl<'a> Lower<'a> {
         None
     }
 
+    // NVIDIA-ONLY END
+    // NVIDIA-ONLY BEGIN
+    /// Whether `fixup` (`v_div_fixup_f32(q1, den, num)`) ends the console's IEEE division of
+    /// `num` by `den` and nothing else: `v_div_scale_f32(num, den, num)`, `v_div_scale_f32(den,
+    /// den, num)` writing VCC, `v_rcp_f32` of the scaled `den` with zero to two Newton-Raphson
+    /// steps (`fma(-d, r, 1)`, then `fma(e, r, r)`), `q0 = v_mul_f32(num_s, rcp)`,
+    /// `rem = v_fma_f32(-den_s, q0, num_s)`, `q1 = v_div_fmas_f32(rem, rcp, q0, VCC)`, every one
+    /// without modifiers but the negations named. Moves are looked through. Community work.
+    fn div_chain(&self, fixup: &Inst) -> bool {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum FArg {
+            Val(Value, bool, bool),
+            Bits(u32),
+        }
+        let neg_arg = |a: FArg| match a {
+            FArg::Val(v, abs, neg) => FArg::Val(v, abs, !neg),
+            FArg::Bits(b) => FArg::Bits(b ^ 0x8000_0000),
+        };
+        let p = self.x.p;
+        let find_def = |val: Value| -> Option<&Inst> {
+            let &b = self.def_block.get(&val)?;
+            p.blocks[b].insts.iter().find(|inst| inst.writes.iter().any(|&(_, w)| w == val))
+        };
+        let vdst_val = |inst: &Inst| -> Option<Value> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            let Operand::Vector { reg, .. } = v.dst? else { return None };
+            inst.write(Reg::V(reg))
+        };
+        let plain_valu = |inst: &Inst| -> bool {
+            matches!(&inst.fields, Fields::Valu(v) if v.omod == 0 && !v.clamp && v.dpp.is_none() && v.sdwa.is_none())
+        };
+        let peel_mov = |mut val: Value| -> Value {
+            for _ in 0..4 {
+                let Some(def) = find_def(val) else { break };
+                if def.name() != "v_mov_b32" || !plain_valu(def) {
+                    break;
+                }
+                let Fields::Valu(v) = &def.fields else { break };
+                if v.abs != 0 || v.neg != 0 {
+                    break;
+                }
+                let next = match v.src.first().copied() {
+                    Some(Operand::Vector { reg, .. }) => def.read(Reg::V(reg)),
+                    Some(Operand::Scalar { code, .. }) => def.read(Reg::S(code)),
+                    _ => None,
+                };
+                match next {
+                    Some(n) => val = n,
+                    None => break,
+                }
+            }
+            val
+        };
+        let farg_of = |inst: &Inst, k: usize| -> Option<FArg> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            let op = *v.src.get(k)?;
+            let abs = (v.abs >> k) & 1 != 0;
+            let neg = (v.neg >> k) & 1 != 0;
+            let sign = |mut bits: u32| {
+                if abs {
+                    bits &= 0x7FFF_FFFF;
+                }
+                if neg {
+                    bits ^= 0x8000_0000;
+                }
+                bits
+            };
+            match op {
+                Operand::Vector { reg, .. } => Some(FArg::Val(peel_mov(inst.read(Reg::V(reg))?), abs, neg)),
+                Operand::Scalar { code, .. } => Some(FArg::Val(peel_mov(inst.read(Reg::S(code))?), abs, neg)),
+                Operand::Const(c) => {
+                    let bits = match c {
+                        128 => 0u32,
+                        240 => 0.5f32.to_bits(),
+                        241 => (-0.5f32).to_bits(),
+                        242 => 1.0f32.to_bits(),
+                        243 => (-1.0f32).to_bits(),
+                        244 => 2.0f32.to_bits(),
+                        245 => (-2.0f32).to_bits(),
+                        246 => 4.0f32.to_bits(),
+                        247 => (-4.0f32).to_bits(),
+                        248 => (1.0f32 / std::f32::consts::TAU).to_bits(),
+                        _ => return None,
+                    };
+                    Some(FArg::Bits(sign(bits)))
+                }
+                Operand::Literal(bits) => Some(FArg::Bits(sign(bits))),
+                _ => None,
+            }
+        };
+        let fma_args = |inst: &Inst| -> Option<(FArg, FArg, FArg)> {
+            if !plain_valu(inst) {
+                return None;
+            }
+            match inst.name() {
+                "v_fma_f32" => Some((farg_of(inst, 0)?, farg_of(inst, 1)?, farg_of(inst, 2)?)),
+                "v_fmac_f32" => {
+                    let Fields::Valu(v) = &inst.fields else { return None };
+                    // (the accumulator is the destination: no modifier may touch it)
+                    if v.abs >> 2 != 0 || v.neg >> 2 != 0 {
+                        return None;
+                    }
+                    let Operand::Vector { reg, .. } = v.dst? else { return None };
+                    let acc = peel_mov(inst.read(Reg::V(reg))?);
+                    Some((farg_of(inst, 0)?, farg_of(inst, 1)?, FArg::Val(acc, false, false)))
+                }
+                _ => None,
+            }
+        };
+        let pair_eq = |a: FArg, b: FArg, x: FArg, y: FArg| (a == x && b == y) || (a == y && b == x);
+
+        let Some(FArg::Val(q1_val, false, false)) = farg_of(fixup, 0) else { return false };
+        let (Some(den), Some(num)) = (farg_of(fixup, 1), farg_of(fixup, 2)) else { return false };
+        let Some(fmas) = find_def(q1_val) else { return false };
+        if fmas.name() != "v_div_fmas_f32" || !plain_valu(fmas) {
+            return false;
+        }
+        let (Some(FArg::Val(rem_val, false, false)), Some(FArg::Val(rcp_val, false, false)), Some(FArg::Val(q0_val, false, false))) =
+            (farg_of(fmas, 0), farg_of(fmas, 1), farg_of(fmas, 2))
+        else {
+            return false;
+        };
+        let Some(vcc_val) = fmas.read(Reg::S(crate::ir::VCC)) else { return false };
+        let Some(scale_den) = find_def(vcc_val) else { return false };
+        if scale_den.name() != "v_div_scale_f32"
+            || !plain_valu(scale_den)
+            || farg_of(scale_den, 0) != Some(den)
+            || farg_of(scale_den, 1) != Some(den)
+            || farg_of(scale_den, 2) != Some(num)
+        {
+            return false;
+        }
+        let Some(den_s) = vdst_val(scale_den).map(peel_mov) else { return false };
+        let Some(q0) = find_def(q0_val) else { return false };
+        if q0.name() != "v_mul_f32" || !plain_valu(q0) {
+            return false;
+        }
+        let (Some(m0), Some(m1)) = (farg_of(q0, 0), farg_of(q0, 1)) else { return false };
+        let rcp_arg = FArg::Val(rcp_val, false, false);
+        let num_s = match (m0, m1) {
+            (a, FArg::Val(v, false, false)) if a == rcp_arg => v,
+            (FArg::Val(v, false, false), b) if b == rcp_arg => v,
+            _ => return false,
+        };
+        let Some(scale_num) = find_def(num_s) else { return false };
+        if scale_num.name() != "v_div_scale_f32"
+            || !plain_valu(scale_num)
+            || farg_of(scale_num, 0) != Some(num)
+            || farg_of(scale_num, 1) != Some(den)
+            || farg_of(scale_num, 2) != Some(num)
+        {
+            return false;
+        }
+        let Some(rem) = find_def(rem_val) else { return false };
+        let Some((r0, r1, r2)) = fma_args(rem) else { return false };
+        let den_s_arg = FArg::Val(den_s, false, false);
+        let q0_arg = FArg::Val(q0_val, false, false);
+        if r2 != FArg::Val(num_s, false, false)
+            || !(pair_eq(r0, r1, neg_arg(den_s_arg), q0_arg) || pair_eq(r0, r1, den_s_arg, neg_arg(q0_arg)))
+        {
+            return false;
+        }
+        // `rcp_val`: `v_rcp_f32(den_s)` after zero to two refinement steps.
+        let mut cur = rcp_val;
+        for _ in 0..=2 {
+            let Some(def) = find_def(cur) else { return false };
+            if def.name() == "v_rcp_f32" && plain_valu(def) && farg_of(def, 0) == Some(den_s_arg) {
+                return true;
+            }
+            let Some((a, b, acc)) = fma_args(def) else { return false };
+            let FArg::Val(prev, false, false) = acc else { return false };
+            let prev_arg = FArg::Val(prev, false, false);
+            let err_val = match (a, b) {
+                (x, FArg::Val(v, false, false)) if x == prev_arg => v,
+                (FArg::Val(v, false, false), y) if y == prev_arg => v,
+                _ => return false,
+            };
+            let Some(err) = find_def(err_val) else { return false };
+            let Some((e0, e1, e2)) = fma_args(err) else { return false };
+            if e2 != FArg::Bits(1.0f32.to_bits())
+                || !(pair_eq(e0, e1, neg_arg(den_s_arg), prev_arg) || pair_eq(e0, e1, den_s_arg, neg_arg(prev_arg)))
+            {
+                return false;
+            }
+            cur = prev;
+        }
+        false
+    }
     // NVIDIA-ONLY END
     fn integer(&mut self, inst: &Inst, name: &'static str) -> Result<V, Why> {
         let c = self.cur;
