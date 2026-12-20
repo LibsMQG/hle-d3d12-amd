@@ -1510,7 +1510,7 @@ mod swallow_tests {
         assert_eq!(post_close_step(&mut sw, 0, 0, &[], t0 + Duration::from_millis(80)), (false, false));
         assert!(sw.is_none());
         // Subsequent polls with no swallow stay unblocked.
-        assert_eq!(post_close_step(&mut sw, 0, 0, &[b'W'], t0 + Duration::from_millis(100)), (false, false));
+        assert_eq!(post_close_step(&mut sw, 0, 0, b"W", t0 + Duration::from_millis(100)), (false, false));
 
         // Stuck key hitting SWALLOW_MAX: unblocks title, clears swallow, signals expiry.
         let mut stuck = Some(Swallow::start(TOGGLE, 0, &[0x79], t0));
@@ -1530,7 +1530,7 @@ mod swallow_tests {
         // Once closing inputs are released, unrelated movement keys, other
         // buttons, or analog stick drift (which does not set pad_buttons)
         // must not keep input blocked (#1254).
-        assert!(!sw.active(0, 0, &[b'W'], t1));
+        assert!(!sw.active(0, 0, b"W", t1));
         assert!(!sw.active(0, 0x4, &[], t1));
         assert!(!sw.active(0, 0, &[], t1));
     }

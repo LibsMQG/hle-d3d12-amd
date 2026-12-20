@@ -286,6 +286,20 @@ fn source_bounds(fills: &[(usize, usize, usize)]) -> Option<(usize, usize)> {
     (max_end > min_src).then(|| (min_src, max_end - min_src))
 }
 
+/// `HLE_FILLCLOSE_BATCH`: whether a list's fills at its close are checked
+/// once over the span of their sources (default); `0` (or `off`/`false`/`no`)
+/// checks each fill on its own (`copy_mapped`), as before (read once).
+#[cfg(not(feature = "diagnostics"))]
+fn batch_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("HLE_FILLCLOSE_BATCH")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "list closes: fills of table constant views checked once per list (HLE_FILLCLOSE_BATCH)");
+        on
+    })
+}
+
 #[cfg(test)]
 mod source_bounds_tests {
     use super::source_bounds;
@@ -303,18 +317,4 @@ mod source_bounds_tests {
         // A source at the top of memory does not wrap.
         assert_eq!(source_bounds(&[(1, usize::MAX - 4, 16)]), Some((usize::MAX - 4, 4)));
     }
-}
-
-/// `HLE_FILLCLOSE_BATCH`: whether a list's fills at its close are checked
-/// once over the span of their sources (default); `0` (or `off`/`false`/`no`)
-/// checks each fill on its own (`copy_mapped`), as before (read once).
-#[cfg(not(feature = "diagnostics"))]
-fn batch_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = !std::env::var("HLE_FILLCLOSE_BATCH")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
-        tracing::info!(on, "list closes: fills of table constant views checked once per list (HLE_FILLCLOSE_BATCH)");
-        on
-    })
 }

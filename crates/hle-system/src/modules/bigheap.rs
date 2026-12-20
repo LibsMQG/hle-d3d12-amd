@@ -133,7 +133,7 @@ fn listed() -> Vec<usize> {
 pub(super) fn take(size: usize, limits: &mut MEM_EXTENDED_PARAMETER) -> Option<usize> {
     static ASKED: OnceLock<Asked> = OnceLock::new();
     static OFFERED: OnceLock<Mutex<Vec<Section>>> = OnceLock::new();
-    if size == 0 || size % BIG != 0 {
+    if size == 0 || !size.is_multiple_of(BIG) {
         return None;
     }
     if !ASKED.get_or_init(|| asked(std::env::var("HLE_BIG_HEAPS").ok().as_deref())).wants(size) {
@@ -372,7 +372,7 @@ mod tests {
                 for k in 0..busy {
                     let stop = &stop;
                     scope.spawn(move || {
-                        let (mut x, mut a) = (0x9E37_79B9_7F4A_7C15u64 ^ (k + 1) * 77, 0u64);
+                        let (mut x, mut a) = (0x9E37_79B9_7F4A_7C15u64 ^ ((k + 1) * 77), 0u64);
                         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                             for _ in 0..4096 {
                                 x ^= x << 13;

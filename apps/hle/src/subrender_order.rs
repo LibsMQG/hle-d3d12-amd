@@ -301,7 +301,7 @@ fn is_rcx_thunk(bytes: &[u8]) -> bool {
         && bytes[9..12] == [0x48, 0x8D, 0x89]
         && {
             let disp = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
-            disp != 0 && disp % 8 == 0
+            disp != 0 && disp.is_multiple_of(8)
         }
         && bytes[16] == 0xC3
 }
@@ -1174,7 +1174,7 @@ fn light_wait(pending: impl Fn(&(u64, bool, bool, bool, bool)) -> bool) -> u64 {
     let t0 = now_us();
     let my = TLS_LIGHT_EPOCH.with(Cell::get);
     let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-    while g.0 == my && pending(&*g) {
+    while g.0 == my && pending(&g) {
         g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
     }
     now_us().saturating_sub(t0)

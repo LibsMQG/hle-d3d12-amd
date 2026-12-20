@@ -934,9 +934,9 @@ mod tests {
         for knob in RUNTIME_ONLY {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
-        for input in hle_shader::SWITCHES.iter().copied() {
-            assert!(!PLAYER_ONLY.contains(&input), "{input} is listed as a player choice");
-            assert!(!DIAGNOSTIC_ONLY.contains(&input), "{input} is listed as diagnostic-only");
+        for input in hle_shader::SWITCHES {
+            assert!(!PLAYER_ONLY.contains(input), "{input} is listed as a player choice");
+            assert!(!DIAGNOSTIC_ONLY.contains(input), "{input} is listed as diagnostic-only");
         }
     }
 

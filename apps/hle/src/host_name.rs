@@ -129,6 +129,7 @@ mod imp {
 
     type LockFn = unsafe extern "system" fn(u32, *mut u32, *mut usize) -> i32;
     type UnlockFn = unsafe extern "system" fn(u32, usize) -> i32;
+    type RawProc = unsafe extern "system" fn() -> isize;
 
     /// The loader lock, held while the entry's names are swapped, so that no
     /// other thread's loader call reads a half-written pair.
@@ -154,7 +155,7 @@ mod imp {
             };
             // SAFETY: the two have the signatures above.
             let (lock, unlock): (LockFn, UnlockFn) =
-                unsafe { (std::mem::transmute(lock), std::mem::transmute(unlock)) };
+                unsafe { (std::mem::transmute::<RawProc, LockFn>(lock), std::mem::transmute::<RawProc, UnlockFn>(unlock)) };
             let mut cookie = 0usize;
             // SAFETY: flags 0 (wait, return status), no state out.
             let status = unsafe { lock(0, std::ptr::null_mut(), &mut cookie) };

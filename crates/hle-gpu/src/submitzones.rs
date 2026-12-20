@@ -453,6 +453,7 @@ pub(crate) fn submission() -> Opened {
 }
 
 impl Drop for Opened {
+    #[allow(clippy::drop_non_drop, reason = "with the profiler built in, these end its zones")]
     fn drop(&mut self) {
         if let Some(began) = self.began.take() {
             crate::cpulever::thread_us(crate::cpulever::TH_SUBMIT, began.elapsed().as_micros() as u64);
@@ -487,6 +488,7 @@ pub(crate) fn part(place: Place) {
 }
 
 /// The next stage of a submission (or the next part of a place).
+#[allow(clippy::drop_non_drop, reason = "with the profiler built in, this ends its zone")]
 pub(crate) fn to(place: Place) {
     if let Some(stage) = stage_of(place)
         && TIMED.get().is_some()

@@ -255,12 +255,11 @@ pub(super) fn idle_poll(target: usize, now: u64) {
         return;
     }
     let at = position().map(|p| (p.x, p.y));
-    if poll.still.step(at, now, secs) {
-        if let Some((x, y)) = at {
+    if poll.still.step(at, now, secs)
+        && let Some((x, y)) = at {
             // SAFETY: asynchronous value-only notification to the foreground input window.
             unsafe { wm::PostMessageW(hwnd, IDLE, x as usize, y as isize) };
         }
-    }
 }
 
 #[cfg(test)]

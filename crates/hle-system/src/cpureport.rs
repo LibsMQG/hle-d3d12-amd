@@ -88,6 +88,7 @@ struct Api {
     pid: unsafe extern "system" fn() -> u32,
 }
 
+#[allow(clippy::missing_transmute_annotations, reason = "each pointer takes the type of the field it fills")]
 fn api() -> Option<Api> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     // SAFETY: both modules are always loaded; each name is a NUL-ended

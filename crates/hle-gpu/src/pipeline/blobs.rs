@@ -1210,34 +1210,6 @@ fn drained(queued: impl Fn() -> u64, drain: Duration) -> u64 {
     }
 }
 
-#[cfg(test)]
-mod drain_tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
-
-    use super::drained;
-
-    #[test]
-    fn an_empty_queue_returns_at_once() {
-        let began = Instant::now();
-        assert_eq!(drained(|| 0, Duration::from_secs(10)), 0);
-        assert!(began.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn a_queue_that_empties_is_waited_for() {
-        let left = AtomicU64::new(3);
-        assert_eq!(drained(|| left.fetch_sub(1, Ordering::SeqCst).saturating_sub(1), Duration::from_secs(10)), 0);
-    }
-
-    #[test]
-    fn a_queue_still_full_at_the_deadline_gives_what_is_left() {
-        let began = Instant::now();
-        assert_eq!(drained(|| 7, Duration::from_millis(30)), 7);
-        assert!(began.elapsed() >= Duration::from_millis(30));
-    }
-}
-
 /// The counts' line, said `at` a save of the list, the end, or the
 /// diagnostics report.
 fn say(at: &str) {
@@ -1310,6 +1282,34 @@ pub(crate) fn writer_line() {
         new_bytes as f64 / 1e6,
         if queue == 0 { "; queue empty" } else { "" },
     );
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::drained;
+
+    #[test]
+    fn an_empty_queue_returns_at_once() {
+        let began = Instant::now();
+        assert_eq!(drained(|| 0, Duration::from_secs(10)), 0);
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_queue_that_empties_is_waited_for() {
+        let left = AtomicU64::new(3);
+        assert_eq!(drained(|| left.fetch_sub(1, Ordering::SeqCst).saturating_sub(1), Duration::from_secs(10)), 0);
+    }
+
+    #[test]
+    fn a_queue_still_full_at_the_deadline_gives_what_is_left() {
+        let began = Instant::now();
+        assert_eq!(drained(|| 7, Duration::from_millis(30)), 7);
+        assert!(began.elapsed() >= Duration::from_millis(30));
+    }
 }
 
 /// The diagnostics report's line (`copystat`).

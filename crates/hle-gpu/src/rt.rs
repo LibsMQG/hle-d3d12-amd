@@ -771,7 +771,6 @@ static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 fn count(hash: &str, what: usize) {
     if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(hle_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
-        return;
     }
     #[cfg(feature = "diagnostics")]
     if what < 3 {

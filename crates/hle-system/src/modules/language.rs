@@ -93,6 +93,7 @@ pub fn note(tag: &str) {
 
 /// `GetUserDefaultLocaleName`: the language the title's own text and subtitles are chosen by,
 /// with Windows' own signature and answer, but `HLE_GAME_LANGUAGE` can name it.
+#[allow(clippy::not_unsafe_ptr_arg_deref, reason = "Windows' function the title calls; its buffer is checked")]
 pub extern "system" fn GetUserDefaultLocaleName(buffer: *mut u16, size: i32) -> i32 {
     let tag = answer();
     let units: Vec<u16> = tag.encode_utf16().chain(std::iter::once(0)).collect();

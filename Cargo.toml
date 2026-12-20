@@ -60,6 +60,14 @@ manual_clamp = "allow"
 implicit_saturating_sub = "allow"
 min_max = "allow"
 undocumented_unsafe_blocks = "allow"
+# The translator's own files (`hle_shader::sources()`, and `hle-gpu`'s
+# `shader_cache.rs`) are hashed into every card's shader cache key: a style
+# edit there makes every program translate again. Two clones of Copy values in
+# `emit/mod.rs` and the long argument lists of `emit/lower.rs` and
+# `shader_cache.rs` stay as they are. Elsewhere the engine's hooks and
+# recorders take the title's and D3D12's long argument lists as they come.
+too_many_arguments = "allow"
+clone_on_copy = "allow"
 
 [profile.dev.package."*"]
 # Dependencies (hashing, parsing) are hot paths when chewing through

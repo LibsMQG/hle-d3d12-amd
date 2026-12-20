@@ -616,11 +616,10 @@ fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, root: &Path, bin_dir: &Path) {
         if let Ok(rd) = fs::read_dir(&dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
-                if p.is_file() && is_log_text(&p) {
-                    if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                if p.is_file() && is_log_text(&p)
+                    && let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
                         add_text_file(entries, format!("{prefix}/{name}"), &p);
                     }
-                }
             }
         }
     }

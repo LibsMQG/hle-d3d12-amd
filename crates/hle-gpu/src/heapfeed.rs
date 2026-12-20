@@ -3124,7 +3124,7 @@ mod coalesce_tests {
     fn assemble_block_replays_snapshots_chronologically_and_bridges_gaps() {
         let heap_start = 0x2000_0000usize;
         // Simulated CPU title memory (mutated after snapshots to prove snapshot isolation).
-        let mut title_mem = vec![0xAAu8; 64];
+        let mut title_mem = [0xAAu8; 64];
         // cards_own covers [40, 48): must never be bridged or read.
         let cards_own = vec![(heap_start + 40, heap_start + 48)];
         let mut scratch = Vec::new();
@@ -3329,7 +3329,7 @@ mod coalesce_tests {
         }
 
         // Apply all blocks sequentially to a simulated GPU buffer and verify byte-for-byte result.
-        let mut gpu = vec![0u8; 160];
+        let mut gpu = [0u8; 160];
         let mut out = Vec::new();
         for b in &blocks {
             let group = &mut writes[b.first..b.first + b.count];

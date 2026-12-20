@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn the_cache_folder_is_a_plain_local_path() {
-        let ok = |raw: &str| normalize_dxcache_dir(raw).map(|(d, c)| (d, c)).ok();
+        let ok = |raw: &str| normalize_dxcache_dir(raw).ok();
         assert_eq!(ok(r"d:\Users\me\AppData\Local\hle\nv-dxcache"), Some((r"D:\Users\me\AppData\Local\hle\nv-dxcache".to_owned(), 'D')));
         assert_eq!(ok("D:/Games/cache/"), Some((r"D:\Games\cache".to_owned(), 'D')));
         assert_eq!(ok(r"\\?\E:\cache"), Some((r"E:\cache".to_owned(), 'E')));

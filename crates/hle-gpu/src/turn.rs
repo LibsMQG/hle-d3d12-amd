@@ -112,6 +112,7 @@ pub(crate) struct Tally {
 
 impl Tally {
     const fn new() -> Tally {
+        #[allow(clippy::declare_interior_mutable_const, reason = "each use is a new counter")]
         const ZERO: AtomicU64 = AtomicU64::new(0);
         Tally {
             made: ZERO,

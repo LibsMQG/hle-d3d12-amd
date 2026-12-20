@@ -2643,13 +2643,13 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, rate: Option<f64>) ->
     const LOADING: [u8; 3] = [79, 209, 197];
     let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
     let title = hle_core::i18n::text(key);
-    let part = if of == 0 { 100 } else { made * 100 / of };
+    let part = (made * 100).checked_div(of).unwrap_or(100);
     let mut count = format!("{part}%  {made}/{of}");
     if let Some(rate) = rate.filter(|r| *r >= 0.5) {
         count.push_str(&format!("  {rate:.0}/s  {}", time_left(of.saturating_sub(made), rate)));
     }
     let count_w = hle_core::i18n::display_width(&count) as u16;
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
+    let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f as u16);
     let colour = if loading_cache { LOADING } else { COMPILING };
     Panel {
         columns: COLUMNS,
@@ -2912,7 +2912,7 @@ mod wait_card {
         let digits = n.to_string();
         let mut out = String::with_capacity(digits.len() + digits.len() / 3);
         for (i, c) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
                 out.push(sep);
             }
             out.push(c);
@@ -4941,7 +4941,7 @@ mod tests {
         // A handful made in play while the title goes on is not shown; one the title stands
         // still for is, whatever their number (the user, 2026-12-09: whenever the game freezes
         // for them); once shown, until all are made; never at the hold or with the bar off.
-        assert!(SHOWN_FROM > 1 && SHOWN_FROM <= 27, "run 5's smallest rebuild was 27");
+        const { assert!(SHOWN_FROM > 1 && SHOWN_FROM <= 27, "run 5's smallest rebuild was 27") };
         assert!(!in_play_shown(true, false, 3, false));
         assert!(in_play_shown(true, false, 1, true));
         assert!(in_play_shown(true, false, SHOWN_FROM, false));

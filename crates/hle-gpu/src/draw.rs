@@ -347,7 +347,7 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
         let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
         let picks = guard.get_or_insert_with(Default::default);
         for &at in &host_pointers {
-            picks.entry(at).or_insert_with(Picks::default);
+            picks.entry(at).or_default();
         }
     }
     drop(heaps);
@@ -472,6 +472,7 @@ pub(crate) struct State {
     persistent: crate::host::FastMap<u32, Box<Built>>,
     /// Recycled [`Built`] allocations for [`State::persistent`], capped so
     /// idle lists do not retain per-table scratch buffers indefinitely.
+    #[allow(clippy::vec_box, reason = "its boxes move to and from `persistent` without copying a list")]
     built_pool: Vec<Box<Built>>,
     /// What stands in a list's place while [`State::stand`] has it: a list
     /// is taken out and put back by its pointer, at every bind of a table.
@@ -3267,10 +3268,10 @@ fn direct_memo_against_a_map() {
             direct.as_nanos() as f64 / n,
             100.0 * hits as f64 / n,
             if shared_n > 0 { 100.0 * shared_hits as f64 / shared_n as f64 } else { 0.0 },
-            memo.slots.capacity() * std::mem::size_of::<DirectSlot>() >> 10,
+            (memo.slots.capacity() * std::mem::size_of::<DirectSlot>()) >> 10,
             mapped.as_nanos() as f64 / n,
             100.0 * map_hits as f64 / n,
-            map.capacity() * (std::mem::size_of::<((u64, u32, u32), Option<u64>)>() + 1) >> 10,
+            (map.capacity() * (std::mem::size_of::<((u64, u32, u32), Option<u64>)>() + 1)) >> 10,
         );
     }
     let view = |k: u64| (0x1_0000 + 256 * k, 64, 48);

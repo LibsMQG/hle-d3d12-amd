@@ -182,7 +182,7 @@ pub(super) fn response_of(parts: &[Spectrum]) -> Result<Vec<f32>, f64> {
         let (early, late) = window.split_at(BLOCK_SIZE);
         // (Sample 0 of a window is never heard.)
         let before = |i: usize| if p == 0 { 0.0 } else { response[(p - 1) * BLOCK_SIZE + i] };
-        let sign = |i: usize| if i % 2 == 0 { 1.0 } else { -1.0 };
+        let sign = |i: usize| if i.is_multiple_of(2) { 1.0 } else { -1.0 };
         let swing = (1..BLOCK_SIZE).map(|i| sign(i) * f64::from(early[i] - before(i))).sum::<f64>() / (BLOCK_SIZE - 1) as f64;
         for i in 1..BLOCK_SIZE {
             let d = f64::from(early[i] - before(i)) - sign(i) * swing;
