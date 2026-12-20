@@ -26,6 +26,7 @@ pub mod placement;
 pub mod speech;
 pub mod storage;
 pub mod theme;
+pub mod fastevent;
 pub mod waits;
 pub mod xasync;
 pub mod xg;
@@ -51,6 +52,7 @@ pub(crate) fn all() -> Vec<HleModule> {
 /// own memory (`title_memory`, `HLE_TITLE_MEMORY=title`).
 pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
     let mut all = vec![
+        fastevent::module(),
         kernel::module(),
         language::module(),
         xgameruntime::module(),

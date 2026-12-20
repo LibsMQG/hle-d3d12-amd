@@ -1868,6 +1868,8 @@ static TAKEN_RINGS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 /// The functions that make rings whose members are buffer objects, as they
 /// were.
 static OBJECT_RINGS: [AtomicUsize; 1] = [const { AtomicUsize::new(0) }; 1];
+/// The functions whose buffers made without data start zeroed, as they were.
+static ZEROED: [AtomicUsize; 1] = [const { AtomicUsize::new(0) }; 1];
 /// The open-lock diagnostic's rings: where their globals are, and their
 /// offsets in the image (their names).
 #[cfg(feature = "diagnostics")]
@@ -2037,6 +2039,19 @@ extern "system" fn object_rings_made<const N: usize>(a: u64, b: u64, c: u64, d: 
     result
 }
 
+/// In place of function `N` of those whose buffers made without initial
+/// data start zeroed (no stack arguments; the four argument registers are
+/// passed as found).
+extern "system" fn zeroed_made<const N: usize>(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    // SAFETY: the function as it was; `rax` passed back.
+    let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(ZEROED[N].load(Ordering::Acquire)) };
+    hle_system::wcheap::zeroed_making(true);
+    let result = original(a, b, c, d);
+    hle_system::wcheap::zeroed_making(false);
+    result
+}
+
 /// In place of `gbuf_release_parts(parts)`: the buffer's memory is told
 /// released, then the function gives it back.
 extern "system" fn buffer_parts_released(parts: *const u8) -> u64 {
@@ -2122,6 +2137,20 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
             Err(e) => tracing::warn!(
                 "hook: a creation of object rings at title+{:#x} not placed: {e}; its rings' members are \
                  mirrored (write-combined heap)",
+                f.rva
+            ),
+        }
+    }
+    // The functions whose buffers made without data start zeroed: without a
+    // hook they hold what the heap's memory held, as before.
+    let hooks = [zeroed_made::<0> as *const () as usize];
+    for ((f, hook), original) in writes.zeroed.iter().zip(hooks).zip(&ZEROED) {
+        // SAFETY: as above.
+        match unsafe { hle_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            Ok(()) => tracing::debug!("hook: buffers made zeroed at title+{:#x} (write-combined heap)", f.rva),
+            Err(e) => tracing::warn!(
+                "hook: buffers made zeroed at title+{:#x} not placed: {e}; they hold what the heap held \
+                 (write-combined heap)",
                 f.rva
             ),
         }
@@ -2791,6 +2820,7 @@ extern "system" fn frame_begun(out: usize, publish: usize, r8: usize) -> u64 {
         unsafe { std::mem::transmute(FRAME_BEGIN.load(Ordering::Acquire)) };
     let id = original(out, publish, r8);
     hle_system::settings::frame_begun(id);
+    crate::jobtimes::frame();
     id
 }
 

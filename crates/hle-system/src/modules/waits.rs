@@ -147,14 +147,14 @@ fn wait_ex_with_spin(
 }
 
 /// The title's WaitForSingleObject, with the optional poll-before-block path.
-extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
+pub(super) extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
     wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
         host_wait_for_single_object(handle, timeout)
     })
 }
 
 /// The title's WaitForSingleObjectEx; alertable waits are never polled.
-extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
+pub(super) extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
     wait_ex_with_spin(
         timeout_ms,
         wait_spin_us(),

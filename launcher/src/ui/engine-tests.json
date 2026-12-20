@@ -111,12 +111,23 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_FAST_EVENT_US",
+  "values": ["50", "100"],
+  "labels": ["On (50 µs)", "On (100 µs)"],
+  "release": "Off",
+  "label": "Faster hand-over between the game's worker threads",
+  "about": "When one of the game's worker threads wakes another, the signal is handed over in memory while the other is still watching for it (up to 50 or 100 microseconds), instead of going through Windows. Works on any game build: no game addresses. Mostly where the processor limits the frame rate (crowds, dense city).",
+  "look": "frame rate and small stutters in crowds and the dense city; any hang or freeze (it would point at this test).",
+  "cost": "A watching thread keeps its processor busy for that moment.",
+  "group": "Try something new"
+},
+{
   "key": "HLE_SPLIT_SENDS",
   "values": ["1"],
   "labels": ["On"],
   "release": "Off",
   "label": "City frame rate: large submissions sent in two groups",
-  "about": "AMD and Intel cards (on NVIDIA cards this is already on). A large batch of the game's work goes to the graphics card in two groups: the card starts on the first while the second is prepared. Another player measured about 4 % more frames on an NVIDIA card; not measured on AMD yet.",
+  "about": "AMD and Intel cards (on NVIDIA cards this is already on). When the graphics card has little or nothing left to do, a large batch of the game's work goes to it in two groups: the card starts on the first while the second is prepared. Another player measured about 4 % more frames on an NVIDIA card; not measured on AMD yet.",
   "look": "frame rate and small stutters in the dense city; any object missing or wrong for a moment; the world loads (a hang there).",
   "cost": "",
   "group": "Try something new"
@@ -632,13 +643,46 @@
 },
 {
   "key": "HLE_LIST_PRIORITY",
-  "values": ["0"],
-  "labels": ["Off (as before)"],
+  "values": ["0", "above"],
+  "labels": ["Off (as before)", "Between (below the game's working threads)"],
   "label": "The threads that prepare the card's commands go first",
   "about": "The engine's threads that translate the game's drawing commands have the same priority as the game's own working threads. The frame waits for them, but they stood in line behind those.",
   "look": "the frame rate and small stutters while you drive through the city.",
   "cost": "",
   "group": "Turn a fix off"
+},
+{
+  "key": "HLE_LEVER_CYCLE",
+  "values": ["10"],
+  "labels": ["Every 10 seconds"],
+  "release": "Off",
+  "label": "Measurement: the watching of the faster hand-over in turns",
+  "about": "For one measured run, only with the faster hand-over between the game's worker threads on: every 10 seconds a waiting thread watches for the time set there, for 20 microseconds, or not at all, and the log says which frames had which. Nothing in the picture changes.",
+  "look": "nothing to judge by eye: an hour or more outdoors in the city centre.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_LIST_PRIORITY_CYCLE",
+  "values": ["10"],
+  "labels": ["Every 10 seconds"],
+  "release": "Off",
+  "label": "Measurement: the preparing threads change places in turns",
+  "about": "For one measured run: every 10 seconds the threads that prepare the card's commands go to another of three priorities, and the log says which frames had which. The two settings for those threads are not looked at meanwhile.",
+  "look": "nothing to judge by eye: stand still in a busy place for 10 to 12 minutes, without menus.",
+  "cost": "",
+  "group": "Try something new"
+},
+{
+  "key": "HLE_LIST_BOOST",
+  "values": ["1"],
+  "labels": ["On"],
+  "release": "Off",
+  "label": "A preparing thread the frame waits for goes first for that moment",
+  "about": "Only with the threads that prepare the card's commands set to Between. When the frame waits for one of them, that thread goes to the front, level with the game's working threads, until it ends that list; then it goes back.",
+  "look": "frame rate and small stutters in the heaviest scenes (crowds, dense city, many objects on screen).",
+  "cost": "",
+  "group": "Try something new"
 },
 {
   "key": "HLE_PIECES_IN_PLACE",

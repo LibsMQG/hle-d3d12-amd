@@ -118,6 +118,64 @@ thread_local! {
     /// Calls open on this thread of the functions that make the rings whose
     /// members are buffer objects.
     static OBJECT_RING_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Calls open on this thread of the functions whose buffers made
+    /// without data start zeroed ([`zeroed_making`]).
+    static ZEROED_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A function whose buffers made without initial data start zeroed
+/// (`rt_gpu_buffers_create`, the ray-tracing buffers and the ring of the
+/// per-geometry hit records) begins (`entering`) or ends on this thread.
+///
+/// The title makes that ring again at each reset of its graphics and
+/// writes a member only at its first lock, so for a while the frame's
+/// gather can read a member never written. The heap hands out memory other
+/// buffers gave back, with their bytes: a record whose word 0 has bit 11,
+/// 12 or 14..17 set commits no candidate, so no ray ends before the walk's
+/// cap, and every ray of the gather's 21,224 groups at the cap is more
+/// than the 2 s the system gives the card (three clean starts, three
+/// device removals in that dispatch; none in 31 starts from the caches,
+/// where the heap's memory was new and zero). A zero record is the title's
+/// own empty one (no program, mask 0): the ray ends on the faces it meets.
+pub fn zeroed_making(entering: bool) {
+    ZEROED_DEPTH.with(|d| d.set(if entering { d.get() + 1 } else { d.get().saturating_sub(1) }));
+}
+
+/// `HLE_RT_BUFFERS_ZERO`: `0` leaves the buffers of [`zeroed_making`]'s
+/// functions as the heap gives them; unset or any other value zeroes them.
+fn zeroed_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = zeroed_switch(std::env::var("HLE_RT_BUFFERS_ZERO").ok().as_deref());
+        tracing::info!(on, "ray-tracing buffers made without data start zeroed (HLE_RT_BUFFERS_ZERO=0 turns it off)");
+        on
+    })
+}
+
+fn zeroed_switch(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// Zeroes the memory of a buffer made without initial data inside one of
+/// [`zeroed_making`]'s functions, before any copy of it is filled.
+fn zero_if_asked(memory: usize, len: usize, initial_data: bool) {
+    if initial_data || memory == 0 || len == 0 || ZEROED_DEPTH.with(Cell::get) == 0 || !zeroed_on() {
+        return;
+    }
+    if !crate::regions::in_wc_heap(memory, len) {
+        return;
+    }
+    // SAFETY: the title's heap memory just allocated to this buffer, `len`
+    // bytes, that nothing has written or read yet (its creation has not
+    // returned to the title).
+    unsafe { std::ptr::write_bytes(memory as *mut u8, 0, len) };
+    static ZEROED: AtomicU64 = AtomicU64::new(0);
+    let n = ZEROED.fetch_add(1, Relaxed);
+    if n == 0 {
+        tracing::info!(memory = %format!("{memory:#x}"), len, "ray-tracing buffers: the first made without data is zeroed");
+    } else {
+        tracing::debug!(memory = %format!("{memory:#x}"), len, n = n + 1, "ray-tracing buffers: made without data, zeroed");
+    }
 }
 
 /// `gbuf_ring_fill` begins (`entering`) or ends on this thread: the buffers
@@ -846,6 +904,7 @@ pub fn unlocking(lock: Lock) {
 /// ends (a fresh allocation: a final range there was another buffer's,
 /// which [`released`] should have ended).
 pub fn created(resource: Resource, initial_data: bool) {
+    zero_if_asked(resource.memory, resource.len, initial_data);
     // A buffer object of `crate::bufobj`: no final range is made for it.
     let uploaded = object_created(&resource);
     let mine = stale_takes(&resource);
@@ -1571,6 +1630,30 @@ pub(crate) mod check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_zero_switch_is_on_unless_zero() {
+        assert!(zeroed_switch(None));
+        assert!(zeroed_switch(Some("1")));
+        assert!(zeroed_switch(Some("")));
+        assert!(!zeroed_switch(Some("0")));
+        assert!(!zeroed_switch(Some(" 0 ")));
+    }
+
+    #[test]
+    fn only_buffers_made_without_data_inside_the_function_are_zeroed() {
+        let mut bytes = vec![0xABu8; 64];
+        let memory = bytes.as_mut_ptr() as usize;
+        // Outside the function: left as the heap gave it.
+        zero_if_asked(memory, bytes.len(), false);
+        assert!(bytes.iter().all(|&b| b == 0xAB));
+        zeroed_making(true);
+        // With initial data: the title's own bytes, left.
+        zero_if_asked(memory, bytes.len(), true);
+        assert!(bytes.iter().all(|&b| b == 0xAB));
+        zeroed_making(false);
+        assert_eq!(ZEROED_DEPTH.with(Cell::get), 0);
+    }
 
     #[test]
     fn read_unlock_preserves_open_write_lock_and_finalization() {

@@ -245,6 +245,15 @@ pub struct WcHeapWrites {
     ///   current member's SRV, transition it to the SRV state, or release
     ///   it: no copy or unordered view reaches a member.
     pub object_rings: [Function; 1],
+    /// The functions whose buffers made without initial data start zeroed
+    /// (no arguments read from the stack): `rt_gpu_buffers_create`, which
+    /// makes the ray-tracing buffers and, through `gbuf_ring_fill`, the
+    /// two-member ring of the per-geometry hit records (116 bytes each) the
+    /// gather's candidate bodies read. It runs at start and again at each
+    /// reset of the title's graphics (released, then made anew), and a
+    /// member is written only at its first lock: until then it holds what
+    /// the heap's memory held (`hle_gpu::wcheap::zeroed_making`).
+    pub zeroed: [Function; 1],
     /// `gbuf_release(buf)`: what a buffer object's destructor calls while
     /// its memory or resource is set; passes `gbuf_release_parts` the
     /// memory only when the buffer allocated it (mem_flags bit 2), so a
@@ -1413,6 +1422,7 @@ pub struct Hooks {
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
     pub population: Option<Population>,
+    pub job_times: Option<JobTimes>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1756,6 +1766,19 @@ const HOOKS: &[Hooks] = &[Hooks {
                 rva: 0xCB_BFE0,
                 // Two pushes and the frame's allocation.
                 entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x58],
+                rip_relative: &[],
+            },
+        ],
+        zeroed: [
+            // `rt_gpu_buffers_create`; reached from `rt_init` and from the
+            // graphics reset's callback (release, then this).
+            Function {
+                rva: 0xBF_B0B0,
+                // Eight pushes and the frame's allocation.
+                entry: &[
+                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xA8, 0x00,
+                    0x00, 0x00,
+                ],
                 rip_relative: &[],
             },
         ],
@@ -2192,6 +2215,19 @@ const HOOKS: &[Hooks] = &[Hooks {
         vehicles: Function { rva: 0x513_F300, entry: &[0xC5, 0xFA, 0x10, 0x05, 0x0C, 0x8A, 0x36, 0x05], rip_relative: &[4] },
         vehicles_parked: Function { rva: 0x4F5_66A0, entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05], rip_relative: &[4] },
     }),
+    job_times: Some(JobTimes {
+        // push r15, r14, r13 (each of the five: whole pushes, no relative operand, no branch target inside).
+        execute: Function { rva: 0x6_3CD0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        chain_return: 0x6_3CD0 + 0x269,
+        // push r15, r14, r12.
+        released: Function { rva: 0x4E5_3C30, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
+        // push r15, r14, r13 (a relative call to the stack probe at +11h: never moved).
+        dispatch: Function { rva: 0x5_60B0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        // push r15, r14, rsi.
+        script_slot: Function { rva: 0x29E_D500, entry: &[0x41, 0x57, 0x41, 0x56, 0x56], rip_relative: &[] },
+        // push rsi, rdi, rbx; sub rsp, 20h.
+        queue_pop: Function { rva: 0x4D9_D9F0, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+    }),
 }];
 
 /// The title's first-person view, which no control of its reaches
@@ -2243,6 +2279,31 @@ pub struct Population {
     pub vehicles_parked: Function,
 }
 
+/// The title's job system, timed for the log only (`apps/hle` `jobtimes.rs`,
+/// `HLE_JOB_TIMES`): where each task begins and ends, so the waits behind the
+/// graph's order arcs and barriers can be measured. Places from the reading
+/// L28 (mappa-funzioni/agenti-115/agganci-strozzature-L28.txt).
+#[derive(Debug, Clone, Copy)]
+pub struct JobTimes {
+    /// `jobs_task_execute(task, ...)`: runs `task` and then, in a loop in the
+    /// same call, each task the graph hands back to the thread.
+    pub execute: Function,
+    /// Offset of the return address of `execute`'s call to `dispatch` that
+    /// hands back the next task of the chain (the call at +264).
+    pub chain_return: usize,
+    /// `jobs_task_release_successors(task, ...)`: every finished task goes
+    /// through it once (run, skipped, finished later, barrier).
+    pub released: Function,
+    /// `jobs_dispatch_ready(list, next, ...)`: after it, `*next` is the task
+    /// the calling thread runs next (0 for none).
+    pub dispatch: Function,
+    /// The body of one deferred script slot: one call per slot run a frame.
+    pub script_slot: Function,
+    /// `jobs_group_queue_pop(queue, ...)`: a worker's take from its queue, 0
+    /// when there is nothing.
+    pub queue_pop: Function,
+}
+
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.
 pub fn hooks(blake3_hex: &str) -> Option<&'static Hooks> {
     HOOKS.iter().find(|h| h.blake3.eq_ignore_ascii_case(blake3_hex))
@@ -2271,6 +2332,20 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
+    }
+
+    #[test]
+    fn job_times_prologues_meet_detour_invariants() {
+        let j = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.job_times)
+            .expect("1.0.2.1 job times entry");
+        for f in [j.execute, j.released, j.dispatch, j.script_slot, j.queue_pop] {
+            assert!((5..=19).contains(&f.entry.len()), "prologue length {}", f.entry.len());
+            assert!(f.rip_relative.is_empty());
+        }
+        assert_eq!(j.chain_return, 0x6_3F39);
+        // The stack probe's relative call at +11h stays in place.
+        assert!(j.dispatch.entry.len() <= 0x11);
     }
 
     #[test]

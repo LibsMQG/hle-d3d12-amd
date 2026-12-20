@@ -362,6 +362,8 @@ pub(crate) struct Recording {
     /// Chunks handed over, and translated.
     handed: AtomicU64,
     translated: AtomicU64,
+    /// The thread of ours running it now (`HLE_LIST_BOOST`; null: none).
+    runner: std::sync::atomic::AtomicPtr<crate::turns::Runner>,
 }
 
 #[derive(Default)]
@@ -387,6 +389,7 @@ impl Recording {
             abandoned: AtomicBool::new(false),
             handed: AtomicU64::new(0),
             translated: AtomicU64::new(0),
+            runner: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
         }
     }
 
@@ -420,6 +423,8 @@ impl Recording {
         let mut since: Option<std::time::Instant> = None;
         // Of the wait, what this thread translated itself (with the detail).
         let mut own_us = 0u64;
+        // `HLE_LIST_BOOST`: the thread running it raised once a wait.
+        let mut boost_tried = false;
         // The wait's time, for the CPU lever's line (`crate::cpulever`).
         let counted = |since: Option<std::time::Instant>, own_us: u64| {
             if let Some(since) = since {
@@ -448,6 +453,19 @@ impl Recording {
                 }
                 continue;
             }
+            if !boost_tried {
+                boost_tried = true;
+                if crate::turns::list_boost() {
+                    let runner = self.runner.load(Acquire);
+                    // SAFETY: runners are never freed.
+                    let which = match unsafe { runner.as_ref() } {
+                        None => 1,
+                        Some(r) if r.raise() => 0,
+                        Some(_) => 2,
+                    };
+                    crate::cpulever::LIST_BOOSTS[which].fetch_add(1, Relaxed);
+                }
+            }
             let inner = held(&self.inner);
             let finished = if whole { self.done() } else { self.translated.load(Acquire) >= target };
             if finished {
@@ -461,7 +479,18 @@ impl Recording {
     }
 
     fn run_guarded(self: &Arc<Self>) {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run())).is_err() {
+        // A thread of ours says it runs it (`HLE_LIST_BOOST`), and is put
+        // back at its level after, panic or not.
+        let me = RUNNER.get();
+        if let Some(me) = me {
+            self.runner.store(std::ptr::from_ref(me).cast_mut(), Release);
+        }
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run())).is_err();
+        if let Some(me) = me {
+            self.runner.store(std::ptr::null_mut(), Release);
+            me.lower_if_raised();
+        }
+        if failed {
             crate::host::fail(format_args!("a thread that translates lists panicked"));
         }
     }
@@ -542,6 +571,8 @@ fn back_list(kind: u32) -> This {
 thread_local! {
     /// This thread is one of ours that translates.
     static TRANSLATOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread of ours, as a waiting submission raises it (`HLE_LIST_BOOST`).
+    static RUNNER: std::cell::Cell<Option<&'static crate::turns::Runner>> = const { std::cell::Cell::new(None) };
 }
 
 fn threads() -> usize {
@@ -560,6 +591,9 @@ fn start() {
         let worker = move || {
             crate::turns::translator(i == 0);
             TRANSLATOR.set(true);
+            if crate::turns::boost_possible() {
+                RUNNER.set(crate::turns::Runner::of_this_thread());
+            }
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {
                 let recording = {

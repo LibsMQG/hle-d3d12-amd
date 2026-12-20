@@ -34,6 +34,9 @@ pub static FEED_WAITS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// had not finished), their microseconds, recordings the title's thread
 /// translated itself (no thread of ours had taken them).
 pub static LIST_WAITS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// `HLE_LIST_BOOST`: waits that raised the thread of ours running the list,
+/// that found none running it (finished, or not taken yet), that found it raised already.
+pub static LIST_BOOSTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// Audio: jobs on our threads now, the most at once since the last line,
 /// jobs handed over, handovers that found the queue full.
 pub static AUDIO: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -365,6 +368,16 @@ pub(crate) fn line(frames: f64) {
     } else {
         "off"
     };
+    if detail() && crate::turns::boost_possible() {
+        let [raised, none, already] = take(&LIST_BOOSTS);
+        tracing::info!(
+            "cpu detail (HLE_CPU_REPORT=1) per frame, HLE_LIST_BOOST: {:.2} translators raised to HIGHEST by a waiting \
+             submission, {:.2} waits with no thread of ours on the list (done or not taken yet), {:.2} with it raised already",
+            n(raised),
+            n(none),
+            n(already)
+        );
+    }
     if detail() {
         let h = take(&HEAP_US);
         let lk = take(&LOCKS);

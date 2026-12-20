@@ -36,6 +36,9 @@ mod heaps;
 mod sparse;
 // Every time between presents, for benchmarks (`HLE_FRAMETIMES`).
 mod frametimes;
+// The levels of the translating threads in turns within one run (`HLE_LIST_PRIORITY_CYCLE`).
+mod prioritycycle;
+pub use prioritycycle::{fast_event_us, fast_event_window_us};
 // The card as DXGI describes it, for the generic preset.
 pub mod cardscan;
 // The switch for leaving out empty host lists, from the menu too.

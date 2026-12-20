@@ -4828,11 +4828,15 @@ impl State {
                 crate::nullviews::root_made(stage.shader.stage, &stage.shader.hash);
             }
         }
-        // What its shaders store may be what a copy on the card was made of ([`DirectMemo`]).
-        if p.stages.iter().any(|s| {
-            let t = s.translated();
-            t.stores || t.stores_by_address
-        }) {
+        // What its shaders store may be what a copy on the card was made of ([`DirectMemo`]):
+        // asked only where table constants are read directly (NVIDIA cards), not at every draw
+        // of a card that keeps no such copy.
+        if hle_shader::emit::direct_constants()
+            && p.stages.iter().any(|s| {
+                let t = s.translated();
+                t.stores || t.stores_by_address
+            })
+        {
             list.writes_on_card();
         }
         #[cfg(feature = "diagnostics")]

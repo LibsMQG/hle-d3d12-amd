@@ -2550,6 +2550,15 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// ends that queue's idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
+/// Of [`CARD_CLOCK_US`], the idle time since the start, never taken.
+static CARD_IDLE_TOTAL_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The card's idle microseconds since the start, by its clock; `None` while
+/// the clock's threads do not watch both queues ([`CARD_CLOCK_WATCHED`]).
+pub(crate) fn card_idle_total_us() -> Option<u64> {
+    CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed)).then(|| CARD_IDLE_TOTAL_US.load(Ordering::Relaxed))
+}
+
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
 /// since when it works now ([`now_us`] plus one; 0: it does not).
@@ -10214,7 +10223,9 @@ impl Host {
         }
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
-                CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+                let idle = since.elapsed().as_micros() as u64;
+                CARD_CLOCK_US[0].fetch_add(idle, Ordering::Relaxed);
+                CARD_IDLE_TOTAL_US.fetch_add(idle, Ordering::Relaxed);
                 CARD_CLOCK_US[1].fetch_add(worked().saturating_sub(worked_then), Ordering::Relaxed);
             }
             clock_both(&mut state);
@@ -16325,6 +16336,7 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
             crate::frametimes::note((now - before).as_micros() as u64);
+            crate::prioritycycle::presented(now);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "hle_gpu::frame", token = crate::frame::current(), "present: counted");

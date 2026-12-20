@@ -3,6 +3,12 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-19 AMD cards: two leftovers of the NVIDIA work taken out of the way
+
+- Engine, AMD and Intel cards with the Lab's "City frame rate: large submissions sent in two groups" on: a large batch is now cut in two only while the card has nothing to do, or only the batch before it. Before, it was cut even with the card full, 3 to 4 times a frame, and each cut left the card idle for 0.1 to 0.2 ms.
+- Engine, AMD and Intel cards: a check at every draw that only the NVIDIA shaders' constants need is no longer made.
+- NVIDIA cards: nothing changes. No shader and no pipeline is made again. Tried in the engine's tests, not played yet.
+
 ## 2026-12-18 NVIDIA: shorter shaders (division, barriers, constants)
 
 - Engine, NVIDIA cards only (no change at all on AMD and Intel cards: their shaders are the same, byte for byte, and are not translated again): three changes that make the game's shaders shorter on the graphics card, each with its switch in the launcher's Lab ("Turn a fix off").

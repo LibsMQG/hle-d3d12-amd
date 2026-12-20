@@ -106,8 +106,9 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
 }
 
 /// `HLE_SPLIT_SENDS=1` (opt-in): large submissions go to the card in two
-/// groups (`crate::host` `sendprep`) on a card that is not NVIDIA's, where
-/// `HLE_NV_SPLIT_SENDS` says it. Said only when on.
+/// groups (`crate::host` `sendprep`) on a card that is not NVIDIA's, while that
+/// card has nothing to run but the submission before; on NVIDIA's `HLE_NV_SPLIT_SENDS` says it. Said only
+/// when on.
 pub(crate) fn opt_split_sends() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

@@ -4,6 +4,13 @@
 //! to the card as two groups, the first as soon as it is prepared, so that the
 //! card has work while the processor prepares the second.
 //!
+//! On a card that is not NVIDIA's only while that card has nothing to run but
+//! the submission before, at most ([`worth`]): with more ahead of it the first
+//! group starts no sooner, and the step from one submission to the next leaves
+//! the card idle for 0.1 to 0.2 ms (measured on an RX 7900 XTX, where every
+//! large submission was cut, 3 to 4 a frame, the card full or not, and only 0.2
+//! to 2 of a frame's found it with under a millisecond of work).
+//!
 //! Both groups are planned and sent under one hold of the submission lock: no
 //! other submission (what a queue held, the present's copy, the other host
 //! queue's) comes between them, and the line of flights planned against stays
@@ -22,7 +29,7 @@
 //! flights in the air is (`super::late_blocked` waits where it must): the rules
 //! above keep the cut from costing such a wait.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering, Ordering::Relaxed};
 
 use crate::object::This;
 
@@ -37,11 +44,26 @@ pub(crate) fn on() -> bool {
     crate::nvidia::on(crate::nvidia::Part::SplitSends) || crate::perf_flags::opt_split_sends()
 }
 
+/// Whether a submission is worth looking at for a cut: always where the part is
+/// NVIDIA's, else only where the card has `done` all that was signalled ahead
+/// (`ahead`) of the submission before: it is idle, or that submission is all it
+/// has and may end while this one is prepared.
+fn worth(nvidia: bool, done: u64, ahead: u64) -> bool {
+    nvidia || done >= ahead
+}
+
+/// Per host queue, its fence's latest value when the latest submission sent from
+/// here was begun (not kept where the part is NVIDIA's). A value a little old only
+/// changes whether a submission is cut.
+static AHEAD: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// The submissions looked at since the last report, those sent in two groups,
-/// and those heavy enough that had no place to cut.
+/// those heavy enough that had no place to cut, and those of more than one list
+/// sent whole unlooked at, the card being busy ([`worth`]).
 static LOOKED: AtomicU64 = AtomicU64::new(0);
 static SPLIT: AtomicU64 = AtomicU64::new(0);
 static NO_PLACE: AtomicU64 = AtomicU64::new(0);
+static CARD_BUSY: AtomicU64 = AtomicU64::new(0);
 
 /// What a step reads title memory for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -284,14 +306,30 @@ fn place(lists: &[This]) -> Option<usize> {
 /// host queue `queue` ahead ([`super::Host::execute_late`]), as two groups
 /// where they can be cut.
 pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) {
+    let nvidia = crate::nvidia::on(crate::nvidia::Part::SplitSends);
     if lists.len() < 2 {
+        if !nvidia {
+            AHEAD[queue].store(host.signalled[queue].load(Ordering::Acquire), Relaxed);
+        }
         let (taken, order) = crate::list::detach(lists);
         host.execute_late(taken, order, queue, [0; 2]);
         return;
     }
     host.sweep(true);
     let submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
-    let groups = match place(lists) {
+    let (done, ahead) = if nvidia {
+        (0, 0)
+    } else {
+        // SAFETY: a plain query.
+        (unsafe { host.fences[queue].GetCompletedValue() }, AHEAD[queue].swap(submitted[queue], Relaxed))
+    };
+    let at = if worth(nvidia, done, ahead) {
+        place(lists)
+    } else {
+        CARD_BUSY.fetch_add(1, Relaxed);
+        None
+    };
+    let groups = match at {
         Some(at) => [&lists[..at], &lists[at..]],
         None => [lists, &[]],
     };
@@ -310,19 +348,30 @@ pub(crate) fn report(frames: f64) {
     }
     let per = |n: &AtomicU64| n.swap(0, Relaxed) as f64 / frames;
     tracing::info!(
-        "large submissions, per frame: {:.2} looked at, {:.2} sent in two groups, {:.2} with no place to cut",
+        "large submissions, per frame: {:.2} looked at, {:.2} sent in two groups, {:.2} with no place to cut, {:.2} \
+         sent whole behind work the card still had",
         per(&LOOKED),
         per(&SPLIT),
-        per(&NO_PLACE)
+        per(&NO_PLACE),
+        per(&CARD_BUSY)
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Before, Read, Summary, can_cut, cut, pages};
+    use super::{Before, Read, Summary, can_cut, cut, pages, worth};
 
     fn lists(n: usize, weight: u64) -> Vec<Summary> {
         (0..n).map(|_| Summary { weight, ..Summary::default() }).collect()
+    }
+
+    #[test]
+    fn a_busy_card_that_is_not_nvidias_gets_its_submissions_whole() {
+        assert!(!worth(false, 6, 7), "the submission before has not begun");
+        assert!(worth(false, 7, 7), "the submission before is all it has");
+        assert!(worth(false, 9, 7), "idle");
+        assert!(worth(false, 0, 0), "nothing sent yet");
+        assert!(worth(true, 6, 7), "NVIDIA cards: as before");
     }
 
     #[test]
