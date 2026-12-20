@@ -10,6 +10,7 @@ updates has not got yet. Each version is a `## ` line (date and name) with `- ` 
 - Engine, AMD and Intel cards: a check at every draw that only the NVIDIA shaders' constants need is no longer made.
 - Launcher, Lab, "Try something new", all off: a faster hand-over between the game's worker threads (no defect in about 100 minutes of play, the gain not measured); the threads that prepare the card's commands at a level between, with a short boost when the frame waits for one; two measurement settings that change one of these in turns inside a run.
 - For test runs only, off: `HLE_JOB_TIMES=1` times the game's job system into a file beside the logs (about one core while on).
+- Code, nothing changes in play: the engine passes the strictest of its automatic checks again (131 old warnings, each fixed in a form that does the same or kept with its reason written beside it).
 - No shader and no pipeline is made again.
 
 ## 2026-12-18 NVIDIA: shorter shaders (division, barriers, constants)
