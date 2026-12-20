@@ -173,6 +173,7 @@ fn core_reaches_scoped_only_at_known_sites() {
                 || trimmed.contains("self.perm_constant(")
                 || trimmed.contains("self.perm_dynamic(")
                 || trimmed.contains(".pair_lanes(")
+                || trimmed.contains("shared_lanes")
                 || trimmed.contains("dx_code(")
                 || trimmed.contains("mod plan;")
                 || trimmed.contains("plan::")
@@ -182,7 +183,12 @@ fn core_reaches_scoped_only_at_known_sites() {
         }
     }
 
+    // `bitcode/pairs.rs`'s `with_shared_lanes` and `shared_lanes` (NVIDIA only, `HLE_PAIRED_MASKS`):
+    // the core turns them on only for a `by_hash::PAIRED_MASKS` program (`emit/mod.rs`), and
+    // `shared_lanes` is false outside that call; such a program's key holds the pairs digest
+    // (tag 18 in `by_hash`), so an edit there makes it again.
     let expected_refs: Vec<(String, String)> = vec![
+        ("emit/bitcode.rs", "pub(crate) use pairs::{shared_lanes, with_shared_lanes};"),
         ("emit/lower.rs", "alike: Option<super::alike::Alike>,"),
         ("emit/lower.rs", "own_bits: super::own_bits::OwnBits,"),
         ("emit/lower.rs", "ray_queries: HashMap<u32, rayquery::OpenQuery>,"),
@@ -199,6 +205,8 @@ fn core_reaches_scoped_only_at_known_sites() {
         ("emit/lower.rs", "self.indexed_read(c, m0, regs)"),
         ("emit/lower.rs", "Ok(x) => self.perm_constant(a, b, x),"),
         ("emit/lower.rs", "Err(sv) => self.perm_dynamic(a, b, sv),"),
+        ("emit/mod.rs", "let paired = bitcode::with_shared_lanes(|| lane_pairs(c, native, p));"),
+        ("emit/shader.rs", "(Some(64), Some(64), None) if super::bitcode::shared_lanes() => 64,"),
         ("emit/shader.rs", "self.m.pair_lanes(counter)?;"),
         ("emit/sites.rs", "mod plan;"),
         ("emit/sites.rs", "pub(crate) use plan::note;"),
@@ -276,7 +284,7 @@ fn core_reaches_scoped_only_at_known_sites() {
     );
     assert_eq!(
         extract_exports("emit/bitcode/pairs.rs"),
-        vec!["fn dx_code", "fn pair_lanes"]
+        vec!["fn with_shared_lanes<R>", "fn shared_lanes", "fn dx_code", "fn pair_lanes"]
     );
     assert_eq!(
         extract_exports("emit/intersect.rs"),
