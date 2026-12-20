@@ -3,11 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
-## 2026-12-19 AMD cards: two leftovers of the NVIDIA work taken out of the way
+## 2026-12-20 The graphics card's hang at the first world load, and two leftovers of the NVIDIA work out of AMD's way
 
-- Engine, AMD and Intel cards with the Lab's "City frame rate: large submissions sent in two groups" on: a large batch is now cut in two only while the card has nothing to do, or only the batch before it. Before, it was cut even with the card full, 3 to 4 times a frame, and each cut left the card idle for 0.1 to 0.2 ms.
+- Engine, every card: the buffers the game's ray tracing makes without data now start zeroed. Before, after the shaders were made anew (emptied caches, or an update that translates them again), the card could hang at the first world load and Windows reset it ("device removed"). One full run with the caches emptied: no hang, on reload either. `HLE_RT_BUFFERS_ZERO=0` in More turns it off.
+- Engine, AMD and Intel cards with the Lab's "City frame rate: large submissions sent in two groups" on: a large batch is now cut in two only while the card has nothing to do, or only the batch before it. Before, it was cut even with the card full, 3 to 4 times a frame, and each cut left the card idle for 0.1 to 0.2 ms. In one run: with the card at 95 % or more, 0.45 cuts a frame instead of 3 to 4.
 - Engine, AMD and Intel cards: a check at every draw that only the NVIDIA shaders' constants need is no longer made.
-- NVIDIA cards: nothing changes. No shader and no pipeline is made again. Tried in the engine's tests, not played yet.
+- Launcher, Lab, "Try something new", all off: a faster hand-over between the game's worker threads (no defect in about 100 minutes of play, the gain not measured); the threads that prepare the card's commands at a level between, with a short boost when the frame waits for one; two measurement settings that change one of these in turns inside a run.
+- For test runs only, off: `HLE_JOB_TIMES=1` times the game's job system into a file beside the logs (about one core while on).
+- No shader and no pipeline is made again.
 
 ## 2026-12-18 NVIDIA: shorter shaders (division, barriers, constants)
 

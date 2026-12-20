@@ -2,9 +2,9 @@
 //! by default; nothing the title does changes): when each task begins and
 //! ends, when each worker finds its queue empty, and how many deferred
 //! script slots run a frame. Written in bursts of frames to a file beside
-//! the logs (`compiti-pid<pid>.bin`), read by `mappa-strato/strozzature.py`,
+//! the logs (`compiti-pid<pid>.bin`), read by an offline reader,
 //! which measures the waits behind the job graph's order arcs and barriers.
-//! The places come from the reading L28 (`hle_game::hooks::JobTimes`).
+//! The places are the title's job functions (`hle_game::hooks::JobTimes`).
 //!
 //! File: "HLEJOBS2", u64 counter frequency, u64 image base, then records `u32 kind, u32
 //! length, payload`, little endian:

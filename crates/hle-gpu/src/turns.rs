@@ -34,7 +34,7 @@ fn off_unless_on(value: Option<&str>) -> bool {
 /// recordings of three it waited for (a run's log, 2026-12-14).
 ///
 /// At HIGHEST they stand level with the title's job threads and take their
-/// turns: in a trace of 2026-12-18 (234639) the job threads stood ready
+/// turns: in one trace of a city scene the job threads stood ready
 /// 17.7 ms of each frame with them at HIGHEST and 3.3 ms with them at
 /// normal. `above` is between: below the job threads (+2), above the
 /// recording (0) and drawing (-1) threads. Whether a level makes frames

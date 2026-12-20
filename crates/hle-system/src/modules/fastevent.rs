@@ -3,9 +3,9 @@
 //! on one is still watching it, instead of through the kernel.
 //!
 //! The title's job workers sleep on such an event each (one waiter) and
-//! are woken by `SetEvent`; on this machine a wake through the kernel
-//! costs the woken worker 8-9 µs and the waker a system call
-//! (`STUDIO-ATTESA-BREVE-FATTA-BENE-2026-12-16.md`). Here a wait on a
+//! are woken by `SetEvent`; on a Ryzen 9 5900X a wake through the kernel
+//! costs the woken worker 8-9 µs and the waker a system call (a bench
+//! of ours). Here a wait on a
 //! known event first takes a signal already in the kernel (one poll with
 //! no timeout), then watches the event's word with `pause` for at most the
 //! window; a `SetEvent` that finds it watching marks it woken and returns
@@ -215,7 +215,7 @@ fn watched_wait(slot: &Slot, timeout_ms: u32, window_us: u32, mut wait: impl FnM
         }
         spin_loop();
         spins = spins.wrapping_add(1);
-        if spins % 16 == 0 && began.elapsed() >= window {
+        if spins.is_multiple_of(16) && began.elapsed() >= window {
             break;
         }
     }

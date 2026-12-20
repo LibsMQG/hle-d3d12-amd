@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 58] = [
+const RUNTIME_ONLY: [&str; 64] = [
     "HLE_BIG_CODE",
     // Which pages the title's heaps lie on (`hle_system` `bigheap`).
     "HLE_BIG_HEAPS",
@@ -129,6 +129,16 @@ const RUNTIME_ONLY: [&str; 58] = [
     "HLE_LIGHTING_3WAY_SYNC",
     "HLE_P11_SPLIT",
     "HLE_SUBRENDER_BOOST",
+    // The threads of ours a submission waits for, and their measured cycles (`turns`, `prioritycycle`).
+    "HLE_LIST_BOOST",
+    "HLE_LIST_PRIORITY_CYCLE",
+    "HLE_LEVER_CYCLE",
+    // How the title's events hand a signal over (`hle-system` `fastevent`).
+    "HLE_FAST_EVENT_US",
+    // The job system timed for the log (`apps/hle` `jobtimes`).
+    "HLE_JOB_TIMES",
+    // Ray-tracing buffers made without data start zeroed (`wcheap`): their memory, not a description.
+    "HLE_RT_BUFFERS_ZERO",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
 const DIAGNOSTIC_ONLY: [&str; 7] = [

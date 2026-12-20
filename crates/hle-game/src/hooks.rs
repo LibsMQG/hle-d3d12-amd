@@ -2281,8 +2281,7 @@ pub struct Population {
 
 /// The title's job system, timed for the log only (`apps/hle` `jobtimes.rs`,
 /// `HLE_JOB_TIMES`): where each task begins and ends, so the waits behind the
-/// graph's order arcs and barriers can be measured. Places from the reading
-/// L28 (mappa-funzioni/agenti-115/agganci-strozzature-L28.txt).
+/// graph's order arcs and barriers can be measured.
 #[derive(Debug, Clone, Copy)]
 pub struct JobTimes {
     /// `jobs_task_execute(task, ...)`: runs `task` and then, in a loop in the
