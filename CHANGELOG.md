@@ -3,6 +3,11 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-21 The horizon no longer waves
+
+- Engine, every card: the game's heat haze is left out. It bends the picture in the distance, as air over hot ground does, and far trees, houses and the whole horizon waved. It is the game's own effect, not a defect: the Lab has it back ("Turn a fix off", "Waving air in the distance", or `HLE_HEAT_HAZE=1`). Seen in play, drawn and left out in turns of five seconds; no measurable change in the frame rate.
+- No shader is translated again.
+
 ## 2026-12-20 The graphics card's hang at the first world load, and two leftovers of the NVIDIA work out of AMD's way
 
 - Engine, every card: the buffers the game's ray tracing makes without data now start zeroed. Before, after the shaders were made anew (emptied caches, or an update that translates them again), the card could hang at the first world load and Windows reset it ("device removed"). One full run with the caches emptied: no hang, on reload either. `HLE_RT_BUFFERS_ZERO=0` in More turns it off.

@@ -1417,6 +1417,10 @@ pub struct Hooks {
     pub video_planes: Option<VideoPlanes>,
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
+    /// `heat_haze_active_q(haze) -> byte`: whether any layer of a view's
+    /// heat haze is on. The post-processing asks it before the haze's
+    /// draws and before the scattering's form with the haze in it.
+    pub heat_haze: Option<Function>,
     pub speech: Option<Speech>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
@@ -2171,6 +2175,8 @@ const HOOKS: &[Hooks] = &[Hooks {
         ],
         range_at: 0xF50,
     }),
+    // push rsi; sub rsp, 20h.
+    heat_haze: Some(Function { rva: 0xAA_1290, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] }),
     speech: Some(Speech {
         // push r15, r14, r13 / push r15, r14, r12 / push r14, rsi, rdi, rbp, rbx.
         line_play: Function { rva: 0x1AA_9BB0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },

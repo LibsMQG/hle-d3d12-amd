@@ -2740,6 +2740,106 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
     }
 }
 
+static HEAT_HAZE: AtomicUsize = AtomicUsize::new(0);
+/// `HLE_HEAT_HAZE=alternate`: drawn and left out in turns, not left out.
+static HEAT_HAZE_ALTERNATES: AtomicBool = AtomicBool::new(false);
+/// How long one turn lasts with `alternate`; the log has a line at the start of each.
+const HEAT_HAZE_TURN_S: u64 = 5;
+
+/// Whether the haze is drawn in this turn of `alternate`: every second one, the first left out,
+/// and only if the title wants it.
+fn heat_haze_drawn(wanted: bool, turn: u64) -> bool {
+    wanted && turn % 2 == 1
+}
+
+/// In place of the title's question whether a view has heat haze: no, or with `alternate` the
+/// title's own answer every second turn, with a line in the log at each with the layers' values.
+extern "system" fn heat_haze_active(haze: *const u8) -> u8 {
+    if !HEAT_HAZE_ALTERNATES.load(Ordering::Relaxed) {
+        return 0;
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static SAID: AtomicU64 = AtomicU64::new(u64::MAX);
+    // SAFETY: the function as it was, with its own argument.
+    let original: extern "system" fn(*const u8) -> u8 = unsafe { std::mem::transmute(HEAT_HAZE.load(Ordering::Acquire)) };
+    let wanted = original(haze) != 0;
+    let turn = START.get_or_init(std::time::Instant::now).elapsed().as_secs() / HEAT_HAZE_TURN_S;
+    let drawn = heat_haze_drawn(wanted, turn);
+    if SAID.swap(turn, Ordering::Relaxed) != turn {
+        // SAFETY: the view's haze block, which the function above has just read; its passes read
+        // it up to +0x14C.
+        let floats = |at: usize| -> [f32; 10] { unsafe { haze.add(at).cast::<[f32; 10]>().read_unaligned() } };
+        // SAFETY: as above.
+        let last: [f32; 6] = unsafe { haze.add(0x128).cast::<[f32; 6]>().read_unaligned() };
+        tracing::info!(
+            "heat haze: the title {}, {}; layers {:?} {:?} {:?} {last:?}",
+            if wanted { "wants it" } else { "does not want it" },
+            if drawn { "drawn" } else { "left out" },
+            floats(0x44),
+            floats(0x90),
+            floats(0xDC),
+        );
+    }
+    u8::from(drawn)
+}
+
+/// What `HLE_HEAT_HAZE`'s value asks: `None` the title's own haze, else whether it takes turns.
+fn heat_haze_asked(value: Option<&std::ffi::OsStr>) -> Option<bool> {
+    match hle_core::switch::word_in("HLE_HEAT_HAZE", value, &["0", "off", "1", "on", "alternate"]) {
+        Some("1" | "on") => None,
+        Some("alternate") => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// Leaves the title's heat haze out: it bends the picture in the distance, and the horizon waves.
+/// `HLE_HEAT_HAZE=1` keeps the title's own (nothing is placed), `alternate` leaves it out and
+/// draws it in turns of five seconds, to see in one run what it does. Call before the title runs.
+pub fn heat_haze(blake3_hex: &str, base: usize) {
+    let Some(alternates) = heat_haze_asked(std::env::var_os("HLE_HEAT_HAZE").as_deref()) else {
+        tracing::info!("hook: HLE_HEAT_HAZE: the title's heat haze is drawn");
+        return;
+    };
+    let Some(f) = hle_game::hooks::hooks(blake3_hex).and_then(|h| h.heat_haze) else {
+        tracing::warn!("hook: none for this build (heat haze): it is drawn as the title has it");
+        return;
+    };
+    HEAT_HAZE_ALTERNATES.store(alternates, Ordering::Relaxed);
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code
+    // runs yet; the hook has the function's signature.
+    match unsafe {
+        hle_loader::detour(base + f.rva, f.entry, f.rip_relative, heat_haze_active as *const () as usize, &HEAT_HAZE)
+    } {
+        Ok(()) if alternates => {
+            tracing::info!("hook: HLE_HEAT_HAZE: the title's heat haze is left out and drawn in turns of {HEAT_HAZE_TURN_S} s");
+        }
+        Ok(()) => tracing::debug!("hook: the title's heat haze is left out (title+{:#x})", f.rva),
+        Err(e) => tracing::warn!("hook: heat haze at title+{:#x} not placed: {e}; it is drawn as the title has it", f.rva),
+    }
+}
+
+#[cfg(test)]
+mod heat_haze_tests {
+    use super::*;
+
+    /// Left out unless asked for, with a value nobody knows too; on is the title's own.
+    #[test]
+    fn the_haze_is_left_out_by_default() {
+        let asked = |value: &str| heat_haze_asked(Some(std::ffi::OsStr::new(value)));
+        assert_eq!(heat_haze_asked(None), Some(false));
+        assert_eq!(["", "0", "off", "maybe"].map(asked), [Some(false); 4]);
+        assert_eq!(["1", "on"].map(asked), [None; 2]);
+        assert_eq!(asked("alternate"), Some(true));
+    }
+
+    /// Every second turn drawn, the first not; never drawn where the title has none.
+    #[test]
+    fn the_haze_takes_turns() {
+        assert_eq!([0, 1, 2, 3].map(|turn| heat_haze_drawn(true, turn)), [false, true, false, true]);
+        assert!((0..4).all(|turn| !heat_haze_drawn(false, turn)));
+    }
+}
+
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
 /// settings (the settings file and the menu, `hle_system::settings`,

@@ -178,6 +178,18 @@
   "group": "Try something new"
 },
 {
+  "key": "HLE_HEAT_HAZE",
+  "values": ["1", "alternate"],
+  "labels": ["On (as the game draws it)", "On and off every 5 seconds"],
+  "release": "Off",
+  "label": "Waving air in the distance (heat haze)",
+  "about": "The game bends the picture in the distance, as air over hot ground does: the horizon waves. The release leaves that out. On draws it again as the game does. On and off every 5 seconds shows in one run what it does.",
+  "look": "stand still in front of the horizon: the far trees and houses wave when it is on.",
+  "cost": "No measurable change in the frame rate either way.",
+  "tried": "Drawn and left out in turns: the waving of the horizon came and went with it.",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_RETIRED_NULL",
   "values": ["0"],
   "labels": ["Off (as before)"],

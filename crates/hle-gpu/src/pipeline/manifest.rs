@@ -48,8 +48,10 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 64] = [
+const RUNTIME_ONLY: [&str; 65] = [
     "HLE_BIG_CODE",
+    // Whether the title's heat haze is drawn (`apps/hle` `hooks::heat_haze`).
+    "HLE_HEAT_HAZE",
     // Which pages the title's heaps lie on (`hle_system` `bigheap`).
     "HLE_BIG_HEAPS",
     // How the reverb is computed (`dsp::convolution`).
