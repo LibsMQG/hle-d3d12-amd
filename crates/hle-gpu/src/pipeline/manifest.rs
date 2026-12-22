@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, and these switches themselves.
-const RUNTIME_ONLY: [&str; 65] = [
+const RUNTIME_ONLY: [&str; 66] = [
     "HLE_BIG_CODE",
     // Whether the title's heat haze is drawn (`apps/hle` `hooks::heat_haze`).
     "HLE_HEAT_HAZE",
@@ -141,6 +141,8 @@ const RUNTIME_ONLY: [&str; 65] = [
     "HLE_JOB_TIMES",
     // Ray-tracing buffers made without data start zeroed (`wcheap`): their memory, not a description.
     "HLE_RT_BUFFERS_ZERO",
+    // What a top level with nothing in it holds (`rt`): a structure's contents, not a description.
+    "HLE_RT_NEVER_EMPTY",
 ];
 /// Nor, unless `HLE_WARM_DIAG_KEEP=0`, the stall and crash diagnostics.
 const DIAGNOSTIC_ONLY: [&str; 7] = [

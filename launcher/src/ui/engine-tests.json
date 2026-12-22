@@ -644,6 +644,16 @@
   "group": "Turn a fix off"
 },
 {
+  "key": "HLE_RT_NEVER_EMPTY",
+  "values": ["0"],
+  "labels": ["Off (as before)"],
+  "label": "Ray tracing: no structure is ever empty",
+  "about": "At the first world load the game can trace rays over a set of objects that is still empty, and there an AMD card could be lost (the game stopped with a graphics card error). Every set now also holds one object too small for any ray to hit. The picture is the same.",
+  "look": "the first world load after an update or a new graphics driver: the game must not stop.",
+  "cost": "",
+  "group": "Turn a fix off"
+},
+{
   "key": "HLE_STREAM_PRIORITY",
   "values": ["0"],
   "labels": ["Off (as before)"],

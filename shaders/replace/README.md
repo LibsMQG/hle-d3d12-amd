@@ -163,8 +163,8 @@ samplers from the console's sampler words. One the translation uses for comparis
 ## Ray tracing
 
 A host ray query traces `t<248+k> space1` (`k` 0 to 3), a root SRV the host binds at each dispatch to the host
-top level of one of the title's structure views (`crate::rt`; a view with no host structure gets an empty top
-level, a miss). The translation declares it only for a program listed in `crates/hle-shader/src/emit/sites.rs`
+top level of one of the title's structure views (`crate::rt`; a view with no host structure gets one of ours
+with nothing a ray can hit, a miss). The translation declares it only for a program listed in `crates/hle-shader/src/emit/sites.rs`
 (`TABLE`) whose substitution of the walk succeeded. For any other program
 the replacement declares it, in `<hash>.<stage>.views` beside its source (copied beside the container by
 the build): one line per structure view,
@@ -195,13 +195,22 @@ RayQuery<RAY_FLAG_NONE> q; q.TraceRayInline(scene, flags, mask, ray); ...
   the translation's.
 - A line `heap` says the replacement also traces structures it takes from the view heap by an index
   (`RaytracingAccelerationStructure s = ResourceDescriptorHeap[i]`). A title slot holding a structure view shows
-  the host top level at that view's address there, or the empty top level while there is none
+  the host top level at that view's address there, or the one nothing is hit in while there is none
   (`crates/hle-gpu/src/rt.rs`). Each bind of such a program keeps what those slots show for its list.
   Index only slots the title wrote with a structure view: any other slot holds another kind of view. An index
   read from memory can name any slot, so test it first with `shows_structure` (`trace_shadow_rays.hlsli`): the
   slot's dword in `t253` (`view_shifts`) is `SHIFT_STRUCTURE` (0x80) only while the slot shows a host structure.
   A slot holding another view, traced, sent AMD RDNA 2's walk to an address of no allocation (page fault or GPU
   hang at the world's first frames).
+- Ask for a committed hit's values (`CommittedInstanceIndex`, `CommittedInstanceContributionToHitGroupIndex`,
+  `CommittedGeometryIndex`, `CommittedPrimitiveIndex`, `CommittedTriangleFrontFace`,
+  `CommittedTriangleBarycentrics`, the transforms) only inside a `[branch]` on
+  `CommittedStatus() == COMMITTED_TRIANGLE_HIT`, with the miss's values set before it. A `select` or a `?:` on the hit
+  after them is not a test: the reads are made all the same. D3D12 leaves the values undefined on a miss, and
+  a driver may read them from the card's memory all the same: AMD's reads the structure's first instance, at address
+  0x40 when the structure is empty, and the card is lost (the layer also keeps every structure from being empty,
+  `HLE_RT_NEVER_EMPTY`: a second safety, not a reason to leave the test out). `CommittedStatus()` and `CommittedRayT()` need no test.
+  `python -I tools/ray-query-guards.py <folder of compiled programs>` lists the reads that have none.
 - A candidate loop (the loop over a query's `Proceed()` that runs the title's code for a non-opaque candidate)
   stops where the console's walk at that site stops: it counts its passes and tests the count against the cap
   the walk tests, with the walk's comparison (a dword the program loads from its constants, or a literal in

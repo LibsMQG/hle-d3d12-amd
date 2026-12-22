@@ -132,10 +132,9 @@ thread_local! {
 /// gather can read a member never written. The heap hands out memory other
 /// buffers gave back, with their bytes: a record whose word 0 has bit 11,
 /// 12 or 14..17 set commits no candidate, so no ray ends before the walk's
-/// cap, and every ray of the gather's 21,224 groups at the cap is more
-/// than the 2 s the system gives the card (three clean starts, three
-/// device removals in that dispatch; none in 31 starts from the caches,
-/// where the heap's memory was new and zero). A zero record is the title's
+/// cap. (That was taken for the card's loss in that dispatch at the first
+/// world load; a start with this on lost it there all the same, and
+/// `crate::rt`'s `never_empty` says why.) A zero record is the title's
 /// own empty one (no program, mask 0): the ray ends on the faces it meets.
 pub fn zeroed_making(entering: bool) {
     ZEROED_DEPTH.with(|d| d.set(if entering { d.get() + 1 } else { d.get().saturating_sub(1) }));

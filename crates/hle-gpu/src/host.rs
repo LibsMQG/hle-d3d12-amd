@@ -4401,6 +4401,14 @@ pub(crate) struct HostList {
     /// clamp uses instead when there is one: zeroed in the list before its
     /// first clamp, its notes copied to `budget` when the list closes.
     card_budget: OnceLock<Option<ID3D12Resource>>,
+    /// With device-removed data on ([`dred_on`]): words the CPU maps that
+    /// the notes of the list's guarded records go to
+    /// ([`HostList::dred_note_slot`]), and the slots this recording took.
+    dred_notes: OnceLock<Option<(ID3D12Resource, usize)>>,
+    dred_slot: AtomicU32,
+    /// With device-removed data on: what the ray queries of the dispatch about to be recorded
+    /// trace ([`HostList::note_rays`]), by program and register, for that dispatch's own marker.
+    rays: Mutex<Vec<(String, u32, String)>>,
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
@@ -5037,6 +5045,14 @@ pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| hle_core::switch::on("HLE_D3D12_DRED"))
 }
+
+/// A note slot of a list's guarded records ([`HostList::dred_note_slot`]):
+/// four words.
+const DRED_NOTE_BYTES: u64 = 16;
+/// The notes a recording takes at most.
+const DRED_NOTE_SLOTS: u32 = 256;
+/// The bytes of a list's notes.
+const DRED_NOTES_BYTES: u64 = DRED_NOTE_BYTES * DRED_NOTE_SLOTS as u64;
 
 /// Indirect mesh dispatches since the last frame line: the largest group
 /// count a record asked for, and the groups asked in all (from the lists'
@@ -9083,6 +9099,9 @@ impl Host {
                 pipelines: Mutex::default(),
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
+                dred_notes: OnceLock::new(),
+                dred_slot: AtomicU32::new(0),
+                rays: Mutex::default(),
                 indirect_args: Mutex::default(),
                 card_constants: Mutex::default(),
                 card_reads: Mutex::default(),
@@ -12987,11 +13006,20 @@ impl Host {
         };
         let mut text = String::new();
         let mut fault_va = None;
+        // What the runtime says the card did. A fault in the first page (a read through a null
+        // address) has the address 0, as no fault has: only this tells them apart.
+        // SAFETY: a plain question to the runtime's own object.
+        let state = dred
+            .cast::<ID3D12DeviceRemovedExtendedData2>()
+            .map_or(D3D12_DRED_DEVICE_STATE_UNKNOWN, |d| unsafe { d.GetDeviceState() });
+        if dred_on() {
+            text.push_str(&format!("; the card's state: {}", device_state_text(state)));
+        }
         // SAFETY: the outputs are the runtime's, valid while the device
         // lives; nodes are walked as linked, histories have their counts.
         unsafe {
             if let Ok(fault) = dred.GetPageFaultAllocationOutput1()
-                && fault.PageFaultVA != 0
+                && (fault.PageFaultVA != 0 || state == D3D12_DRED_DEVICE_STATE_PAGEFAULT)
             {
                 let raw = fault.PageFaultVA;
                 // What we name is matched against the address the GPU used:
@@ -13095,6 +13123,9 @@ impl Host {
                     });
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
+                        if let Some(r) = run {
+                            text.push_str(&r.dred_notes_text());
+                        }
                     } else if let Some(r) = run {
                         let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
@@ -13446,6 +13477,8 @@ impl HostList {
             (c.1, c.2) = (0, false);
         }
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.dred_slot.store(0, Ordering::Relaxed);
+        self.rays.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pix_depth.store(0, Ordering::Relaxed);
         {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -13875,10 +13908,31 @@ impl HostList {
         }
     }
 
+    /// With device-removed data on: `what` a ray query of the dispatch being bound traces, through the
+    /// structure at `register` (one number for all it picks from the view heap). Said by the dispatch's
+    /// own marker, the next one that names `program`; a dispatch that is bound and then dropped has
+    /// none, and the program's next bind says it anew. A structure with nothing in it is what a hang in
+    /// such a program needs (`crate::rt`, `never_empty`), and no other line says how many instances one
+    /// holds. It is what the structure holds as the list is recorded: a build on a list sent before this
+    /// one can have put another there by the time the card comes to it.
+    pub(crate) fn note_rays(&self, program: &str, register: u32, what: impl FnOnce() -> String) {
+        if dred_on() {
+            let what = what();
+            let mut rays = self.rays.lock().unwrap_or_else(|e| e.into_inner());
+            rays.retain(|(p, r, _)| p != program || *r != register);
+            rays.push((program.to_owned(), register, what));
+        }
+    }
+
     /// A marker command with `what` as its text, and the text kept in the
     /// order recorded: the runtime's history of a list has the marker
     /// commands and not their texts, so the k-th marker is the k-th note.
     fn marker(&self, what: String, range: Option<(u64, u64)>) {
+        let rays: Vec<String> = {
+            let mut rays = self.rays.lock().unwrap_or_else(|e| e.into_inner());
+            rays.extract_if(.., |(program, ..)| what.contains(program.as_str())).map(|(.., said)| said).collect()
+        };
+        let what = if rays.is_empty() { what } else { format!("{what} (rays over, as recorded: {})", rays.join(", ")) };
         let text: Vec<u16> = what.encode_utf16().chain([0]).collect();
         const UNICODE: u32 = 0;
         // SAFETY: an open list; the marker is copied when recorded.
@@ -14552,6 +14606,67 @@ impl HostList {
         }
         // SAFETY: a live buffer.
         Some(unsafe { card.unwrap_or(buffer).GetGPUVirtualAddress() })
+    }
+
+    /// With device-removed data on ([`dred_on`]): the host address of the
+    /// list's next note slot, [`DRED_NOTE_BYTES`] bytes of words the CPU
+    /// maps, and its number, for the note of a guarded record
+    /// (`crate::indirect`'s clamp in its note mode writes the first
+    /// record's groups and the records run there). The CPU zeroes the
+    /// words at the first note of a recording: no run of the list is on
+    /// the card then. `None` with it off, or past [`DRED_NOTE_SLOTS`] notes.
+    pub(crate) fn dred_note_slot(&self) -> Option<(u64, u32)> {
+        if !dred_on() {
+            return None;
+        }
+        let (buffer, data) = self
+            .dred_notes
+            .get_or_init(|| {
+                let (b, d) = host()?.shared_buffer(Pool::Bind, DRED_NOTES_BYTES)?;
+                name(&b, || "guarded record notes".to_owned());
+                Some((b, d as usize))
+            })
+            .as_ref()?;
+        if self.first(std::ptr::from_ref(&self.dred_notes) as usize) {
+            // SAFETY: the list's own mapped words, which no run of it
+            // touches while it is recorded.
+            unsafe { (*data as *mut u8).write_bytes(0, DRED_NOTES_BYTES as usize) };
+            self.dred_slot.store(0, Ordering::Relaxed);
+        }
+        let k = self.dred_slot.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: a live buffer.
+        let at = unsafe { buffer.GetGPUVirtualAddress() };
+        (k < DRED_NOTE_SLOTS).then(|| (at + u64::from(k) * DRED_NOTE_BYTES, k))
+    }
+
+    /// For a removal's report on a list the device stopped in: what its
+    /// guarded records asked for ([`HostList::dred_note_slot`]), in the order
+    /// of their notes; empty when it noted none.
+    fn dred_notes_text(&self) -> String {
+        let Some(Some((_, data))) = self.dred_notes.get() else {
+            return String::new();
+        };
+        let used = self.dred_slot.load(Ordering::Relaxed).min(DRED_NOTE_SLOTS) as usize;
+        if used == 0 {
+            return String::new();
+        }
+        let words = *data as *const u32;
+        let notes: Vec<String> = (0..used)
+            .map(|k| {
+                // SAFETY: the list's own mapped words, within its notes.
+                let w = |i: usize| unsafe { words.add(k * 4 + i).read_volatile() };
+                if w(3) & 0x8000_0000 == 0 {
+                    format!("{k}: not reached")
+                } else {
+                    format!("{k}: {} {} {}, {} run", w(0), w(1), w(2), w(3) & 0x7fff_ffff)
+                }
+            })
+            .collect();
+        format!(
+            "; the groups its guarded records asked for, by note (the first record's x y z, records run; \
+             the clamp runs at most 65535 a dimension and 1048576 a dispatch): {}",
+            notes.join("; ")
+        )
     }
 
     /// The budget's words in the card's own memory, if the list can zero
@@ -16375,20 +16490,26 @@ impl Meter {
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
         let [spent, full] = [0, 1].map(|i| BUDGET_SPENT[i].swap(0, Ordering::Relaxed));
-        tracing::debug!(
+        // With device-removed data on, in the log as the frame lines are: a
+        // hang's report then has the seconds before it (2026-12-17).
+        let line = format!(
             "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame \
              by records clamped for their own draw (alone or replayed); the most of a list's indirect budget one run spent {:.2}%, \
              {full} runs spent all of it (their later records ran empty)",
             spent as f64 * 100.0 / f64::from(1u32 << 27),
         );
-        {
-            let n = CLAMP_NOTES.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);
-            tracing::debug!(
-                "indirect records the clamp bounded per frame: for their own execution {:.1}, the counts of {:.2} of them \
-                 changed (bounds or budget)",
-                n[1],
-                n[0],
-            );
+        let n = CLAMP_NOTES.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);
+        let bounded = format!(
+            "indirect records the clamp bounded per frame: for their own execution {:.1}, the counts of {:.2} of them \
+             changed (bounds or budget)",
+            n[1], n[0],
+        );
+        if dred_on() {
+            tracing::info!("{line}");
+            tracing::info!("{bounded}");
+        } else {
+            tracing::debug!("{line}");
+            tracing::debug!("{bounded}");
         }
         {
             let m = |i: usize| crate::shadow::MAPPED[i].load(Ordering::Relaxed);
@@ -20212,13 +20333,30 @@ fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
     }
 }
 
+/// A removed device's state as the runtime tells it (D3D12's `D3D12_DRED_DEVICE_STATE`).
+fn device_state_text(state: D3D12_DRED_DEVICE_STATE) -> String {
+    match state {
+        D3D12_DRED_DEVICE_STATE_UNKNOWN => "not known".to_owned(),
+        D3D12_DRED_DEVICE_STATE_HUNG => "hung (it ran past the time Windows gives it)".to_owned(),
+        D3D12_DRED_DEVICE_STATE_FAULT => "a fault".to_owned(),
+        D3D12_DRED_DEVICE_STATE_PAGEFAULT => "a page fault (an address with nothing behind it)".to_owned(),
+        other => format!("{} (not one we know)", other.0),
+    }
+}
+
 /// The commands that may have been running where a list stopped at
 /// command `done`: those between the barriers around it (work between
 /// barriers overlaps on the GPU), by kind, and what the markers just
 /// before them say (`HostList::note_op`, `HostList::note_program`: with
-/// device-removed data on).
+/// device-removed data on). A barrier is either kind the lists record: a
+/// resource barrier (op 15) or an enhanced one (`Barrier`, op 45), which
+/// the clamp and the title's barriers use; counting only the first, a
+/// stop at a clamped ray-tracing dispatch on 2026-12-17 was told as
+/// commands 121..190 where 127..131 ran.
 fn in_flight(history: &[D3D12_AUTO_BREADCRUMB_OP], markers: &[(u32, String)], done: usize) -> String {
-    let barrier = |op: &D3D12_AUTO_BREADCRUMB_OP| *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER;
+    let barrier = |op: &D3D12_AUTO_BREADCRUMB_OP| {
+        *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER || *op == D3D12_AUTO_BREADCRUMB_OP_BARRIER
+    };
     let from = history[..done].iter().rposition(barrier).map_or(0, |b| b + 1);
     let to = history[done..]
         .iter()
@@ -21417,6 +21555,9 @@ pub(crate) mod pix_test_support {
             pipelines: Mutex::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
+            dred_notes: OnceLock::new(),
+            dred_slot: AtomicU32::new(0),
+            rays: Mutex::default(),
             indirect_args: Mutex::default(),
             card_constants: Mutex::default(),
             card_reads: Mutex::default(),
@@ -21540,6 +21681,26 @@ mod nvidia_driver_version_tests {
 #[cfg(test)]
 mod fault_address_tests {
     use super::*;
+
+    #[test]
+    fn the_commands_in_flight_end_at_either_kind_of_barrier() {
+        // The stop of 2026-12-17: an indirect dispatch at 128 between the
+        // clamp's barrier (op 45) at 126 and the next clamp's at 132.
+        let op = D3D12_AUTO_BREADCRUMB_OP;
+        let mut history = vec![op(6); 200];
+        history[120] = D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER;
+        history[126] = D3D12_AUTO_BREADCRUMB_OP_BARRIER;
+        history[128] = op(5);
+        history[132] = D3D12_AUTO_BREADCRUMB_OP_BARRIER;
+        history[190] = D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER;
+        let text = in_flight(&history, &[], 128);
+        assert!(text.starts_with(", commands 127..132 between its barriers:"), "{text}");
+        assert!(text.contains("command 128 (op 5)") && !text.contains("command 133"), "{text}");
+        // Resource barriers bound it as before.
+        history[126] = op(6);
+        history[132] = op(6);
+        assert!(in_flight(&history, &[], 128).starts_with(", commands 121..190 between"));
+    }
 
     #[test]
     fn a_fault_cut_to_48_bits_reads_as_the_sign_extended_address() {

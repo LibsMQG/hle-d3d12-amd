@@ -60,8 +60,8 @@
 //! the arena's block and the slabs.
 //!
 //! Translated programs that query a structure view (`hle_shader::emit::sites`) are bound
-//! the host top level of the view's address ([`structure`]), or an empty top level of ours
-//! when none was built there.
+//! the host top level of the view's address ([`structure`]), or one of ours with nothing a ray
+//! can hit when none was built there.
 //!
 //! The title's compacted-size asks are answered from the host structure's own post-build
 //! information (emitted into a layer buffer at the build, copied into the title's destination
@@ -166,6 +166,9 @@ struct Ready {
     /// and its cached GPU virtual address.
     empty: ID3D12Resource,
     empty_gpu: u64,
+    /// The bottom level of the instance of ours that ends every top level ([`never_empty`]), and its
+    /// cached address. `None` with the switch off.
+    filler: Option<(ID3D12Resource, u64)>,
     /// The sites' counters (`hle_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here, plus its cached GPU address.
     counts: ID3D12Resource,
@@ -261,7 +264,7 @@ fn make_ready() -> Option<Ready> {
         );
     }
     crate::host::name(&counts, || "host ray tracing counts".into());
-    let empty = make_empty(host, &device)?;
+    let (empty, filler) = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
     let counts_gpu = unsafe { counts.GetGPUVirtualAddress() };
@@ -271,6 +274,7 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         empty_gpu,
+        filler,
         counts,
         counts_gpu,
         #[cfg(feature = "diagnostics")]
@@ -558,16 +562,75 @@ const X_WITHOUT: usize = 8;
 const X_ARRAYS_MOVED: usize = 9;
 static POS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
-/// The empty top level, built on a list of ours and run now.
-fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
-    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-        ..Default::default()
-    };
+/// The top level that a view with no host structure is given, built on a list of ours and run
+/// now: no ray hits anything in it. With [`never_empty`] it holds the instance no ray can hit, and
+/// the bottom level that instance names comes with it (its address beside it); else, or where that
+/// cannot be made, it has no instances.
+#[allow(clippy::type_complexity)]
+fn make_empty(
+    host: &'static crate::host::Host,
+    device: &ID3D12Device5,
+) -> Option<(ID3D12Resource, Option<(ID3D12Resource, u64)>)> {
+    let list = host.new_list().ok()?;
+    let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
+    let ours = never_empty().then(|| {
+        let filler = make_filler(device, &list, &l4)?;
+        let lone = lone_instance(&list, filler.1)?;
+        Some((filler, lone))
+    });
+    let (filler, lone) = ours.flatten().unzip();
+    if never_empty() && filler.is_none() {
+        tracing::warn!("host ray tracing: the instance that keeps every top level from being empty could not be made");
+    }
+    let inputs = host_inputs(true, 0, u32::from(lone.is_some()), &[], lone.unwrap_or(0));
+    let (structure, _) = build_own(device, &list, &l4, &inputs)?;
+    crate::host::name(&structure, || "host ray tracing: the empty top level".into());
+    list.close();
+    host.execute(&[&list]);
+    Some((structure, filler))
+}
+
+/// The bottom level of the instance no ray can hit ([`unhittable`]): one triangle whose edges are
+/// [`SPECK`] metres. Seen from anywhere but the triangle itself its corners are the same point, so the
+/// intersection's determinant is 0, which is a miss; its corners do differ, so no builder takes it for
+/// a triangle of no area and leaves it out. Built on `list` (`l4`, the same list), with its address.
+fn make_filler(
+    device: &ID3D12Device5,
+    list: &HostList,
+    l4: &ID3D12GraphicsCommandList4,
+) -> Option<(ID3D12Resource, u64)> {
+    const TRIANGLE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [SPECK, 0.0, 0.0], [0.0, SPECK, 0.0]];
+    let (vertices, data) = list.scratch(size_of_val(&TRIANGLE) as u64)?;
+    // SAFETY: that many bytes of upload memory the list holds.
+    unsafe { std::ptr::copy_nonoverlapping(TRIANGLE.as_ptr().cast::<u8>(), data, size_of_val(&TRIANGLE)) };
+    let geometry = [D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                VertexCount: TRIANGLE.len() as u32,
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: vertices, StrideInBytes: 12 },
+                ..Default::default()
+            },
+        },
+    }];
+    let made = build_own(device, list, l4, &host_inputs(false, 0, 1, &geometry, 0))?;
+    crate::host::name(&made.0, || "host ray tracing: the triangle no ray can hit".into());
+    Some(made)
+}
+
+/// A structure of ours of `inputs`, recorded on `list` (`l4`, the same list) with its scratch held by
+/// the list and a barrier after it, and its address.
+fn build_own(
+    device: &ID3D12Device5,
+    list: &HostList,
+    l4: &ID3D12GraphicsCommandList4,
+    inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+) -> Option<(ID3D12Resource, u64)> {
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-    // SAFETY: plain inputs, no descriptions.
-    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
+    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
     let structure = buffer(
         info.ResultDataMaxSizeInBytes,
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
@@ -575,23 +638,59 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
     )?;
     let scratch =
         buffer(info.ScratchDataSizeInBytes.max(256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch")?;
-    crate::host::name(&structure, || "host ray tracing: the empty top level".into());
-    let list = host.new_list().ok()?;
-    let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
-    // SAFETY: an open list of ours and live buffers.
-    unsafe {
+    // SAFETY: an open list of ours, live buffers and descriptions that live through the call; what
+    // the inputs name lies in memory the list holds or in a structure built before on it.
+    let gpu = unsafe {
+        let gpu = structure.GetGPUVirtualAddress();
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-            DestAccelerationStructureData: structure.GetGPUVirtualAddress(),
-            Inputs: inputs,
+            DestAccelerationStructureData: gpu,
+            Inputs: *inputs,
             SourceAccelerationStructureData: 0,
             ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
         };
         l4.BuildRaytracingAccelerationStructure(&desc, None);
-    }
+        l4.ResourceBarrier(&[uav_barrier()]);
+        gpu
+    };
     list.keep(&scratch);
-    list.close();
-    host.execute(&[&list]);
-    Some(structure)
+    Some((structure, gpu))
+}
+
+/// The edges of the triangle no ray can hit, in metres ([`make_filler`]).
+const SPECK: f32 = 1e-15;
+/// Where the instance of that triangle stands from the place it is given ([`unhittable`]): a ray may start
+/// at the origin or where an object of the title's is, and none starts here.
+const BESIDE: [f32; 3] = [0.3187, 0.5783, -0.6947];
+/// Its mask: the bit the fewest of the title's rays ask for. The rays' masks use all eight, so no mask
+/// alone keeps every ray off it, and mask 0 will not do: AMD's builder leaves such an instance out.
+const UNHITTABLE_MASK: u32 = 2;
+
+/// The D3D12 description of the instance of the bottom level at `filler` that no ray can hit
+/// ([`make_filler`]), at [`BESIDE`] `place`: unscaled, no flags, ID 0.
+fn unhittable(filler: u64, place: [f32; 3]) -> [u32; 16] {
+    let mut d = [0; 16];
+    for k in 0..3 {
+        d[5 * k] = 1.0f32.to_bits();
+        d[4 * k + 3] = (place[k] + BESIDE[k]).to_bits();
+    }
+    d[12] = UNHITTABLE_MASK << 24;
+    (d[14], d[15]) = (filler as u32, (filler >> 32) as u32);
+    d
+}
+
+/// [`unhittable`] in `l`'s upload memory: the address a top level of that one instance is built from.
+fn lone_instance(l: &HostList, filler: u64) -> Option<u64> {
+    let d = unhittable(filler, [0.0; 3]);
+    let (gpu, data) = l.scratch(size_of_val(&d) as u64)?;
+    // SAFETY: that many bytes of upload memory the list holds.
+    unsafe { std::ptr::copy_nonoverlapping(d.as_ptr().cast::<u8>(), data, size_of_val(&d)) };
+    Some(gpu)
+}
+
+/// The instances a top level (`top`) of the title's `count` is sized and built with: the one no ray can
+/// hit after them where there is a `filler` ([`never_empty`]). A bottom level's count is left as it is.
+fn instances_built(top: bool, count: u32, filler: bool) -> u32 {
+    count.saturating_add(u32::from(top && filler))
 }
 
 /// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
@@ -870,6 +969,8 @@ struct Structure {
     /// names it. `None` in a slab or a block made whole.
     span: Option<Arc<Span>>,
     top: bool,
+    /// A top level: the instances the title built it with.
+    instances: u32,
     /// Built with `ALLOW_UPDATE`.
     updatable: bool,
     /// Host build flags (without `PERFORM_UPDATE`) used when this structure was built,
@@ -1433,15 +1534,14 @@ pub(crate) fn released(at: usize, len: usize) {
 /// declaration gives otherwise) this is.
 ///
 /// Beside it, from the same look-up, the address of that top level's instance array
-/// ([`SLOT_INSTANCES`]): for the empty top level, or one with no instances, the pool's start
-/// (a top level with no instances has no hit, so it is not read).
+/// ([`SLOT_INSTANCES`]): for the empty top level, or one with no instances of the title's, the
+/// pool's start (a top level with none has no hit, so it is not read).
 pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u32) -> Option<(u64, u64)> {
+    const SLOT_RTAS: u32 = hle_shader::emit::sites::SLOT_RTAS as u32;
     #[cfg(feature = "diagnostics")]
     if let (Some(t), Some(k)) = (title, u64::from_str_radix(hash, 16).ok().and_then(hle_shader::emit::sites::program)) {
         with(&BOUND_TOPS, |m| m.insert((k, view), t));
     }
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = view;
     let ready = made();
     let Some(ready) = ready else {
         count(hash, P_DROPPED);
@@ -1475,8 +1575,13 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
             None => pool,
         };
         count(hash, P_BOUND_HOST);
+        list.note_rays(hash, SLOT_RTAS + view, || format!("t{} {} instances", SLOT_RTAS + view, s.instances));
         return Some((s.gpu, array));
     }
+    list.note_rays(hash, SLOT_RTAS + view, || {
+        let why = if title.is_some() { "no host structure at its address" } else { "no structure named" };
+        format!("t{} nothing ({why})", SLOT_RTAS + view)
+    });
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
     Some((ready.empty_gpu, pool))
@@ -2143,6 +2248,12 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
             }
         }
     }
+    list.note_rays(hash, u32::MAX, || {
+        let map = map_read();
+        let held = |t: &u64| map.as_ref().and_then(|m| m.get(t)).filter(|s| s.top).map_or(0, |s| s.instances);
+        let held: Vec<u32> = titles.iter().map(held).collect();
+        format!("the view heap, {shown} slots made, structures of {held:?} instances")
+    });
     if shown == 0 {
         H[H_NONE_SHOWN].fetch_add(1, Ordering::Relaxed);
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2271,6 +2382,32 @@ fn keeps_indices() -> bool {
 fn table_parts() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| unless_zero("HLE_RT_TABLE_PARTS"))
+}
+
+/// `HLE_RT_NEVER_EMPTY` unset or anything but `0` (read once; said once in the log when off): no top
+/// level a program can trace is empty to the driver. Every one is built with an instance of ours
+/// after the title's, which no ray can hit ([`unhittable`]), and so is the one given to a view with no
+/// structure ([`Ready::empty`]): what the rays hit, and the title's instances' indices, are as before.
+///
+/// A driver may keep no address for an empty top level. AMD's does not (the structure's first 8 bytes
+/// are 0, so that a walk ends at once), and its compiled programs read the instance of the committed
+/// hit from that address wherever the program asks for it without testing that there is a hit, which
+/// D3D12 leaves undefined: a read at address 0x40, where nothing is, and the card is lost at the first
+/// world load. In a structure that has an instance the same read finds its first one. The replacement
+/// programs test first (`tools/ray-query-guards.py`); this is for any program that does not.
+///
+/// The title's instances cannot tell whether one is empty: its builder also leaves out an instance whose
+/// mask or whose 3x3 matrix is 0, whose box is not finite, and whose bottom level has no triangle or is not
+/// built yet. So the instance is added whatever the others are.
+fn never_empty() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = unless_zero("HLE_RT_NEVER_EMPTY");
+        if !on {
+            tracing::info!("host ray tracing: HLE_RT_NEVER_EMPTY=0, a top level with nothing in it is empty, as before");
+        }
+        on
+    })
 }
 
 /// One structure of a call, as the host builds it.
@@ -2553,6 +2690,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             return;
         }
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
+        let instances = from.instances;
         let (build_flags, geom_sig) = (from.build_flags, from.geom_sig);
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
@@ -2647,6 +2785,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 lease: None,
                 span,
                 top,
+                instances,
                 updatable,
                 build_flags,
                 geom_sig,
@@ -2834,8 +2973,9 @@ fn size_job(ready: &Ready, job: &mut Job) {
     for g in job.positions.iter().map(|p| p.0) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
-    let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
+    let count = instances_built(job.top, job.count, ready.filler.is_some());
+    let instances = if job.top && count > 0 { stand_in } else { 0 };
+    let inputs = host_inputs(job.top, job.flags & !0x20, count, &geometries, instances);
     // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
     unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
 }
@@ -3039,8 +3179,9 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
                 geometries.push(describe(h.descs + i * 56, stand_in)?.desc);
             }
         }
-        let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
+        let count = instances_built(h.top, h.count, ready.filler.is_some());
+        let instances = if h.top && count > 0 { stand_in } else { 0 };
+        let inputs = host_inputs(h.top, h.flags, count, &geometries, instances);
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
         unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
@@ -3495,7 +3636,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // No room for its instance array: the top level gets no host structure.
             continue;
         };
-        let Some(out) = buffer(u64::from(job.count) * 64, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing instances")
+        let filler = ready.filler.as_ref().map_or(0, |f| f.1);
+        let built = instances_built(true, job.count, filler != 0);
+        let Some(out) = buffer(u64::from(built) * 64, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing instances")
         else {
             continue;
         };
@@ -3517,8 +3660,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, (table.len() / 2) as u32, bias, 0];
-            l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+            let constants =
+                [job.count, (table.len() / 2) as u32, bias, 0, filler as u32, (filler >> 32) as u32, 0, 0];
+            l.list.SetComputeRoot32BitConstants(0, INSTANCES_ROOT.constants, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             l.list.SetComputeRootShaderResourceView(2, table_gpu);
             l.list.SetComputeRootShaderResourceView(3, offsets_gpu);
@@ -3531,7 +3675,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // The array may be written again in place: after any dispatch on this list that
             // read it.
             l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
-            l.list.Dispatch(job.count.div_ceil(64), 1, 1);
+            l.list.Dispatch(built.div_ceil(64), 1, 1);
         }
         l.keep(&ready.counts);
         POS[X_ARRAYS].fetch_add(1, Ordering::Relaxed);
@@ -3615,9 +3759,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
                 flags &= !0x20;
             }
-            // SAFETY: a live buffer.
-            let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
-            let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
+            // The title's instances and the one of ours after them ([`never_empty`]): the pass wrote
+            // both, or for a top level of none ours alone is written here.
+            let filler = ready.filler.as_ref().map(|f| f.1).filter(|_| job.top);
+            let (count, instance_descs) = match (instances, filler) {
+                // SAFETY: a live buffer.
+                (Some(t), _) => {
+                    (instances_built(true, job.count, filler.is_some()), unsafe { t.0.GetGPUVirtualAddress() })
+                }
+                (None, Some(filler)) => {
+                    let Some(lone) = lone_instance(l, filler) else {
+                        // No upload memory for it.
+                        Refusal::NoCopy.count();
+                        map().as_mut().and_then(|m| gone(m, job.dest));
+                        continue;
+                    };
+                    (1, lone)
+                }
+                (None, None) => (job.count, 0),
+            };
+            let inputs = host_inputs(job.top, flags, count, &job.geometries, instance_descs);
             let info = job.info;
             let updating = flags & 0x20 != 0;
             let compactable = flags & ALLOW_COMPACTION != 0;
@@ -3762,6 +3923,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     lease,
                     span,
                     top: job.top,
+                    instances: if job.top { job.count } else { 0 },
                     updatable: flags & ALLOW_UPDATE != 0,
                     build_flags: flags & !0x20,
                     geom_sig,
@@ -4366,7 +4528,7 @@ struct RootShape {
 
 const DECODE_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
 /// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2).
-const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 3, uavs: 3 };
+const INSTANCES_ROOT: RootShape = RootShape { constants: 8, srvs: 3, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
 const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
@@ -4525,8 +4687,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// Beside the table, a dword an entry (t2), the pool
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
+///
+/// With a `filler` (its address; 0: none) the instance no ray can hit follows the title's last
+/// ([`unhittable`], [`never_empty`]). It stands beside the first of the title's that is in use (a mask
+/// and a bottom level; looked for in the first 64), so that the box around them all hardly grows, or
+/// beside the origin where that one's place is no number or a million metres off: its bits are
+/// compared, as a compiler may take every number for a number.
 const INSTANCES: &str = r"
-cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; uint2 filler; uint2 unused2; };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
@@ -4534,9 +4702,26 @@ RWByteAddressBuffer misses : register(u1);
 ByteAddressBuffer copies : register(t2);
 RWByteAddressBuffer arrayb : register(u2);
 bool before(uint2 a, uint2 b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }
+bool in_use(uint k) {
+    uint4 d = src.Load4(bias + 64u * k + 48u);
+    return (d.x >> 24) != 0u && (d.z | d.w) != 0u;
+}
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
+    if (i == count && (filler.x | filler.y) != 0u) {
+        uint most = min(count, 64u);
+        uint k = 0u;
+        while (k < most && !in_use(k)) k++;
+        uint of = bias + 64u * (k < most ? k : 0u);
+        uint3 place = uint3(src.Load(of + 12u), src.Load(of + 28u), src.Load(of + 44u));
+        float3 p = all((place & 0x7FFFFFFFu) < 0x49742400u) ? asfloat(place) : float3(0.0, 0.0, 0.0);
+        p += float3(0.3187, 0.5783, -0.6947);
+        outb.Store4(64u * i, uint4(0x3F800000u, 0u, 0u, asuint(p.x)));
+        outb.Store4(64u * i + 16u, uint4(0u, 0x3F800000u, 0u, asuint(p.y)));
+        outb.Store4(64u * i + 32u, uint4(0u, 0u, 0x3F800000u, asuint(p.z)));
+        outb.Store4(64u * i + 48u, uint4(0x02000000u, 0u, filler));
+    }
     if (i >= count) return;
     uint at = bias + 64u * i;
     uint4 d0 = src.Load4(at);
@@ -6316,5 +6501,264 @@ mod kept_whole_tests {
         assert!(keep_whole_from(Some("")));
         assert!(!keep_whole_from(Some("0")));
         assert!(!keep_whole_from(Some(" 0 ")));
+    }
+}
+
+#[cfg(test)]
+mod never_empty_tests {
+    use super::*;
+
+    const FILLER: u64 = 0x0000_0012_3456_7800;
+
+    #[test]
+    fn a_top_level_of_n_instances_takes_one_more() {
+        assert_eq!(instances_built(true, 0, true), 1);
+        assert_eq!(instances_built(true, 7, true), 8);
+        // Bottom levels, and every top level with the switch off, as the title asks.
+        assert_eq!(instances_built(false, 7, true), 7);
+        assert_eq!(instances_built(true, 0, false), 0);
+    }
+
+    #[test]
+    fn the_instance_stands_beside_its_place_and_no_builder_leaves_it_out() {
+        let d = unhittable(FILLER, [10.0, -20.0, 30.0]);
+        assert_ne!(d[12] >> 24, 0, "AMD's builder leaves out an instance of mask 0");
+        assert_eq!((d[12] & 0x00FF_FFFF, d[13]), (0, 0), "its ID, its hit group and its flags");
+        assert_eq!(u64::from(d[14]) | u64::from(d[15]) << 32, FILLER);
+        let rows: Vec<f32> = d[..12].iter().map(|&w| f32::from_bits(w)).collect();
+        let [x, y, z] = [10.0 + BESIDE[0], -20.0 + BESIDE[1], 30.0 + BESIDE[2]];
+        assert_eq!(rows, [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z]);
+    }
+
+    #[test]
+    fn the_pass_writes_the_same_instance() {
+        let [x, y, z] = BESIDE;
+        assert!(INSTANCES.contains(&format!("p += float3({x}, {y}, {z});")));
+        assert!(INSTANCES.contains(&format!("uint4(0x{:08X}u, 0u, filler)", UNHITTABLE_MASK << 24)));
+        let one = format!("0x{:08X}u", 1.0f32.to_bits());
+        for (row, place) in [
+            (format!("64u * i, uint4({one}, 0u, 0u, "), 'x'),
+            (format!("64u * i + 16u, uint4(0u, {one}, 0u, "), 'y'),
+            (format!("64u * i + 32u, uint4(0u, 0u, {one}, "), 'z'),
+        ] {
+            assert!(INSTANCES.contains(&format!("{row}asuint(p.{place})));")), "{row}");
+        }
+        // (the first number too large for a place)
+        assert!(INSTANCES.contains(&format!("0x{:08X}u) ? asfloat(place)", 1e6f32.to_bits())));
+    }
+
+    /// Lists of the test's own on the graphics queue, run one after the other to their end.
+    struct Runner {
+        host: &'static crate::host::Host,
+        allocator: ID3D12CommandAllocator,
+        list: ID3D12GraphicsCommandList,
+        fence: ID3D12Fence,
+        sent: u64,
+    }
+
+    impl Runner {
+        fn new(host: &'static crate::host::Host) -> Self {
+            // SAFETY: plain creation of our own objects.
+            unsafe {
+                let allocator: ID3D12CommandAllocator =
+                    host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList =
+                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+                list.Close().unwrap();
+                let fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+                Self { host, allocator, list, fence, sent: 0 }
+            }
+        }
+
+        fn run(&mut self, record: impl FnOnce(&ID3D12GraphicsCommandList)) {
+            // SAFETY: the list before it has run; an open list of ours, and a wait for it.
+            unsafe {
+                self.allocator.Reset().unwrap();
+                self.list.Reset(&self.allocator, None).unwrap();
+                record(&self.list);
+                self.list.Close().unwrap();
+                self.sent += 1;
+                self.host.run_own(&self.list, &self.fence, self.sent).unwrap();
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while self.fence.GetCompletedValue() < self.sent {
+                    assert!(std::time::Instant::now() < until, "the list did not run");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    /// A buffer of `bytes` the CPU maps, zeroed, that shaders read and write.
+    fn shared(host: &'static crate::host::Host, bytes: u64) -> (ID3D12Resource, *mut u32) {
+        let (buffer, data) = host.shared_buffer(crate::hostmem::Pool::ReadBack, bytes).expect("a buffer");
+        // SAFETY: the mapping of a buffer of that many bytes.
+        unsafe { std::ptr::write_bytes(data, 0, bytes as usize) };
+        (buffer, data.cast())
+    }
+
+    /// The instance pass on the card: the title's instances come out as without a filler, whatever they
+    /// name, and with one the instance no ray can hit follows them, beside the first in use, or beside
+    /// the origin where that one's place is no number or one nothing is at.
+    #[test]
+    #[ignore = "requires a D3D12 card; run alone"]
+    fn the_instance_no_ray_can_hit_follows_the_titles() {
+        // The table: the host structure and the copy of two of the title's bottom levels.
+        const TABLE: [(u64, u64, u32); 2] = [(0x1000, 0xA_0000_1000, 0x110), (0x2000, 0xA_0000_2000, 0x220)];
+        const GONE: u64 = 0x9000;
+        // In what an instance names: its mask is 0.
+        const UNSEEN: u64 = 1 << 63;
+        const UNTOUCHED: u32 = 0x5EED_5EED;
+        // More than one group of the pass, and one more than a whole group: ours is alone in the last.
+        const MOST: usize = 65;
+        let host = host().expect("a D3D12 host");
+        let pass = pass(&host.device, "instances", INSTANCES, &INSTANCES_ROOT).expect("a pipeline");
+        let mut lists = Runner::new(host);
+        let (src, src_p) = shared(host, 64 * MOST as u64);
+        let (table, table_p) = shared(host, 256);
+        let (copies, copies_p) = shared(host, 256);
+        let (out, out_p) = shared(host, 64 * (MOST as u64 + 2));
+        let (misses, misses_p) = shared(host, 256);
+        let (array, array_p) = shared(host, 4 * (MOST as u64 + 2));
+        // SAFETY: within the mapped buffers; the card runs none of the lists yet.
+        unsafe {
+            for (k, &(title, at, copy)) in TABLE.iter().enumerate() {
+                table_p.cast::<u64>().add(2 * k).write(title);
+                table_p.cast::<u64>().add(2 * k + 1).write(at);
+                copies_p.add(k).write(copy);
+            }
+        }
+        // Instance i of the title's, the first at `x`, naming `bottom`.
+        let given = |i: usize, x: f32, bottom: u64| {
+            let mut d: [u32; 16] = std::array::from_fn(|w| ((100 * i + w + 1) as f32).to_bits());
+            if i == 0 {
+                d[3] = x.to_bits();
+            }
+            let mask = if bottom & UNSEEN == 0 { 0xFF } else { 0 };
+            let bottom = bottom & !UNSEEN;
+            (d[12], d[13]) = (mask << 24 | i as u32, 0xC000_0000 | i as u32);
+            (d[14], d[15]) = (bottom as u32, (bottom >> 32) as u32);
+            d
+        };
+        // The pass over instances that name `bottoms`, checked word by word.
+        let mut check = |bottoms: &[u64], x: f32, filler: u64| {
+            let n = bottoms.len();
+            // SAFETY: the mapped buffers, which no list on the card uses here (the last one ran).
+            unsafe {
+                misses_p.write(0);
+                for (i, &bottom) in bottoms.iter().enumerate() {
+                    src_p.add(16 * i).copy_from(given(i, x, bottom).as_ptr(), 16);
+                }
+                (0..16 * (n + 2)).for_each(|w| out_p.add(w).write(UNTOUCHED));
+                (0..n + 2).for_each(|w| array_p.add(w).write(UNTOUCHED));
+            }
+            lists.run(|list| {
+                let constants =
+                    [n as u32, TABLE.len() as u32, 0, 0, filler as u32, (filler >> 32) as u32, 0, 0];
+                // SAFETY: an open list, live buffers.
+                unsafe {
+                    list.SetComputeRootSignature(&pass.root);
+                    list.SetPipelineState(&pass.pso);
+                    list.SetComputeRoot32BitConstants(0, INSTANCES_ROOT.constants, constants.as_ptr().cast(), 0);
+                    for (k, buffer) in [&src, &table, &copies].into_iter().enumerate() {
+                        list.SetComputeRootShaderResourceView(1 + k as u32, buffer.GetGPUVirtualAddress());
+                    }
+                    for (k, buffer) in [&out, &misses, &array].into_iter().enumerate() {
+                        list.SetComputeRootUnorderedAccessView(4 + k as u32, buffer.GetGPUVirtualAddress());
+                    }
+                    list.Dispatch(instances_built(true, n as u32, filler != 0).div_ceil(64), 1, 1);
+                }
+            });
+            let mut gone = 0;
+            // SAFETY: the list has run; within the buffers.
+            let (made, copied) = unsafe {
+                (std::slice::from_raw_parts(out_p, 16 * (n + 2)), std::slice::from_raw_parts(array_p, n + 2))
+            };
+            for (i, &bottom) in bottoms.iter().enumerate() {
+                let found = TABLE.iter().find(|t| t.0 == bottom & !UNSEEN);
+                let mut want = given(i, x, found.map_or(0, |t| t.1) | bottom & UNSEEN);
+                want[13] &= 0x0FFF_FFFF;
+                if found.is_none() && bottom & !UNSEEN != 0 {
+                    want[12] &= 0x00FF_FFFF;
+                    gone += 1;
+                }
+                assert_eq!(made[16 * i..16 * i + 16], want, "instance {i} of {n} at {x}, filler {filler:#x}");
+                assert_eq!(copied[i], found.map_or(NONE, |t| t.2), "the copy of instance {i} of {n}");
+            }
+            let last = if filler == 0 {
+                [UNTOUCHED; 16]
+            } else {
+                let in_use = |&b: &u64| b != 0 && b & UNSEEN == 0;
+                let beside = given(bottoms.iter().take(64).position(in_use).unwrap_or(0), x, 0);
+                let place = [3, 7, 11].map(|w| f32::from_bits(beside[w]));
+                let sensible = place.iter().all(|p| p.abs() < 1e6); // (false for a NaN)
+                unhittable(filler, if sensible { place } else { [0.0; 3] })
+            };
+            assert_eq!(made[16 * n..16 * n + 16], last, "after {n} instances at {x}, filler {filler:#x}");
+            assert!(made[16 * n + 16..].iter().all(|&w| w == UNTOUCHED), "nothing past it");
+            assert!(copied[n..].iter().all(|&w| w == UNTOUCHED), "no copy of it");
+            // SAFETY: the list has run.
+            assert_eq!(unsafe { misses_p.read() }, gone, "the instances without a structure");
+        };
+        let [first, second] = [TABLE[0].0, TABLE[1].0];
+        for filler in [FILLER, 0] {
+            check(&[first, second, 0, GONE], -2500.0, filler);
+            check(&[GONE, first], 7.5, filler);
+            check(&[0], 0.0, filler);
+            // (the first ones are not in use, or none is, or none of the first 64)
+            check(&[0, second | UNSEEN, GONE, first], 5e5, filler);
+            check(&[0, first | UNSEEN], f32::NAN, filler);
+            check(&[&[0; 64][..], &[first]].concat(), 3.0, filler);
+            // (its place is no number, or one nothing is at)
+            for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -1e6] {
+                check(&[second, GONE, 0], x, filler);
+            }
+            for n in [63, 64, MOST] {
+                check(&vec![first; n], 1.0, filler);
+            }
+        }
+    }
+
+    /// The top level bound where the title has built none, made on the card as at the first ray traced
+    /// frame. The debug layer, where Windows has it, says nothing; and to AMD's driver it is not empty:
+    /// the 8 bytes it starts with, the address its programs read a hit's instance from, are not 0.
+    #[test]
+    #[ignore = "requires a D3D12 card with ray tracing; run alone"]
+    fn the_top_level_of_nothing_is_not_empty() {
+        const FIRST: &str = "ByteAddressBuffer a : register(t0); RWByteAddressBuffer b : register(u0); \
+                             [numthreads(1, 1, 1)] void main() { b.Store2(0, a.Load2(0)); }";
+        // SAFETY: set before the host is made, on the one test thread that uses it.
+        unsafe { std::env::set_var("HLE_D3D12_DEBUG", "1") };
+        let host = host().expect("a D3D12 host");
+        let device: ID3D12Device5 = host.device.cast().expect("a device with ray tracing");
+        let layer: Option<ID3D12InfoQueue> = host.device.cast().ok();
+        println!("the debug layer: {}", if layer.is_some() { "on" } else { "not installed, its messages are not checked" });
+        // (the count that running a list does not clear, as it does the stored messages)
+        // SAFETY: a plain question.
+        let said = || layer.as_ref().map_or(0, |l| unsafe { l.GetNumMessagesAllowedByStorageFilter() });
+        let before = said();
+        let (empty, filler) = make_empty(host, &device).expect("the top level");
+        let (_bottom, at) = filler.expect("the bottom level of its instance");
+        assert_eq!(said(), before, "what the debug layer said is in the log");
+        // SAFETY: live buffers.
+        let top = unsafe { empty.GetGPUVirtualAddress() };
+        assert!(at != 0 && at % 256 == 0 && top % 256 == 0);
+        let pass = pass(&host.device, "first words", FIRST, &RootShape { constants: 1, srvs: 1, uavs: 1 }).expect("a pipeline");
+        let (words, words_p) = shared(host, 256);
+        // SAFETY: an open list, live buffers; the structure is only read.
+        Runner::new(host).run(|list| unsafe {
+            list.SetComputeRootSignature(&pass.root);
+            list.SetPipelineState(&pass.pso);
+            list.SetComputeRootShaderResourceView(1, top);
+            list.SetComputeRootUnorderedAccessView(2, words.GetGPUVirtualAddress());
+            list.Dispatch(1, 1, 1);
+        });
+        // SAFETY: the list has run.
+        let base = unsafe { words_p.cast::<u64>().read() };
+        println!("the structure is at {top:#x}, its first 8 bytes are {base:#x}");
+        if host.is_amd() {
+            assert!(base > top && base < top + 65536, "an empty structure to AMD's driver");
+        }
+        // SAFETY: a plain question.
+        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
     }
 }

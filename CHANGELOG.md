@@ -3,6 +3,14 @@
 What is new, in broad lines, newest first. The launcher's Updates shows the versions here that the copy it
 updates has not got yet. Each version is a `## ` line (date and name) with `- ` lines under it.
 
+## 2026-12-21 The graphics card's loss at the first world load: the reads that caused it
+
+- Engine, every card: thirteen of the ray-traced lighting's programs asked for the object a ray hit before testing that it had hit one. D3D12 leaves the answer open then; AMD's driver reads it from the card's memory, and over a set of objects that is still empty, as at the first world load, that is a read at an address with nothing behind it, and the card is lost ("device removed"). It could happen at any first load and far more often with AMD's newest driver. The test now comes first. The picture is the same: what a miss gave was thrown away before too. Community work; the reads were counted in the programs AMD's driver makes, before and after (26 and none).
+- Engine, every card: no set of ray tracing objects is ever empty: each one also holds an object of ours too small for any ray to hit, so a program that does not test is safe too. Lab, "Turn a fix off" (`HLE_RT_NEVER_EMPTY=0`).
+- With `HLE_D3D12_DRED=1` the report of a lost card says what the card's state was, tells a fault in the first page from no fault, and names what the rays of the program it stopped in were traced over.
+- The fix of 2026-12-20 for this (ray tracing buffers that start zeroed) stays, but was not the cause.
+- The thirteen programs are compiled by the driver once more; no shader is translated again.
+
 ## 2026-12-21 The horizon no longer waves
 
 - Engine, every card: the game's heat haze is left out. It bends the picture in the distance, as air over hot ground does, and far trees, houses and the whole horizon waved. It is the game's own effect, not a defect: the Lab has it back ("Turn a fix off", "Waving air in the distance", or `HLE_HEAT_HAZE=1`). Seen in play, drawn and left out in turns of five seconds; no measurable change in the frame rate.

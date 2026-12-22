@@ -53,7 +53,7 @@ cbuffer Record : register(b0) {
     uint args_offset;
     // Bit 0: a count buffer bounds the records. Bit 2: one dispatch,
     // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
-    // the check below.
+    // the check below. Bit 4: the note below.
     uint has_count;
     // (In the check: the program's tag.)
     uint count_offset;
@@ -100,6 +100,25 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 InterlockedMax(budget[9], count_offset, was);
             }
             InterlockedMax(budget[8], given.x, was);
+        }
+        eff_count = 0;
+    }
+    // Bit 4: the note of a guarded record (device-removed data on): one
+    // thread writes the first record's groups and the records the
+    // execution runs, with the top bit (written), into the four words the
+    // budget's view starts at (a slot of words the CPU maps). No record is
+    // active then: nothing is charged or written else.
+    if ((has_count & 16u) != 0) {
+        if (id.x == 0) {
+            uint runs = records;
+            if ((has_count & 1u) != 0) {
+                runs = min(runs, count_buf[count_offset / 4u]);
+            }
+            uint at = args_offset / 4u;
+            budget[0] = src_args[at];
+            budget[1] = src_args[at + 1u];
+            budget[2] = src_args[at + 2u];
+            budget[3] = runs | 0x80000000u;
         }
         eff_count = 0;
     }
@@ -666,7 +685,38 @@ pub(crate) fn bound_guarded(
     let bytes = validate_layout(spec, src.1, count.map(|(_, off)| off))?;
     let (c, budget) = (clamp()?, list.budget()?);
     let (dst, at) = list.indirect_slot(bytes)?;
+    note_guarded(list, c, (&dst, at), src, count, spec);
     clamp_into_at(list, c, (&dst, at), budget, src, count, spec, 0).then_some((dst, at))
+}
+
+/// The clamp's mode that notes a record ([`note_guarded`]).
+const NOTE: u32 = 16;
+
+/// With device-removed data on (`crate::host::dred_on`): before the clamp
+/// of a guarded record, one pass of the clamp's pipeline that writes the
+/// first record's groups (x, y, z) and the records the execution runs into
+/// the list's next note slot, words the CPU maps
+/// (`HostList::dred_note_slot`). A list the device stops in then shows in
+/// the removal's report what its guarded executions asked for, which no
+/// copy in the card's memory can show once the device is gone (a hang with
+/// Primary_GatherVBuffer_WithFar in flight on 2026-12-17: a record asking
+/// too much, or a sound one over a ray structure that never ends?). It
+/// writes no record, charges no budget, and nothing waits for it: the
+/// title's barrier that orders the clamp's read orders its read too.
+fn note_guarded(
+    list: &HostList,
+    c: &Clamp,
+    dst: (&ID3D12Resource, u64),
+    src: (&ID3D12Resource, u64),
+    count: Option<(&ID3D12Resource, u64)>,
+    spec: (u32, u32, u32),
+) {
+    let Some((slot, k)) = list.dred_note_slot() else { return };
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| format!("note {k} of a guarded record (ours)"));
+    #[cfg(not(feature = "diagnostics"))]
+    list.note_program(|| format!("note {k} of a guarded record (ours)"));
+    record_clamp_at(c, &list.list, dst, slot, src, count, spec, NOTE);
 }
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
@@ -860,11 +910,12 @@ mod clamp_shader_tests {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::{Interface, PCSTR, s};
 
-    use super::{IN_PARTS, SOURCE, make_for, record_clamp_at};
+    use super::{IN_PARTS, NOTE, SOURCE, make_for, record_clamp_at};
 
     #[test]
     fn clamp_shader_compiles_and_uses_group_aggregated_atomics() {
         assert!(SOURCE.contains("InterlockedAdd(budget[6], n, was)"));
+        assert!(SOURCE.contains("if ((has_count & 16u) != 0) {"));
         assert!(SOURCE.contains("InterlockedAdd(budget[5], changed_count, was)"));
         assert!(!SOURCE.contains("InterlockedAdd(budget[6], 1u"));
         assert!(!SOURCE.contains("InterlockedAdd(budget[5], 1u"));
@@ -1152,6 +1203,95 @@ mod clamp_shader_tests {
             assert_eq!(*wrap_budget_p.add(0), 1u32 << 27, "budget must saturate at BUDGET");
             assert_eq!(*wrap_budget_p.add(5), 62, "records 2..64 (62 records) must be clamped");
             assert_eq!(*wrap_budget_p.add(6), 64, "all 64 records counted");
+        }
+    }
+
+    /// The note mode (device-removed data on, `super::note_guarded`): the
+    /// first record's groups as the title wrote them and the records run
+    /// (bounded by the count buffer, the top bit set) go to the note's four
+    /// words; no record is written and nothing else is touched.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn the_note_mode_writes_the_first_record_and_nothing_else() {
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }
+            .expect("D3D12CreateDevice failed");
+        let device = device.expect("D3D12 device");
+        let clamp = make_for(&device).expect("compile clamp pipeline");
+        let make_shared = |bytes: u64| -> (ID3D12Resource, *mut u32) {
+            let heap = D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let mut buf: Option<ID3D12Resource> = None;
+            let mut ptr = std::ptr::null_mut();
+            // SAFETY: plain creation and mapping of a CPU-accessible UAV buffer.
+            unsafe {
+                device
+                    .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buf)
+                    .expect("CreateCommittedResource failed");
+                let b = buf.unwrap();
+                b.Map(0, None, Some(&mut ptr)).expect("Map failed");
+                std::ptr::write_bytes(ptr.cast::<u8>(), 0, bytes as usize);
+                (b, ptr.cast::<u32>())
+            }
+        };
+        let (src, src_p) = make_shared(256);
+        let (count, count_p) = make_shared(256);
+        let (dst, dst_p) = make_shared(256);
+        let (notes, notes_p) = make_shared(256);
+        // SAFETY: within the mapped buffers. Two records from byte 12 on, a
+        // count of 1 at byte 4.
+        unsafe {
+            for (i, w) in [9u32, 9, 9, 300_000, 2, 1, 5, 5, 5].into_iter().enumerate() {
+                *src_p.add(i) = w;
+            }
+            *count_p.add(1) = 1;
+        }
+        // SAFETY: plain D3D12 command queue/list execution and fence sync.
+        unsafe {
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .expect("CreateCommandQueue");
+            let alloc: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("CreateCommandAllocator");
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).expect("CreateCommandList");
+            assert!(record_clamp_at(
+                &clamp,
+                &list,
+                (&dst, 0),
+                notes.GetGPUVirtualAddress() + 16,
+                (&src, 12),
+                Some((&count, 4)),
+                (2, 12, 2),
+                NOTE,
+            ));
+            list.Close().expect("Close");
+            queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("CreateFence");
+            let event = CreateEventW(None, false, false, None).expect("CreateEventW");
+            queue.Signal(&fence, 1).expect("Signal");
+            fence.SetEventOnCompletion(1, event).expect("SetEventOnCompletion");
+            WaitForSingleObject(event, INFINITE);
+            let _ = CloseHandle(event);
+            let words: Vec<u32> = (0..12).map(|i| *notes_p.add(i)).collect();
+            assert_eq!(words, [0, 0, 0, 0, 300_000, 2, 1, 0x8000_0001, 0, 0, 0, 0], "the second slot holds the note");
+            assert!((0..64).all(|i| *dst_p.add(i) == 0), "no record is written in the note mode");
         }
     }
 }
